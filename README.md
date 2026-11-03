@@ -27,7 +27,7 @@ npm test
 - Displays orbitable 3D and top views, selection, dimensions, and an exploded preview.
 - Optionally adds removable U-shaped bridge clips. Custom width, thickness, grip depth, and fit clearance are editable. Trays remain whole prints and clips print separately, bridge-down, without support.
 - Automatically nests complete trays and every optional clip copy onto 220 × 220 mm print plates, with 90° rotation, a 5 mm edge margin, and 6 mm part spacing.
-- Shows plate previews before download and exports a ZIP containing one arranged 3MF per plate, alternate combined plate STLs, SVG bed maps, a part manifest, the editable project JSON, and printing notes. A selected tray can still be downloaded as an individual STL.
+- Shows actual model top views (including compartment walls, custom splits, and rotated clips) before download and exports a ZIP containing one arranged 3MF per plate, alternate combined plate STLs, SVG bed maps, a part manifest, the editable project JSON, and printing notes. A selected tray can still be downloaded as an individual STL.
 - Saves valid configurations in browser storage and imports/exports project JSON.
 
 ## Printing
@@ -46,6 +46,6 @@ The user's inspiration was [Catch-All Trays / Desk organizer by HribaDesign](htt
 
 ## Geometry checks
 
-Tests verify drawer coverage, bed limits, manifold edges and consistent winding across 108 compartment layouts, signed mesh volume, STL byte structure and bounds, connector geometry, and invalid configuration rejection. Packing tests cover rotations, multiple parts per plate, exact part and clip counts, collision-free spacing, edge margins, positioned mesh bounds, 3MF structure, and ZIP contents.
+Tests verify drawer coverage, bed limits, manifold edges and consistent winding across 108 compartment layouts, signed mesh volume, STL byte structure and bounds, connector geometry, and invalid configuration rejection. Packing tests cover rotations, multiple parts per plate, exact part and clip counts, collision-free spacing, edge margins, positioned mesh bounds, 3MF structure, and ZIP contents. Preview regression tests check actual wall and floor locations, custom division ratios, 90° rotations, different compartment layouts, and consistency between on-screen and downloaded SVG drawings.
 
 PrusaSlicer 2.9.6 CLI reads the generated meshes as manifold, single-part objects. A 3MF import/export round trip checks that every nested part keeps its coordinates. Visual browser QA depends on the available local browser connection.

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { unzipSync, strFromU8 } from 'fflate';
 import { defaults, makeTiles } from './geometry';
 import { defaultConnection, clipCount } from './connections';
-import { PRINT_BED, packPlates, planPlates, plate3MF, plateSTL, printPack, placedGeometry, type PrintPart, type PrintPlate } from './printing';
+import { PRINT_BED, packPlates, planPlates, plate3MF, plateSTL, plateSVG, printPack, placedGeometry, type PrintPart, type PrintPlate } from './printing';
 function checkPlates(plates:PrintPlate[],count:number){
  const parts=plates.flatMap(p=>p.parts);assert.equal(parts.length,count);assert.equal(new Set(parts.map(p=>p.id)).size,count);
  for(const plate of plates)for(let i=0;i<plate.parts.length;i++){
@@ -40,4 +40,39 @@ test('the print pack separates plates, includes all clip copies and provides alt
  const tiles=makeTiles(defaults),c={...defaultConnection,type:'bridge' as const},plates=planPlates(tiles,defaults,c),files=unzipSync(printPack(plates,tiles,defaults,c,{version:1,settings:defaults}));
  assert.equal(Object.keys(files).filter(n=>n.endsWith('.3mf')).length,plates.length);assert.equal(Object.keys(files).filter(n=>n.endsWith('.stl')).length,plates.length);
  const manifest=JSON.parse(strFromU8(files['plate-manifest.json']));assert.equal(manifest.clipCount,14);assert.equal(manifest.plates.flatMap((p:any)=>p.parts).length,20);assert.equal(manifest.plateCount,6);assert.ok(strFromU8(files['START-HERE.txt']).includes('No manual nesting is needed.'));
+});
+function surfaceTriangles(svg:string,surface:'floor'|'walls'){
+ const path=svg.match(new RegExp(`data-surface="${surface}" d="([^"]*)"`))?.[1];assert.ok(path,`${surface} surface is present`);
+ return [...path.matchAll(/M([^,]+),([^L]+)L([^,]+),([^L]+)L([^,]+),([^Z]+)Z/g)].map(m=>m.slice(1).map(Number));
+}
+function covers(triangles:number[][],x:number,y:number){
+ const sign=(ax:number,ay:number,bx:number,by:number)=>(x-bx)*(ay-by)-(ax-bx)*(y-by);
+ return triangles.some(([ax,ay,bx,by,cx,cy])=>{const a=sign(ax,ay,bx,by),b=sign(bx,by,cx,cy),c=sign(cx,cy,ax,ay);return !([a,b,c].some(n=>n<-1e-5)&&[a,b,c].some(n=>n>1e-5));});
+}
+test('plate previews show actual dividers and custom splits in the exported orientation',()=>{
+ const tile={...makeTiles(defaults)[0],layout:{columns:2,rows:3,split:30}};
+ for(const rotated of [false,true]){
+  const part={...packPlates([{id:'module-1',label:'Module 01',kind:'module' as const,width:tile.width,length:tile.length,height:defaults.height,tile}])[0].parts[0],rotated,x:5,y:5,placedWidth:rotated?tile.length:tile.width,placedLength:rotated?tile.width:tile.length};
+  const svg=plateSVG({index:0,parts:[part]},defaults,defaultConnection),walls=surfaceTriangles(svg,'walls'),floor=surfaceTriangles(svg,'floor');
+  const point=(x:number,y:number)=>[part.x+(rotated?tile.length-y:x),220-part.y-(rotated?x:y)];
+  for(const [x,y] of [[0.8,20],[tile.width*0.3,tile.length/6],[tile.width*0.7,tile.length/3],[tile.width*0.7,tile.length*2/3]]){
+   const [px,py]=point(x,y);assert.ok(covers(walls,px,py),`A real wall at ${x},${y} is visible (rotation ${rotated})`);assert.equal(covers(floor,px,py),false);
+  }
+  for(const [x,y] of [[tile.width*0.15,tile.length/6],[tile.width*0.5,tile.length/6],[tile.width*0.7,tile.length/2]]){
+   const [px,py]=point(x,y);assert.ok(covers(floor,px,py),'The actual compartment floor is visible');assert.equal(covers(walls,px,py),false);
+  }
+  assert.ok(svg.includes('2 columns, 3 rows, 30% column split'));
+ }
+});
+test('equal-size modules with different compartments have different preview shapes',()=>{
+ const tiles=makeTiles(defaults),plates=planPlates(tiles,defaults,defaultConnection);
+ const wallPaths=plates.map(p=>plateSVG(p,defaults,defaultConnection).match(/data-surface="walls" d="([^"]*)"/)![1]);
+ assert.notEqual(wallPaths[0],wallPaths[1],'Two compartments and four compartments look different');
+ assert.notEqual(wallPaths[0],wallPaths[2],'Two compartments and an open tray look different');
+ assert.notEqual(wallPaths[0],wallPaths[4],'Two compartments and three compartments look different');
+});
+test('downloaded SVG plans use the same actual model drawing as the on-screen preview',()=>{
+ const tiles=makeTiles(defaults),c={...defaultConnection,type:'bridge' as const},plates=planPlates(tiles,defaults,c),files=unzipSync(printPack(plates,tiles,defaults,c,{}));
+ for(const p of plates){const svg=strFromU8(files[`layouts/plate-${String(p.index+1).padStart(2,'0')}.svg`]);assert.equal(svg,plateSVG(p,defaults,c));const screen=plateSVG(p,defaults,c,false);assert.deepEqual([...svg.matchAll(/<path [^>]+/g)].map(m=>m[0]),[...screen.matchAll(/<path [^>]+/g)].map(m=>m[0]));}
+ assert.equal([...plateSVG(plates[0],defaults,c).matchAll(/data-part-id="clip-/g)].length,clipCount(tiles));
 });

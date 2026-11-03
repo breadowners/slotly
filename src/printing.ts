@@ -95,8 +95,33 @@ export function plateSTL(plate:PrintPlate,s:Settings,c:Connection):Uint8Array{
  for(const g of geometries){const p=g.getAttribute('position');for(let i=0;i<p.count;i+=3){a.fromBufferAttribute(p,i);b.fromBufferAttribute(p,i+1);d.fromBufferAttribute(p,i+2);n.subVectors(b,a).cross(new THREE.Vector3().subVectors(d,a)).normalize();let offset=84+facet++*50;for(const value of [...n.toArray(),...a.toArray(),...b.toArray(),...d.toArray()]){view.setFloat32(offset,value,true);offset+=4;}}g.dispose();}
  return bytes;
 }
-export function plateSVG(plate:PrintPlate):string{
- return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 220 250"><rect width="220" height="220" rx="3" fill="#f0f3e9"/><rect x="5" y="5" width="210" height="210" fill="none" stroke="#b7c4a6" stroke-dasharray="3 3"/>${plate.parts.map(p=>`<g><title>${escapeXML(p.label)}</title><rect x="${p.x}" y="${220-p.y-p.placedLength}" width="${p.placedWidth}" height="${p.placedLength}" rx="1" fill="${p.kind==='module'?'#acbda0':'#d5a37d'}" stroke="${p.kind==='module'?'#6d855e':'#a77450'}" stroke-width="0.6"/>${p.kind==='module'?`<text x="${p.x+p.placedWidth/2}" y="${220-p.y-p.placedLength/2}" font-size="8" font-family="sans-serif" text-anchor="middle" fill="#38532d">${escapeXML(p.label)}</text>`:''}</g>`).join('')}<text x="110" y="237" font-size="9" font-family="sans-serif" text-anchor="middle" fill="#647653">Plate ${plate.index+1} · ${plate.parts.length} parts · Ender 3 Pro</text></svg>`;
+/** Draw the actual exported mesh from above, including floors, walls and clips. */
+export function plateSVG(plate:PrintPlate,s:Settings,c:Connection,caption=true):string{
+ const bed=PRINT_BED;
+ const drawings=plate.parts.map(part=>{
+  const geometry=placedGeometry(part,s,c),positions=geometry.getAttribute('position');
+  const floors:string[]=[],walls:string[]=[];
+  let labelX=part.x+part.placedWidth/2,labelY=bed.length-part.y-part.placedLength/2,largestFloor=0;
+  for(let i=0;i<positions.count;i+=3){
+   const ax=positions.getX(i),ay=positions.getY(i),az=positions.getZ(i);
+   const bx=positions.getX(i+1),by=positions.getY(i+1),bz=positions.getZ(i+1);
+   const cx=positions.getX(i+2),cy=positions.getY(i+2),cz=positions.getZ(i+2);
+   // Vertical faces disappear in a true top view; bottom faces face away.
+   const area=(bx-ax)*(cy-ay)-(by-ay)*(cx-ax);
+   if(area<=EPS||Math.abs(az-bz)>1e-4||Math.abs(az-cz)>1e-4)continue;
+   const path=`M${format(ax)},${format(bed.length-ay)}L${format(bx)},${format(bed.length-by)}L${format(cx)},${format(bed.length-cy)}Z`;
+   if(Math.abs(az-part.height)<1e-4)walls.push(path);
+   else{
+    floors.push(path);
+    if(area>largestFloor){largestFloor=area;labelX=(ax+bx+cx)/3;labelY=bed.length-(ay+by+cy)/3;}
+   }
+  }
+  geometry.dispose();
+  const module=part.kind==='module';
+  const description=part.tile?`${part.label}: ${part.tile.layout.columns} columns, ${part.tile.layout.rows} rows${part.tile.layout.columns===2?`, ${part.tile.layout.split}% column split`:''}`:part.label;
+  return `<g data-part-id="${escapeXML(part.id)}"><title>${escapeXML(description)}</title><path data-surface="floor" d="${floors.join('')}" fill="${module?'#e5ebdc':'#edceb5'}"/><path data-surface="walls" d="${walls.join('')}" fill="${module?'#789266':'#b28159'}"/>${module?`<text x="${format(labelX)}" y="${format(labelY)}" font-size="6" font-family="sans-serif" text-anchor="middle" dominant-baseline="middle" fill="#6d805e">${String(part.tile!.index+1).padStart(2,'0')}</text>`:''}</g>`;
+ }).join('');
+ return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${bed.width} ${bed.length+(caption?30:0)}"><title>Slotly plate ${plate.index+1} — actual model top view</title><rect width="${bed.width}" height="${bed.length}" rx="3" fill="#f0f3e9"/><rect x="${bed.margin}" y="${bed.margin}" width="${bed.width-2*bed.margin}" height="${bed.length-2*bed.margin}" fill="none" stroke="#b7c4a6" stroke-dasharray="3 3"/>${drawings}${caption?`<text x="${bed.width/2}" y="${bed.length+17}" font-size="9" font-family="sans-serif" text-anchor="middle" fill="#647653">Plate ${plate.index+1} · ${plate.parts.length} ${plate.parts.length===1?'part':'parts'} · Ender 3 Pro</text>`:''}</svg>`;
 }
 
 export function printPack(plates:PrintPlate[],tiles:Tile[],s:Settings,c:Connection,project:unknown):Uint8Array{
@@ -104,7 +129,7 @@ export function printPack(plates:PrintPlate[],tiles:Tile[],s:Settings,c:Connecti
  for(const plate of plates){const name=`plate-${String(plate.index+1).padStart(2,'0')}`;
   files[`plates/${name}.3mf`]=plate3MF(plate,s,c);
   files[`optional-plate-stls/${name}.stl`]=plateSTL(plate,s,c);
-  files[`layouts/${name}.svg`]=strToU8(plateSVG(plate));
+  files[`layouts/${name}.svg`]=strToU8(plateSVG(plate,s,c));
  }
  files['project.slotly.json']=strToU8(JSON.stringify(project,null,2));
  files['plate-manifest.json']=strToU8(JSON.stringify({printer:'Ender 3 Pro',units:'millimeters',bed:PRINT_BED,plateCount:plates.length,moduleCount:tiles.length,clipCount:c.type==='none'?0:clipCount(tiles),plates:plates.map(p=>({plate:p.index+1,file:`plates/plate-${String(p.index+1).padStart(2,'0')}.3mf`,parts:p.parts.map(({tile,...part})=>({...part,moduleIndex:tile?tile.index+1:undefined}))}))},null,2));
