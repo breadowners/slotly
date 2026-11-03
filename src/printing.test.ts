@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { unzipSync, strFromU8 } from 'fflate';
 import { defaults, makeTiles } from './geometry';
-import { defaultConnection, clipCount } from './connections';
+import { defaultConnection, jointCount } from './connections';
 import { PRINT_BED, packPlates, planPlates, plate3MF, plateSTL, plateSVG, printPack, placedGeometry, type PrintPart, type PrintPlate } from './printing';
 function checkPlates(plates:PrintPlate[],count:number){
  const parts=plates.flatMap(p=>p.parts);assert.equal(parts.length,count);assert.equal(new Set(parts.map(p=>p.id)).size,count);
@@ -11,9 +11,9 @@ function checkPlates(plates:PrintPlate[],count:number){
   for(const b of plate.parts.slice(i+1))assert.ok(a.x+a.placedWidth+PRINT_BED.gap<=b.x+1e-5||b.x+b.placedWidth+PRINT_BED.gap<=a.x+1e-5||a.y+a.placedLength+PRINT_BED.gap<=b.y+1e-5||b.y+b.placedLength+PRINT_BED.gap<=a.y+1e-5,`${a.id} overlaps ${b.id} or violates spacing`);
  }
 }
-test('every tray and every optional clip is packed exactly once, with bed margins and spacing',()=>{
- for(const width of [80,180,400,480,1200])for(const length of [80,180,400,1100])for(const type of ['none','bridge'] as const){const s={...defaults,width,length},tiles=makeTiles(s),c={...defaultConnection,type},plates=planPlates(tiles,s,c);checkPlates(plates,tiles.length+(type==='none'?0:clipCount(tiles)));}
- const c={...defaultConnection,type:'bridge' as const},tiles=makeTiles(defaults),plates=planPlates(tiles,defaults,c);assert.equal(plates.length,6);assert.ok(plates.some(p=>p.parts.some(x=>x.kind==='clip')&&p.parts.some(x=>x.kind==='module')));
+test('every tray and integrated joint is packed exactly once, with bed margins and spacing',()=>{
+ for(const width of [80,180,400,480,1200])for(const length of [80,180,400,1100])for(const type of ['none','dovetail','tongue'] as const){const s={...defaults,width,length},c={...defaultConnection,type},tiles=makeTiles(s,{},c),plates=planPlates(tiles,s,c);checkPlates(plates,tiles.length);}
+ const c={...defaultConnection,type:'dovetail' as const},tiles=makeTiles(defaults,{},c),plates=planPlates(tiles,defaults,c);assert.equal(plates.length,6);assert.ok(plates.every(p=>p.parts.every(x=>x.kind==='module')));
 });
 test('several complete small modules share one print plate',()=>{
  const s={...defaults,width:180,length:180,maxTile:85},tiles=makeTiles(s),plates=planPlates(tiles,s,defaultConnection);assert.equal(tiles.length,9);assert.ok(plates.length<tiles.length);checkPlates(plates,9);
@@ -26,20 +26,20 @@ test('oversized, invalid and over-height parts are rejected',()=>{
  assert.deepEqual(packPlates([]),[]);
 });
 test('positioned mesh bounds follow the planned footprints and remain on the bed',()=>{
- const s={...defaults,width:180,length:180,maxTile:85},c={...defaultConnection,type:'bridge' as const},plates=planPlates(makeTiles(s),s,c);
+ const s={...defaults,width:180,length:180,maxTile:85},c={...defaultConnection,type:'dovetail' as const},plates=planPlates(makeTiles(s,{},c),s,c);
  for(const plate of plates)for(const part of plate.parts){const g=placedGeometry(part,s,c);g.computeBoundingBox();const b=g.boundingBox!;assert.ok(Math.abs(b.min.x-part.x)<1e-4);assert.ok(Math.abs(b.min.y-part.y)<1e-4);assert.equal(b.min.z,0);assert.ok(Math.abs(b.max.x-(part.x+part.placedWidth))<1e-4);assert.ok(Math.abs(b.max.y-(part.y+part.placedLength))<1e-4);g.dispose();}
 });
 test('3MF packages contain named independent objects, millimeter units and positioned geometry',()=>{
- const s={...defaults,width:180,length:180,maxTile:85},c={...defaultConnection,type:'bridge' as const},plate=planPlates(makeTiles(s),s,c)[0];
+ const s={...defaults,width:180,length:180,maxTile:85},c={...defaultConnection,type:'dovetail' as const},plate=planPlates(makeTiles(s,{},c),s,c)[0];
  const zip=unzipSync(plate3MF(plate,s,c));assert.ok(zip['[Content_Types].xml']);assert.ok(zip['_rels/.rels']);const xml=strFromU8(zip['3D/3dmodel.model']);assert.ok(xml.includes('unit="millimeter"'));assert.equal([...xml.matchAll(/<object /g)].length,plate.parts.length);assert.equal([...xml.matchAll(/<item /g)].length,plate.parts.length);
  for(const p of plate.parts)assert.ok(xml.includes(`name="${p.label}"`));
  const vertices=[...xml.matchAll(/<vertex x="([^"]+)" y="([^"]+)" z="([^"]+)"/g)];assert.ok(vertices.length);for(const v of vertices){assert.ok(+v[1]>=5-1e-4&&+v[1]<=215+1e-4);assert.ok(+v[2]>=5-1e-4&&+v[2]<=215+1e-4);assert.ok(+v[3]>=0&&+v[3]<=250);}
  const stl=plateSTL(plate,s,c),v=new DataView(stl.buffer);assert.equal(stl.length,84+50*v.getUint32(80,true));
 });
-test('the print pack separates plates, includes all clip copies and provides alternate arranged STLs',()=>{
- const tiles=makeTiles(defaults),c={...defaultConnection,type:'bridge' as const},plates=planPlates(tiles,defaults,c),files=unzipSync(printPack(plates,tiles,defaults,c,{version:1,settings:defaults}));
+test('the print pack separates plates, includes integral joints without extra connector pieces and provides alternate arranged STLs',()=>{
+ const c={...defaultConnection,type:'dovetail' as const},tiles=makeTiles(defaults,{},c),plates=planPlates(tiles,defaults,c),files=unzipSync(printPack(plates,tiles,defaults,c,{version:1,settings:defaults}));
  assert.equal(Object.keys(files).filter(n=>n.endsWith('.3mf')).length,plates.length);assert.equal(Object.keys(files).filter(n=>n.endsWith('.stl')).length,plates.length);
- const manifest=JSON.parse(strFromU8(files['plate-manifest.json']));assert.equal(manifest.clipCount,14);assert.equal(manifest.plates.flatMap((p:any)=>p.parts).length,20);assert.equal(manifest.plateCount,6);assert.ok(strFromU8(files['START-HERE.txt']).includes('No manual nesting is needed.'));
+ const manifest=JSON.parse(strFromU8(files['plate-manifest.json']));assert.equal(manifest.jointCount,14);assert.equal(manifest.plates.flatMap((p:any)=>p.parts).length,6);assert.equal(manifest.clipCount,undefined);assert.equal(manifest.plateCount,6);assert.ok(strFromU8(files['START-HERE.txt']).includes('No manual nesting is needed.'));
 });
 function surfaceTriangles(svg:string,surface:'floor'|'walls'){
  const path=svg.match(new RegExp(`data-surface="${surface}" d="([^"]*)"`))?.[1];assert.ok(path,`${surface} surface is present`);
@@ -72,7 +72,7 @@ test('equal-size modules with different compartments have different preview shap
  assert.notEqual(wallPaths[0],wallPaths[4],'Two compartments and three compartments look different');
 });
 test('downloaded SVG plans use the same actual model drawing as the on-screen preview',()=>{
- const tiles=makeTiles(defaults),c={...defaultConnection,type:'bridge' as const},plates=planPlates(tiles,defaults,c),files=unzipSync(printPack(plates,tiles,defaults,c,{}));
+ const c={...defaultConnection,type:'dovetail' as const},tiles=makeTiles(defaults,{},c),plates=planPlates(tiles,defaults,c),files=unzipSync(printPack(plates,tiles,defaults,c,{}));
  for(const p of plates){const svg=strFromU8(files[`layouts/plate-${String(p.index+1).padStart(2,'0')}.svg`]);assert.equal(svg,plateSVG(p,defaults,c));const screen=plateSVG(p,defaults,c,false);assert.deepEqual([...svg.matchAll(/<path [^>]+/g)].map(m=>m[0]),[...screen.matchAll(/<path [^>]+/g)].map(m=>m[0]));}
- assert.equal([...plateSVG(plates[0],defaults,c).matchAll(/data-part-id="clip-/g)].length,clipCount(tiles));
+ assert.equal([...plateSVG(plates[0],defaults,c).matchAll(/data-part-id=/g)].length,plates[0].parts.length);assert.equal(jointCount(tiles,c),14);
 });

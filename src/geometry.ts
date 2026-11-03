@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { connectedTrayGeometry, connectionErrors, type Connection } from './connections';
 
 export type Settings = {
   width: number; length: number; drawerHeight: number; height: number;
@@ -6,7 +7,7 @@ export type Settings = {
   columnWidths?: number[]; rowLengths?: number[];
 };
 export type Layout = { columns: number; rows: number; split: number };
-export type Tile = { id: string; index: number; row: number; column: number; x: number; y: number; width: number; length: number; layout: Layout };
+export type Tile = { id: string; index: number; row: number; column: number; x: number; y: number; width: number; length: number; layout: Layout; edges?: {left:boolean;right:boolean;front:boolean;back:boolean} };
 export const defaults: Settings = { width: 480, length: 400, drawerHeight: 80, height: 45, wall: 1.6, base: 1.2, clearance: 2, gap: 0.6, maxTile: 210 };
 export const defaultLayout: Layout = { columns: 1, rows: 2, split: 50 };
 export function validate(s: Settings): string[] {
@@ -25,18 +26,19 @@ export function validate(s: Settings): string[] {
   }
   return errors;
 }
-export function makeTiles(s: Settings, layouts: Record<string, Layout> = {}): Tile[] {
-  if (validate(s).length) return [];
+export function makeTiles(s: Settings, layouts: Record<string, Layout> = {}, connection?:Connection): Tile[] {
+  if (validate(s).length || connection && connectionErrors(s,connection).length) return [];
   const w = s.width - 2 * s.clearance, l = s.length - 2 * s.clearance;
-  const cols = Math.ceil((w + s.gap) / (s.maxTile + s.gap));
-  const rows = Math.ceil((l + s.gap) / (s.maxTile + s.gap));
+  const bodyLimit=s.maxTile-(connection&&connection.type!=='none'?connection.depth+s.gap:0);
+  const cols = Math.ceil((w + s.gap) / (bodyLimit + s.gap));
+  const rows = Math.ceil((l + s.gap) / (bodyLimit + s.gap));
   const tw = (w - (cols - 1) * s.gap) / cols, tl = (l - (rows - 1) * s.gap) / rows;
   const widths=s.columnWidths?.length===cols?s.columnWidths:Array(cols).fill(tw) as number[];
   const lengths=s.rowLengths?.length===rows?s.rowLengths:Array(rows).fill(tl) as number[];
   return Array.from({length: rows * cols}, (_, i) => {
     const row = Math.floor(i / cols), column = i % cols, id = `${row}-${column}`;
     const layout = layouts[id] || { columns: i === 1 || i === 5 ? 2 : 1, rows: i === 2 ? 1 : i === 4 ? 3 : 2, split: 50 };
-    return { id, index: i, row, column, width: widths[column], length: lengths[row], x: s.clearance + widths.slice(0,column).reduce((a,b)=>a+b,0) + column*s.gap, y: s.clearance + lengths.slice(0,row).reduce((a,b)=>a+b,0) + row*s.gap, layout };
+    return { id, index: i, row, column, edges:{left:column>0,right:column<cols-1,front:row>0,back:row<rows-1}, width: widths[column], length: lengths[row], x: s.clearance + widths.slice(0,column).reduce((a,b)=>a+b,0) + column*s.gap, y: s.clearance + lengths.slice(0,row).reduce((a,b)=>a+b,0) + row*s.gap, layout };
   });
 }
 function axis(size: number, wall: number, count: number, split: number): number[] {
@@ -48,7 +50,8 @@ function axis(size: number, wall: number, count: number, split: number): number[
   return [...new Set(points)].sort((a,b) => a-b);
 }
 /** A boundary-only grid mesh: floors and intersecting walls form one closed solid. */
-export function tileGeometry(tile: Tile, s: Settings): THREE.BufferGeometry {
+export function tileGeometry(tile: Tile, s: Settings, connection?:Connection): THREE.BufferGeometry {
+  if(connection&&connection.type!=='none')return connectedTrayGeometry(tile,s,connection);
   const xs = axis(tile.width, s.wall, tile.layout.columns, tile.layout.split);
   const ys = axis(tile.length, s.wall, tile.layout.rows, 50);
   const zs = [0, s.base, s.height];
@@ -71,7 +74,8 @@ export function tileGeometry(tile: Tile, s: Settings): THREE.BufferGeometry {
   geometry.computeVertexNormals();
   return geometry;
 }
-export function tileVolume(tile:Tile,s:Settings):number {
+export function tileVolume(tile:Tile,s:Settings,connection?:Connection):number {
+  if(connection&&connection.type!=='none'){const g=tileGeometry(tile,s,connection),p=g.getAttribute('position');let volume=0;const a=new THREE.Vector3(),b=new THREE.Vector3(),c=new THREE.Vector3();for(let i=0;i<p.count;i+=3){a.fromBufferAttribute(p,i);b.fromBufferAttribute(p,i+1);c.fromBufferAttribute(p,i+2);volume+=a.dot(b.cross(c))/6;}g.dispose();return volume;}
   const innerW=tile.width-2*s.wall,innerL=tile.length-2*s.wall;
   const openArea=(innerW-(tile.layout.columns-1)*s.wall)*(innerL-(tile.layout.rows-1)*s.wall);
   return tile.width*tile.length*s.height-openArea*(s.height-s.base);
@@ -80,8 +84,8 @@ export function layoutFits(tile:Tile,s:Settings):boolean {
   const widths = tile.layout.columns===2 ? [tile.width*tile.layout.split/100,tile.width*(1-tile.layout.split/100)] : [tile.width/tile.layout.columns];
   return Math.min(...widths)>s.wall*2+2 && tile.length/tile.layout.rows>s.wall*2+2;
 }
-export function binarySTL(tile:Tile,s:Settings):Uint8Array {
-  const g=tileGeometry(tile,s),p=g.getAttribute('position'),count=p.count/3;
+export function binarySTL(tile:Tile,s:Settings,connection?:Connection):Uint8Array {
+  const g=tileGeometry(tile,s,connection),p=g.getAttribute('position'),count=p.count/3;
   const bytes=new Uint8Array(84+50*count),v=new DataView(bytes.buffer);
   new TextEncoder().encodeInto(`Slotly | tile ${tile.index+1} | millimeters`,bytes.subarray(0,80));
   v.setUint32(80,count,true);

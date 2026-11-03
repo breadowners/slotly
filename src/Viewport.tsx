@@ -3,7 +3,7 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { Box, Maximize, Minus, Plus, RotateCcw, Scan, Layers3, MousePointer2 } from 'lucide-react';
 import { tileGeometry, type Settings, type Tile } from './geometry';
-import { clipGeometry, type Connection } from './connections';
+import { type Connection } from './connections';
 
 type Props={settings:Settings;tiles:Tile[];selected:string;onSelect:(id:string)=>void;color:string;connection:Connection};
 export default function Viewport({settings,tiles,selected,onSelect,color,connection}:Props){
@@ -34,28 +34,12 @@ export default function Viewport({settings,tiles,selected,onSelect,color,connect
     const border=new THREE.Line(new THREE.BufferGeometry().setFromPoints(edgePoints),new THREE.LineDashedMaterial({color:0x859381,dashSize:5,gapSize:4,transparent:true,opacity:0.6}));border.computeLineDistances();scene.add(border);
     const meshes:THREE.Mesh[]=[];
     tiles.forEach(tile=>{
-      const geometry=tileGeometry(tile,settings);
+      const geometry=tileGeometry(tile,settings,connection);
       const mesh=new THREE.Mesh(geometry,new THREE.MeshStandardMaterial({color:tile.id===selected?'#e7b891':color,roughness:0.73,metalness:0}));
       mesh.position.set(tile.x+(exploded?(tile.column-(Math.max(...tiles.map(t=>t.column)))/2)*22:0),tile.y+(exploded?(tile.row-(Math.max(...tiles.map(t=>t.row)))/2)*22:0),0);
       mesh.castShadow=true;mesh.receiveShadow=true;mesh.userData.tileId=tile.id;scene.add(mesh);meshes.push(mesh);
       const edges=new THREE.LineSegments(new THREE.EdgesGeometry(geometry,30),new THREE.LineBasicMaterial({color:tile.id===selected?0x9e6a48:0x9eaa95,transparent:true,opacity:tile.id===selected?0.48:0.22}));edges.position.copy(mesh.position);scene.add(edges);
     });
-    if(connection.type!=='none'&&!exploded){
-      const clipmat=new THREE.MeshStandardMaterial({color:0x426b59,roughness:0.6});
-      tiles.forEach(tile=>{
-        const right=tiles.find(t=>t.row===tile.row&&t.column===tile.column+1),back=tiles.find(t=>t.column===tile.column&&t.row===tile.row+1);
-        for(const [neighbor,vertical] of [[right,true],[back,false]] as const){if(!neighbor)continue;
-          for(const fraction of [0.28,0.72]){
-            const clip=new THREE.Mesh(clipGeometry(settings,connection),clipmat);clip.castShadow=true;
-            const cavity=2*settings.wall+settings.gap+2*connection.tolerance,outer=cavity+2*connection.thickness;
-            clip.scale.z=-1;
-            if(vertical)clip.position.set(tile.x+tile.width+settings.gap/2-outer/2,tile.y+tile.length*fraction-connection.width/2,settings.height+connection.thickness);
-            else {clip.rotation.z=Math.PI/2;clip.position.set(tile.x+tile.width*fraction+connection.width/2,tile.y+tile.length+settings.gap/2-outer/2,settings.height+connection.thickness);}
-            scene.add(clip);
-          }
-        }
-      });
-    }
     const raycaster=new THREE.Raycaster(),pointer=new THREE.Vector2();let down={x:0,y:0};
     const onDown=(e:PointerEvent)=>{down={x:e.clientX,y:e.clientY};};
     const click=(e:PointerEvent)=>{if(Math.hypot(e.clientX-down.x,e.clientY-down.y)>5)return;const rect=host.getBoundingClientRect();pointer.set((e.clientX-rect.left)/rect.width*2-1,-(e.clientY-rect.top)/rect.height*2+1);raycaster.setFromCamera(pointer,camera);const hit=raycaster.intersectObjects(meshes)[0];if(hit)onSelect(hit.object.userData.tileId);};

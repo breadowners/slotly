@@ -1,10 +1,10 @@
 import * as THREE from 'three';
 import { zipSync, strToU8 } from 'fflate';
 import { tileGeometry, type Settings, type Tile } from './geometry';
-import { clipGeometry, clipCount, type Connection } from './connections';
+import { moduleFootprint, jointCount, type Connection } from './connections';
 
 export const PRINT_BED = { width: 220, length: 220, height: 250, margin: 5, gap: 6 };
-export type PrintPart = { id: string; label: string; kind: 'module' | 'clip'; width: number; length: number; height: number; tile?: Tile };
+export type PrintPart = { id: string; label: string; kind: 'module'; width: number; length: number; height: number; tile?: Tile };
 export type Placement = PrintPart & { x: number; y: number; rotated: boolean; placedWidth: number; placedLength: number };
 export type PrintPlate = { index: number; parts: Placement[] };
 type Rect = { x: number; y: number; width: number; length: number };
@@ -12,9 +12,7 @@ type WorkingPlate = PrintPlate & { free: Rect[] };
 const EPS = 1e-7;
 
 export function printParts(tiles: Tile[], s: Settings, c: Connection): PrintPart[] {
- const parts: PrintPart[] = tiles.map(tile => ({ id: `module-${tile.index+1}`, label: `Module ${String(tile.index+1).padStart(2,'0')}`, kind: 'module', width: tile.width, length: tile.length, height: s.height, tile }));
- if (c.type !== 'none') for(let i=0;i<clipCount(tiles);i++) parts.push({id:`clip-${i+1}`,label:`Bridge clip ${i+1}`,kind:'clip',width:2*s.wall+s.gap+2*c.tolerance+2*c.thickness,length:c.width,height:c.depth+c.thickness});
- return parts;
+ return tiles.map(tile => ({ id: `module-${tile.index+1}`, label: `Module ${String(tile.index+1).padStart(2,'0')}`, kind: 'module', ...moduleFootprint(tile,s,c), height: s.height, tile }));
 }
 
 function intersects(a: Rect,b: Rect): boolean { return a.x < b.x+b.width-EPS && a.x+a.width > b.x+EPS && a.y < b.y+b.length-EPS && a.y+a.length > b.y+EPS; }
@@ -47,7 +45,7 @@ export function packPlates(parts: PrintPart[]): PrintPlate[] {
     if(!best||short<best.short-EPS||Math.abs(short-best.short)<EPS&&long<best.long-EPS)best={plate,rect,rotated,short,long,width,length};
    }
   };
-  // Fill earlier plates first; this keeps exports predictable and clips on existing plates.
+  // Fill earlier plates first; this keeps exports predictable and uses existing plate space.
   for(const plate of plates){search(plate);if(best)break;}
   if(!best){const plate:WorkingPlate={index:plates.length,parts:[],free:[{x:0,y:0,width:bed.width-2*bed.margin+bed.gap,length:bed.length-2*bed.margin+bed.gap}]};plates.push(plate);search(plate);}
   if(!best)throw new Error(`Could not place ${part.label}.`);
@@ -61,7 +59,8 @@ export function planPlates(tiles: Tile[],s: Settings,c: Connection): PrintPlate[
 function escapeXML(s:string):string{return s.replace(/[<>&"']/g,x=>({'<':'&lt;','>':'&gt;','&':'&amp;','"':'&quot;',"'":'&apos;'}[x]!));}
 function format(n:number):string { return Number(n.toFixed(6)).toString(); }
 export function placedGeometry(part:Placement,s:Settings,c:Connection):THREE.BufferGeometry{
- const g=part.tile?tileGeometry(part.tile,s):clipGeometry(s,c);
+ if(!part.tile)throw new Error('A printable module needs its tray geometry.');
+ const g=tileGeometry(part.tile,s,c);
  if(part.rotated){g.rotateZ(Math.PI/2);g.translate(part.length,0,0);}
  g.translate(part.x,part.y,0);return g;
 }
@@ -95,7 +94,7 @@ export function plateSTL(plate:PrintPlate,s:Settings,c:Connection):Uint8Array{
  for(const g of geometries){const p=g.getAttribute('position');for(let i=0;i<p.count;i+=3){a.fromBufferAttribute(p,i);b.fromBufferAttribute(p,i+1);d.fromBufferAttribute(p,i+2);n.subVectors(b,a).cross(new THREE.Vector3().subVectors(d,a)).normalize();let offset=84+facet++*50;for(const value of [...n.toArray(),...a.toArray(),...b.toArray(),...d.toArray()]){view.setFloat32(offset,value,true);offset+=4;}}g.dispose();}
  return bytes;
 }
-/** Draw the actual exported mesh from above, including floors, walls and clips. */
+/** Draw the actual exported mesh from above, including floors, compartment walls and integrated joints. */
 export function plateSVG(plate:PrintPlate,s:Settings,c:Connection,caption=true):string{
  const bed=PRINT_BED;
  const drawings=plate.parts.map(part=>{
@@ -117,9 +116,8 @@ export function plateSVG(plate:PrintPlate,s:Settings,c:Connection,caption=true):
    }
   }
   geometry.dispose();
-  const module=part.kind==='module';
   const description=part.tile?`${part.label}: ${part.tile.layout.columns} columns, ${part.tile.layout.rows} rows${part.tile.layout.columns===2?`, ${part.tile.layout.split}% column split`:''}`:part.label;
-  return `<g data-part-id="${escapeXML(part.id)}"><title>${escapeXML(description)}</title><path data-surface="floor" d="${floors.join('')}" fill="${module?'#e5ebdc':'#edceb5'}"/><path data-surface="walls" d="${walls.join('')}" fill="${module?'#789266':'#b28159'}"/>${module?`<text x="${format(labelX)}" y="${format(labelY)}" font-size="6" font-family="sans-serif" text-anchor="middle" dominant-baseline="middle" fill="#6d805e">${String(part.tile!.index+1).padStart(2,'0')}</text>`:''}</g>`;
+  return `<g data-part-id="${escapeXML(part.id)}"><title>${escapeXML(description)}</title><path data-surface="floor" d="${floors.join('')}" fill="#e5ebdc"/><path data-surface="walls" d="${walls.join('')}" fill="#789266"/>${`<text x="${format(labelX)}" y="${format(labelY)}" font-size="6" font-family="sans-serif" text-anchor="middle" dominant-baseline="middle" fill="#6d805e">${String(part.tile!.index+1).padStart(2,'0')}</text>`}</g>`;
  }).join('');
  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${bed.width} ${bed.length+(caption?30:0)}"><title>Slotly plate ${plate.index+1} — actual model top view</title><rect width="${bed.width}" height="${bed.length}" rx="3" fill="#f0f3e9"/><rect x="${bed.margin}" y="${bed.margin}" width="${bed.width-2*bed.margin}" height="${bed.length-2*bed.margin}" fill="none" stroke="#b7c4a6" stroke-dasharray="3 3"/>${drawings}${caption?`<text x="${bed.width/2}" y="${bed.length+17}" font-size="9" font-family="sans-serif" text-anchor="middle" fill="#647653">Plate ${plate.index+1} · ${plate.parts.length} ${plate.parts.length===1?'part':'parts'} · Ender 3 Pro</text>`:''}</svg>`;
 }
@@ -132,7 +130,7 @@ export function printPack(plates:PrintPlate[],tiles:Tile[],s:Settings,c:Connecti
   files[`layouts/${name}.svg`]=strToU8(plateSVG(plate,s,c));
  }
  files['project.slotly.json']=strToU8(JSON.stringify(project,null,2));
- files['plate-manifest.json']=strToU8(JSON.stringify({printer:'Ender 3 Pro',units:'millimeters',bed:PRINT_BED,plateCount:plates.length,moduleCount:tiles.length,clipCount:c.type==='none'?0:clipCount(tiles),plates:plates.map(p=>({plate:p.index+1,file:`plates/plate-${String(p.index+1).padStart(2,'0')}.3mf`,parts:p.parts.map(({tile,...part})=>({...part,moduleIndex:tile?tile.index+1:undefined}))}))},null,2));
- files['START-HERE.txt']=strToU8(`SLOTLY — Automatically arranged print plates\n\n${plates.length} plates for your Ender 3 Pro. All measurements are millimeters.\n\n1. Open ONE file from plates/ in PrusaSlicer. Its complete layout is already arranged.\n2. Select your Ender 3 Pro printer profile and the filament/print settings you use.\n3. Slice and print. Repeat for the remaining plate files. No manual nesting is needed.\n\n3MF files contain positioned individual objects, not machine-specific G-code or slicer presets.\nKeep their existing arrangement. Do not open all plates together on one bed.\nEach complete tray is printed in one piece, with no gluing required.\n\nPRINT BED AND CLEARANCES\nBed: ${PRINT_BED.width} x ${PRINT_BED.length} x ${PRINT_BED.height} mm.\nEdge margin: ${PRINT_BED.margin} mm. Minimum distance between parts: ${PRINT_BED.gap} mm.\nPrint layers normally (all objects together); do not enable sequential object-by-object printing.\nA brim up to 2 mm leaves room between parts. Check brim, skirt, purge line, and your physical bed clips before printing.\n\nWHAT IS IN THIS PACK\nplates/: Recommended 3MF files, one already-arranged print plate per file.\noptional-plate-stls/: The same arrangements as combined STL files, as an alternative.\nUse either a plate's 3MF or its STL, not both: both contain the same parts.\nlayouts/: Visual bed maps showing each plate's modules and clips.\nplate-manifest.json: Every part, plate assignment, position, rotation, and footprint.\nproject.slotly.json: Reopen the editable design in Slotly.\n\nPLATE CONTENTS\n${plates.map(p=>`Plate ${p.index+1}: ${p.parts.filter(x=>x.kind==='module').map(x=>x.label).join(', ')}${p.parts.some(x=>x.kind==='clip')?` + ${p.parts.filter(x=>x.kind==='clip').length} bridge clips`:''}`).join('\n')}\n\nDRAWER\nInside: ${s.width} x ${s.length} x ${s.drawerHeight} mm.\nOrganizer height including base: ${s.height} mm. Walls: ${s.wall} mm. Base: ${s.base} mm.\nEdge clearance: ${s.clearance} mm per side. Module gap in the drawer: ${s.gap} mm.\n${c.type==='none'?'Connections: none. Place the finished trays side by side.':`Connections: ${clipCount(tiles)} removable bridge clips are already duplicated and nested on the plates. Print one test clip before the full set to tune the ${c.tolerance} mm clearance per side for your printer. Slotly clips are not dimensionally compatible with the Printables Catch-All system.`}\n\nDisplay color does not affect geometry. Select your actual filament in PrusaSlicer.\nUse PrusaSlicer for actual material use and print time.\n`);
+ files['plate-manifest.json']=strToU8(JSON.stringify({printer:'Ender 3 Pro',units:'millimeters',bed:PRINT_BED,plateCount:plates.length,moduleCount:tiles.length,connection:c,jointCount:jointCount(tiles,c),plates:plates.map(p=>({plate:p.index+1,file:`plates/plate-${String(p.index+1).padStart(2,'0')}.3mf`,parts:p.parts.map(({tile,...part})=>({...part,moduleIndex:tile?tile.index+1:undefined}))}))},null,2));
+ files['START-HERE.txt']=strToU8(`SLOTLY — Automatically arranged print plates\n\n${plates.length} plates for your Ender 3 Pro. All measurements are millimeters.\n\n1. Open ONE file from plates/ in PrusaSlicer. Its complete modules, including integrated joints, are already arranged.\n2. Select your Ender 3 Pro printer profile and the filament/print settings you use.\n3. Slice and print. Repeat for the remaining plate files. No manual nesting is needed.\n\n3MF files contain positioned individual objects, not machine-specific G-code or slicer presets.\nKeep their existing arrangement. Do not open all plates together on one bed.\nEach complete tray is printed in one piece, with no gluing required.\n\nPRINT BED AND CLEARANCES\nBed: ${PRINT_BED.width} x ${PRINT_BED.length} x ${PRINT_BED.height} mm.\nEdge margin: ${PRINT_BED.margin} mm. Minimum distance between parts: ${PRINT_BED.gap} mm.\nPrint layers normally (all objects together); do not enable sequential object-by-object printing.\nA brim up to 2 mm leaves room between parts. Check brim, skirt, purge line, and your physical bed clips before printing.\n\nWHAT IS IN THIS PACK\nplates/: Recommended 3MF files, one already-arranged print plate per file.\noptional-plate-stls/: The same arrangements as combined STL files, as an alternative.\nUse either a plate's 3MF or its STL, not both: both contain the same parts.\nlayouts/: Visual bed maps showing each plate's modules, compartments, and joints.\nplate-manifest.json: Every part, plate assignment, position, rotation, and footprint.\nproject.slotly.json: Reopen the editable design in Slotly.\n\nPLATE CONTENTS\n${plates.map(p=>`Plate ${p.index+1}: ${p.parts.filter(x=>x.kind==='module').map(x=>x.label).join(', ')}`).join('\n')}\n\nDRAWER\nInside: ${s.width} x ${s.length} x ${s.drawerHeight} mm.\nOrganizer height including base: ${s.height} mm. Walls: ${s.wall} mm. Base: ${s.base} mm.\nEdge clearance: ${s.clearance} mm per side. Module gap in the drawer: ${s.gap} mm.\n${c.type==='none'?'Connections: none. Place the finished trays side by side.':`Connections: ${c.type==='dovetail'?'vertical slide-fit dovetails':'straight tongue-and-slot joints'} printed directly into the trays. No separate connector pieces. Lower a neighboring tray vertically so its receivers slide over the tabs. Work from the front-left corner across each row, then continue with the next row; assemble outside the drawer if needed. Dovetails resist sideways separation; straight tongues provide alignment and can pull apart sideways. Joint width: ${c.width} mm; depth: ${c.depth} mm; clearance: ${c.tolerance} mm; ${c.count} per shared edge. Receiver pockets keep a solid inner wall. Print a pair of modules first to check fit for your printer. These are Slotly joints, not replicas of the Printables Catch-All connectors.`}\n\nDisplay color does not affect geometry. Select your actual filament in PrusaSlicer.\nUse PrusaSlicer for actual material use and print time.\n`);
  return zipSync(files);
 }
