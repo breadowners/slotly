@@ -11,20 +11,21 @@
   },
   "dependencies": {
     "@vitejs/plugin-react": "latest",
-    "vite": "latest",
-    "typescript": "latest",
+    "fflate": "latest",
+    "lucide-react": "latest",
+    "polygon-clipping": "^0.15.7",
     "react": "latest",
     "react-dom": "latest",
     "three": "latest",
-    "lucide-react": "latest",
-    "fflate": "latest"
+    "typescript": "latest",
+    "vite": "latest"
   },
   "devDependencies": {
+    "@playwright/test": "latest",
+    "@types/node": "latest",
     "@types/react": "latest",
     "@types/react-dom": "latest",
     "@types/three": "latest",
-    "@types/node": "latest",
-    "tsx": "latest",
-    "@playwright/test": "latest"
+    "tsx": "latest"
   }
 }
