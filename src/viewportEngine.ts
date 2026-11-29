@@ -1,0 +1,551 @@
+/**
+ * The Design 3D view. Renderer, scene, camera, controls and lights are created once; update() rebuilds only
+ * the trays (geometry cached per module shape), the stage when the scene bounds change, the drag handles and
+ * the overlays. Direct manipulation: drag the seam between module columns/rows or a compartment divider
+ * (see drag.ts for the limits). Over-limit requests render as a red ghost and are never committed.
+ */
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { dividerFractions, dividerPositions, flareOf, tileGeometry, type Axis, type Layout, type Settings, type Tile } from './geometry';
+import { type Connection } from './connections';
+import { type Printer } from './printers';
+import { moduleSizes, moduleStart, openings, planDivider, planSeam, seamAt, snapStep, snapTo, type DividerPlan, type EditContext, type SeamPlan } from './drag';
+
+export type Theme = 'paper' | 'graphite';
+export type View = '3d' | 'top';
+/**
+ * Scene colors per theme. The live values come from the CSS tokens (readTokens), so the drawing follows
+ * styles.css; this table is the fallback and holds the lighting, which has no token. Lighting is set so an upward
+ * face renders at about the swatch color ((ambient + key·cos + fill·cos) / π ≈ 1): matte, never clipped to white.
+ */
+const SCENE = {
+ paper: { ink: 0x121212, inkSoft: 0x4a4a47, inkFaint: 0x6f6e69, rule: 0xdcdad4, ruleSoft: 0xebe9e4, paper: 0xfbfaf7, blueprint: 0x2f5d8a, signal: 0xe35a1e, danger: 0xd11d1d, edgeOpacity: 0.85, shadow: 0.06, ambient: 1.85, key: 1.1, fill: 0.5 },
+ graphite: { ink: 0xefede8, inkSoft: 0xb8b5ae, inkFaint: 0x8f8c86, rule: 0x3a3935, ruleSoft: 0x2b2a27, paper: 0x171715, blueprint: 0x4a7fb5, signal: 0xe35a1e, danger: 0xe34d4d, edgeOpacity: 0.85, shadow: 0.28, ambient: 1.7, key: 1.05, fill: 0.45 },
+};
+type Palette = typeof SCENE.paper;
+const TOKENS: [keyof Palette, string][] = [['ink', '--ink'], ['inkSoft', '--ink-soft'], ['inkFaint', '--ink-faint'], ['rule', '--rule'], ['ruleSoft', '--rule-soft'], ['paper', '--paper'], ['blueprint', '--blueprint'], ['signal', '--signal'], ['danger', '--danger']];
+/** The theme's colors from the CSS custom properties on :root (falls back to SCENE). */
+function readTokens(theme: Theme): Palette {
+ const C = { ...SCENE[theme] };
+ if (typeof getComputedStyle === 'undefined') return C;
+ const css = getComputedStyle(document.documentElement);
+ for (const [key, name] of TOKENS) { const v = css.getPropertyValue(name).trim(); if (/^#[0-9a-f]{6}$/i.test(v)) C[key] = parseInt(v.slice(1), 16); }
+ return C;
+}
+export type SceneInput = { settings: Settings; tiles: Tile[]; selected: string; color: string; connection: Connection; theme: Theme; printer: Printer; showBed: boolean; exploded: boolean; view: View; editable: boolean; dimensions: boolean };
+export type Handle = { id: string; kind: 'seam' | 'divider'; axis: Axis; index: number; tileId?: string; a: THREE.Vector3; b: THREE.Vector3; width: number; probe: THREE.Vector3 };
+export type EngineHooks = {
+ select: (id: string) => void;
+ /** The live design to plan a drag against (read once at drag start). */ context: () => EditContext;
+ begin: () => void; end: (commit: boolean) => void;
+ setSizes: (axis: Axis, sizes: number[]) => void; setLayout: (id: string, layout: Layout) => void;
+ /** Released while the pointer asked for more than the limit; the closest valid value was committed. */ limited: (message: string) => void;
+ labels: () => Partial<Record<Anchor, HTMLDivElement | null>>; axes: () => SVGSVGElement | null; callouts: () => HTMLElement | null;
+ /** Drawing scale at the orbit target, e.g. "1:4.2" in Top view, "NTS" in perspective (called when it changes). */ scale?: (text: string) => void;
+};
+type Anchor = 'width' | 'length' | 'height' | 'bed';
+type Plan = SeamPlan | DividerPlan;
+type Drag = { handle: Handle; pointerId: number; grab: number; origin: number; ctx: EditContext; start: number[]; tile?: Tile; pending?: { x: number; y: number; shiftKey: boolean; altKey: boolean }; last: { x: number; y: number }; plan?: Plan; committed: string; cursor: string };
+type Chip = { text: string; tone: 'ok' | 'error' | 'mark'; at: THREE.Vector3 };
+const isSeam = (p: Plan): p is SeamPlan => 'sizes' in p;
+const fmt = (n: number) => Number.isFinite(n) ? Number(n.toFixed(1)).toLocaleString('en-US') : '—';
+const unit = (axis: Axis) => axis === 'x' ? new THREE.Vector3(1, 0, 0) : new THREE.Vector3(0, 1, 0);
+
+export class ViewportEngine {
+ readonly renderer: THREE.WebGLRenderer; readonly scene = new THREE.Scene(); readonly camera: THREE.PerspectiveCamera; readonly controls: OrbitControls;
+ private stage = new THREE.Group(); private dims = new THREE.Group(); private trays = new THREE.Group(); private overlay = new THREE.Group(); private picks = new THREE.Group(); private dots = new THREE.Group();
+ private ambient = new THREE.AmbientLight(0xffffff, 1); private key = new THREE.DirectionalLight(0xffffff, 1); private fill = new THREE.DirectionalLight(0xffffff, 1);
+ private C: Palette = SCENE.paper; private dimsKey = ''; private hoverTile?: string; private lines = new Map<string, THREE.LineSegments>(); private scaleText = '';
+ private cache = new Map<string, { geometry: THREE.BufferGeometry; edges: THREE.EdgesGeometry }>();
+ private meshes: THREE.Mesh[] = []; private handles: Handle[] = []; private pickBox = new THREE.BoxGeometry(1, 1, 1); private pickMaterial = new THREE.MeshBasicMaterial();
+ private input?: SceneInput; private stageKey = ''; private corners: THREE.Vector3[] = []; private target = new THREE.Vector3(); private radius = 1; private span = 1;
+ private anchors: [Anchor, THREE.Vector3][] = []; private chips: Chip[] = []; private chipEls: HTMLDivElement[] = [];
+ private auto = true; private frame = 0; private resize: ResizeObserver; private raycaster = new THREE.Raycaster(); private ndc = new THREE.Vector2();
+ private hover?: Handle; private hoverPending?: PointerEvent; private drag?: Drag; private down?: { x: number; y: number; handled: boolean };
+ /** Last release that hit a limit (for the dev test hook). */ lastLimit?: { kind: string; label: string; message: string };
+ private cleanup: (() => void)[] = [];
+ /**
+  * Materials are made once per look and reused: disposing a material's last user deletes its WebGL program, and the
+  * next frame would recompile it synchronously (that cost dominated every drag step). Only geometries are rebuilt.
+  */
+ private mats = new Map<string, THREE.Material>();
+ private mat<T extends THREE.Material>(key: string, make: () => T): T { let m = this.mats.get(key) as T | undefined; if (!m) { m = make(); this.mats.set(key, m); } return m; }
+ private basic(color: number, opacity = 1, depthTest = true) { return this.mat(`basic|${color}|${opacity}|${depthTest}`, () => new THREE.MeshBasicMaterial({ color, transparent: opacity < 1, opacity, depthTest, depthWrite: opacity >= 1, side: THREE.DoubleSide })); }
+ private lineMat(color: number, opacity = 1, depthTest = true) { return this.mat(`line|${color}|${opacity}|${depthTest}`, () => new THREE.LineBasicMaterial({ color, transparent: opacity < 1, opacity, depthTest })); }
+ private dashMat(color: number, opacity: number, dash: number) { return this.mat(`dash|${color}|${opacity}|${dash}`, () => new THREE.LineDashedMaterial({ color, dashSize: dash, gapSize: dash * 0.8, transparent: true, opacity, depthTest: false })); }
+ /** Drag handles: hollow squares at rest (one Points per size), the hovered / dragged one solid signal. */
+ private rest: THREE.Points[] = []; private hot: THREE.Points;
+
+ static create(host: HTMLElement, hooks: EngineHooks): ViewportEngine | null {
+  try { return new ViewportEngine(host, hooks, new THREE.WebGLRenderer({ antialias: true, alpha: true })); } catch { return null; }
+ }
+ private constructor(private host: HTMLElement, private hooks: EngineHooks, renderer: THREE.WebGLRenderer) {
+  this.renderer = renderer;
+  renderer.setPixelRatio(Math.min(devicePixelRatio, 2)); renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFShadowMap;
+  renderer.setClearColor(0x000000, 0); host.appendChild(renderer.domElement);
+  this.scene.up.set(0, 0, 1);
+  this.camera = new THREE.PerspectiveCamera(36, host.clientWidth / Math.max(1, host.clientHeight), 0.1, 1000); this.camera.up.set(0, 0, 1);
+  const controls = this.controls = new OrbitControls(this.camera, renderer.domElement); controls.enableDamping = true; controls.maxPolarAngle = Math.PI / 2 - 0.04;
+  controls.addEventListener('start', () => { this.auto = false; });
+  this.key.castShadow = true; this.key.shadow.mapSize.set(2048, 2048);
+  this.scene.add(this.ambient, this.key, this.key.target, this.fill, this.fill.target, this.stage, this.dims, this.trays, this.dots, this.overlay);
+  this.overlay.renderOrder = 10;
+  const dpr = renderer.getPixelRatio();
+  this.rest = [6, 8].map(px => { const p = new THREE.Points(new THREE.BufferGeometry(), new THREE.PointsMaterial({ size: Math.round(px * dpr), sizeAttenuation: false, map: hollow(Math.round(px * dpr), Math.max(1, Math.round(dpr))), transparent: true, alphaTest: 0.5, depthWrite: false })); p.renderOrder = 9; p.frustumCulled = false; this.dots.add(p); return p; });
+  this.hot = new THREE.Points(new THREE.BufferGeometry(), new THREE.PointsMaterial({ size: Math.round(9 * dpr), sizeAttenuation: false, depthTest: false })); this.hot.renderOrder = 14; this.hot.frustumCulled = false; this.dots.add(this.hot);
+  this.resize = new ResizeObserver(() => { const cw = host.clientWidth, ch = host.clientHeight; if (!cw || !ch) return; renderer.setSize(cw, ch); this.layout(); if (this.auto) this.fit(); });
+  this.resize.observe(host);
+  const on = <K extends keyof HTMLElementEventMap>(el: HTMLElement | Window, type: K, fn: (e: HTMLElementEventMap[K]) => void, opts?: AddEventListenerOptions) => { el.addEventListener(type, fn as EventListener, opts); this.cleanup.push(() => el.removeEventListener(type, fn as EventListener, opts)); };
+  // Capture phase on the host runs before OrbitControls' canvas listener, so a handle grab never orbits.
+  on(host, 'pointerdown', e => this.onDown(e), { capture: true });
+  on(host, 'pointermove', e => this.onMove(e));
+  on(host, 'pointerup', e => this.onUp(e));
+  on(host, 'pointercancel', e => { if (this.drag?.pointerId === e.pointerId) this.cancel(); });
+  // Capture lost without a pointerup (window switch, element removed): treat as a release.
+  on(renderer.domElement, 'lostpointercapture', e => { if (this.drag?.pointerId === e.pointerId) this.onUp(e); });
+  on(host, 'pointerleave', () => { if (!this.drag) { this.setHover(undefined); this.setHoverTile(undefined); } });
+  on(window, 'keydown', e => { if (e.key === 'Escape' && this.drag) { e.preventDefault(); e.stopPropagation(); this.cancel(); } else this.modifier(e); }, { capture: true });
+  // Shift (5 mm) / Alt (free) re-snap at once, without waiting for the pointer to move.
+  on(window, 'keyup', e => this.modifier(e), { capture: true });
+  // Skip frames while the Design workspace is hidden (other tab active).
+  const draw = () => {
+   this.frame = requestAnimationFrame(draw); if (!host.clientWidth) return;
+   if (this.drag?.pending) this.step();
+   else if (this.hoverPending && !this.drag) { const e = this.hoverPending; this.hoverPending = undefined; const h = this.pick(e); this.setHover(h); this.setHoverTile(h ? undefined : this.trayAt(e)); }
+   this.controls.update(); this.renderer.render(this.scene, this.camera); this.place(); this.reportScale();
+  };
+  draw();
+ }
+
+ // ── Camera ──
+ /** Free band (px) between the toolbar and the title block: the part is framed there, like a drawing beside its title block. */
+ private band = { top: 0, bottom: 0 };
+ private layout() {
+  const cw = this.host.clientWidth, ch = this.host.clientHeight; if (!cw || !ch) return;
+  // Phones: the title block is narrow, so the part may sit beside it; frame tighter.
+  const tb = this.host.parentElement?.querySelector<HTMLElement>('.title-block'), narrow = cw < 640, bottom = tb?.offsetHeight ? (narrow ? tb.offsetHeight * 0.45 : tb.offsetHeight + 24) : 16, top = narrow ? 44 : 52;
+  this.band = { top: Math.min(top, ch * 0.15), bottom: Math.min(bottom, ch * 0.3) };
+  const shift = (this.band.bottom - this.band.top) / 2;
+  this.camera.aspect = cw / ch;
+  if (Math.abs(shift) > 0.5) this.camera.setViewOffset(cw, ch, 0, shift, cw, ch); else this.camera.clearViewOffset();
+  this.camera.updateProjectionMatrix();
+ }
+ /** Exact perspective fit: the closest distance along dir at which every bounding-box corner stays inside the free band. */
+ private frameTo(dir: THREE.Vector3, center: THREE.Vector3, margin = 0.84) {
+  if (this.host.clientWidth < 640) margin = Math.min(0.94, margin + 0.08);
+  const camera = this.camera, f = dir.clone().normalize(), back = f.clone().negate(), right = new THREE.Vector3().crossVectors(back, camera.up).normalize(), up = new THREE.Vector3().crossVectors(right, back);
+  const ch = Math.max(1, this.host.clientHeight), free = Math.max(0.4, (ch - this.band.top - this.band.bottom) / ch), T = Math.tan(THREE.MathUtils.degToRad(camera.fov / 2));
+  const tv = T * Math.min(0.94, margin + 0.08) * free, th = T * margin * camera.aspect, r = new THREE.Vector3();
+  const d = Math.max(...this.corners.map(c => { r.copy(c).sub(center); return r.dot(f) + Math.max(Math.abs(r.dot(right)) / th, Math.abs(r.dot(up)) / tv); }));
+  camera.position.copy(f.multiplyScalar(d).add(center)); this.controls.target.copy(center); this.controls.update();
+ }
+ reset() { this.frameTo(new THREE.Vector3(1.03, -1.12, 1.24), this.target); }
+ top() { this.frameTo(new THREE.Vector3(0, -0.001, 1), new THREE.Vector3(this.target.x, this.target.y, 0), 0.88); }
+ zoom(f: number) { this.auto = false; const c = this.camera, t = this.controls.target; c.position.sub(t).multiplyScalar(f).add(t); this.controls.update(); }
+ /** Until the user moves the camera, the default framing follows the canvas size and scene bounds. */
+ private fit() { if (this.input?.view === 'top') this.top(); else this.reset(); }
+
+ // ── Scene ──
+ update(input: SceneInput) {
+  const prev = this.input; this.input = input;
+  const { settings: s, tiles, printer, showBed, exploded, theme } = input, C = this.C = readTokens(theme);
+  const { width: w, length: l, height: h } = s;
+  const cell = (() => { const raw = Math.max(w, l) / 20, p = 10 ** Math.floor(Math.log10(raw)); return [1, 2, 2.5, 5, 10].map(m => m * p).find(c => c >= raw)!; })();
+  const maxColumn = Math.max(0, ...tiles.map(t => t.column)), maxRow = Math.max(0, ...tiles.map(t => t.row)), spread = Math.max(4, cell * 0.88);
+  const offset = (t: Tile) => exploded ? [(t.column - maxColumn / 2) * spread, (t.row - maxRow / 2) * spread] : [0, 0];
+  // Scene bounds cover the drawer, exploded trays, and the printer's build volume when shown for scale.
+  // The bed sits left of the drawer (+x/-y faces the camera), so it is always behind the trays, never over them.
+  const tx0 = Math.min(0, ...tiles.map(t => t.x + offset(t)[0])), y0 = Math.min(0, ...tiles.map(t => t.y + offset(t)[1]));
+  const x1 = Math.max(w, ...tiles.map(t => t.x + t.width + offset(t)[0])), ty1 = Math.max(l, ...tiles.map(t => t.y + t.length + offset(t)[1]));
+  const bedX = tx0 - Math.max(40, w * 0.1) - printer.width;
+  const x0 = showBed ? bedX : tx0, y1 = showBed ? Math.max(ty1, printer.length) : ty1, bh = showBed ? Math.max(h, printer.height) : h;
+  const stageKey = [theme, C.ink, w, l, h, cell, x0, y0, x1, y1, bh, showBed && `${printer.width}x${printer.length}x${printer.height}`].join('|');
+  if (stageKey !== this.stageKey) {
+   this.stageKey = stageKey;
+   const bw = x1 - x0, bl = y1 - y0;
+   // Everything scales with the bounding sphere, from 40 mm trays to 5 m drawers.
+   this.radius = Math.hypot(bw, bl, bh) / 2; this.span = Math.max(bw, bl, bh);
+   this.target.set((x0 + x1) / 2, (y0 + y1) / 2, bh * 0.45);
+   // Frame the drawing dimensions too (W in front, L right, H left), so their figures stay clear of the title block.
+   const dim = Math.max(8, Math.max(bw, bl, bh) * 0.07) * 1.25;
+   this.corners = [x0 - dim, x1 + dim].flatMap(x => [y0 - dim, y1].flatMap(y => [0, bh].map(z => new THREE.Vector3(x, y, z))));
+   const { radius, span, target, camera, controls } = this;
+   camera.near = Math.max(0.05, radius / 200); camera.far = radius * 60; camera.updateProjectionMatrix();
+   controls.minDistance = radius * 0.15; controls.maxDistance = radius * 12;
+   this.ambient.intensity = C.ambient; this.key.intensity = C.key; this.fill.intensity = C.fill;
+   this.key.position.copy(new THREE.Vector3(-0.2, -0.3, 0.93).multiplyScalar(radius * 3).add(target)); this.key.target.position.copy(target);
+   const shadow = this.key.shadow.camera, reach = radius * 1.6; shadow.left = -reach; shadow.right = reach; shadow.top = reach; shadow.bottom = -reach; shadow.near = radius * 0.5; shadow.far = radius * 6; shadow.updateProjectionMatrix(); this.key.shadow.normalBias = Math.max(0.3, radius / 500);
+   this.fill.position.copy(new THREE.Vector3(0.55, 0.45, 0.7).multiplyScalar(radius * 3).add(target)); this.fill.target.position.copy(target);
+   clear(this.stage, true, true);
+   const ground = Math.max(bw, bl) * 5 + bh * 4, lift = Math.max(0.05, Math.min(0.6, radius / 1000));
+   const plane = new THREE.Mesh(new THREE.PlaneGeometry(ground * 1.4, ground * 1.4), new THREE.ShadowMaterial({ opacity: C.shadow })); plane.position.set(target.x, target.y, -lift); plane.receiveShadow = true; this.stage.add(plane);
+   // A hairline ground grid under the part only (the dot-grid paper shows around it), in whole cells.
+   const divisions = Math.min(400, Math.ceil((Math.max(bw, bl) + 4 * cell) / cell / 2) * 2), gx = Math.round(target.x / cell) * cell, gy = Math.round(target.y / cell) * cell;
+   const grid = new THREE.GridHelper(cell * divisions, divisions, C.rule, C.ruleSoft); grid.rotation.x = Math.PI / 2; grid.position.set(gx, gy, -lift * 0.6);
+   // Drawn first in the opaque pass without writing depth: trays (whose faces carry a polygon offset) always cover it.
+   const gridMaterial = grid.material as THREE.Material; gridMaterial.depthWrite = false; grid.renderOrder = -1; this.stage.add(grid);
+   // Drawer inside outline as a blueprint center line (long dash · dot), only when the edge clearance leaves it visibly clear of the trays.
+   if (s.clearance >= Math.max(3, span / 120)) this.stage.add(centerline([new THREE.Vector3(0, 0, 0), new THREE.Vector3(w, 0, 0), new THREE.Vector3(w, l, 0), new THREE.Vector3(0, l, 0), new THREE.Vector3(0, 0, 0)], C.blueprint, 0.9, Math.max(2.5, span / 110)));
+   if (showBed) {
+    const box = new THREE.BoxGeometry(printer.width, printer.length, printer.height);
+    const edges = new THREE.LineSegments(new THREE.EdgesGeometry(box), new THREE.LineBasicMaterial({ color: C.blueprint, transparent: true, opacity: 0.75 })); edges.position.set(bedX + printer.width / 2, printer.length / 2, printer.height / 2); this.stage.add(edges);
+    const plate = new THREE.Mesh(new THREE.PlaneGeometry(printer.width, printer.length), new THREE.MeshBasicMaterial({ color: C.blueprint, transparent: true, opacity: 0.08, depthWrite: false })); plate.position.set(bedX + printer.width / 2, printer.length / 2, lift * 0.2); this.stage.add(plate);
+   }
+   this.anchors = [['bed', new THREE.Vector3(bedX + printer.width / 2, 0, printer.height)]];
+   if (!prev || this.auto) this.fit();
+  }
+  this.buildDims(stageKey);
+  this.buildTrays(offset);
+  this.buildHandles();
+  if (this.drag && (!input.editable || exploded)) this.cancel(); else this.drawOverlay();
+ }
+ /** Overall W, L and H as drawing dimensions in blueprint: extension lines with a gap, arrowheads, figures on the line (HTML labels). */
+ private buildDims(stageKey: string) {
+  const { settings: s, dimensions, view } = this.input!, C = this.C, key = `${stageKey}|${dimensions}|${view}`;
+  if (key === this.dimsKey) return; this.dimsKey = key;
+  clear(this.dims); this.anchors = this.anchors.filter(([n]) => n === 'bed');
+  if (!dimensions) return;
+  const { width: w, length: l, height: H, clearance: c } = s, off = Math.max(8, this.span * 0.07), gap = off * 0.16, over = off * 0.18, a = Math.max(2, off * 0.22), b = a * 0.3;
+  const mat = this.lineMat(C.blueprint), fill = this.basic(C.blueprint), V = (x: number, y: number, z: number) => new THREE.Vector3(x, y, z);
+  const seg = (...pts: THREE.Vector3[]) => this.dims.add(new THREE.LineSegments(new THREE.BufferGeometry().setFromPoints(pts), mat));
+  const head = (tip: THREE.Vector3, dir: THREE.Vector3, normal: THREE.Vector3) => this.dims.add(new THREE.Mesh(arrowGeometry(tip, dir, normal, a, b), fill));
+  const X = V(1, 0, 0), Y = V(0, 1, 0), Z = V(0, 0, 1);
+  // W along the front, L along the right side, H up the front-right edge nearest the camera, in front of it and sharing
+  // W's extension line (not in Top view, where it has no length).
+  seg(V(0, -off, 0), V(w, -off, 0), V(0, -gap, 0), V(0, -off - over, 0), V(w, -gap, 0), V(w, -off - over, 0)); head(V(0, -off, 0), X.clone().negate(), Z); head(V(w, -off, 0), X, Z);
+  seg(V(w + off, 0, 0), V(w + off, l, 0), V(w + gap, 0, 0), V(w + off + over, 0, 0), V(w + gap, l, 0), V(w + off + over, l, 0)); head(V(w + off, 0, 0), Y.clone().negate(), Z); head(V(w + off, l, 0), Y, Z);
+  this.anchors.push(['width', V(w / 2, -off, 0)], ['length', V(w + off, l / 2, 0)]);
+  if (view !== 'top') {
+   const x = w - c, y = c - off * 0.55, face = V(1, -1, 0).normalize();
+   seg(V(x, y, 0), V(x, y, H), V(x, c - gap, 0), V(x, y - over, 0), V(x, c - gap, H), V(x, y - over, H)); head(V(x, y, 0), Z.clone().negate(), face); head(V(x, y, H), Z, face);
+   this.anchors.push(['height', V(x, y, H / 2)]);
+  }
+ }
+ /** Drawing scale at the orbit target: true scale only in Top view (1 css px = 25.4/96 mm), "NTS" in perspective. */
+ private reportScale() {
+  if (!this.hooks.scale || !this.host.clientHeight) return;
+  const dist = this.camera.position.distanceTo(this.controls.target), ppm = this.host.clientHeight / (2 * dist * Math.tan(THREE.MathUtils.degToRad(this.camera.fov / 2)));
+  const top = this.input?.view === 'top' && this.camera.position.clone().sub(this.controls.target).normalize().z > 0.999, r = 96 / 25.4 / ppm;
+  const text = !top || !Number.isFinite(r) ? 'NTS' : r >= 1 ? `1:${r < 10 ? r.toFixed(1) : Math.round(r)}` : `${(1 / r).toFixed(1)}:1`;
+  if (text !== this.scaleText) { this.scaleText = text; this.hooks.scale(text); }
+ }
+ private buildTrays(offset: (t: Tile) => number[]) {
+  const { settings: s, tiles, selected, color, connection } = this.input!, C = this.C;
+  clear(this.trays, false); this.meshes = []; this.lines.clear();
+  // Matte material in the chosen finish; crisp edges. Selected: signal edges, a faint orange cast. Faces sit a hair
+  // behind their edge lines (polygon offset), so the lines always win the depth test.
+  const base = new THREE.Color(color), dark = base.r * 0.2126 + base.g * 0.7152 + base.b * 0.0722 < 0.12;
+  const solid = (c: THREE.Color) => new THREE.MeshStandardMaterial({ color: c, roughness: 0.92, metalness: 0, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1 });
+  const material = this.mat(`tray|${color}`, () => solid(base)), pickedMaterial = this.mat(`tray-picked|${color}|${C.signal}`, () => solid(base.clone().lerp(new THREE.Color(C.signal), 0.12)));
+  // Edges follow the finish's brightness, not the theme: ink on light finishes, a light hairline on dark ones.
+  const edge = this.lineMat(dark ? 0xefede8 : 0x121212, dark ? 0.8 : C.edgeOpacity), pickedEdge = this.lineMat(C.signal), hoverEdge = this.lineMat(C.blueprint);
+  const shape = `${s.wall}|${s.base}|${s.height}|${s.flare || 0}|${s.gap}|${JSON.stringify(connection)}`, used = new Set<string>();
+  for (const tile of tiles) {
+   const key = `${tile.width}|${tile.length}|${JSON.stringify(tile.layout)}|${JSON.stringify(tile.edges)}|${shape}`;
+   let entry = this.cache.get(key);
+   if (!entry) { const geometry = tileGeometry(tile, s, connection); entry = { geometry, edges: new THREE.EdgesGeometry(geometry, 30) }; this.cache.set(key, entry); }
+   used.add(key);
+   // A lone tray is always selected; tinting it would hide the preview material.
+   const isSelected = tile.id === selected && tiles.length > 1, [dx, dy] = offset(tile);
+   const mesh = new THREE.Mesh(entry.geometry, isSelected ? pickedMaterial : material); mesh.position.set(tile.x + dx, tile.y + dy, 0);
+   mesh.castShadow = true; mesh.receiveShadow = true; mesh.userData.tileId = tile.id; this.trays.add(mesh); this.meshes.push(mesh);
+   const lines = new THREE.LineSegments(entry.edges, isSelected ? pickedEdge : tile.id === this.hoverTile ? hoverEdge : edge); lines.position.copy(mesh.position); lines.userData = { selected: isSelected }; this.trays.add(lines); this.lines.set(tile.id, lines);
+  }
+  for (const [key, entry] of this.cache) if (!used.has(key)) { entry.geometry.dispose(); entry.edges.dispose(); this.cache.delete(key); }
+  this.trays.userData.edges = { edge, hoverEdge };
+ }
+ /** Drag handles: seams between module columns/rows, and every interior divider. Off while exploded or invalid. */
+ private buildHandles() {
+  const { settings: s, tiles, editable, exploded } = this.input!;
+  this.handles = []; this.picks.clear();
+  if (!editable || exploded || !tiles.length) { this.rest.forEach(p => setPoints(p, [])); this.setHover(undefined); this.markHot(); return; }
+  const H = s.height, sx = moduleSizes(tiles, 'x'), sy = moduleSizes(tiles, 'y'), x0 = s.clearance, x1 = s.width - s.clearance, y0 = s.clearance, y1 = s.length - s.clearance;
+  const first = tiles[0], mid = (t: Tile, axis: Axis) => { const b = dividerPositions(t, axis), size = axis === 'x' ? t.width : t.length; return (b.length ? b[0] : size) / 2; };
+  for (let i = 0; i < sx.length - 1; i++) { const x = seamAt(s, sx, i); this.handles.push({ id: `seam-x-${i}`, kind: 'seam', axis: 'x', index: i, a: new THREE.Vector3(x, y0, H), b: new THREE.Vector3(x, y1, H), width: s.gap + 2 * s.wall, probe: new THREE.Vector3(x, first.y + mid(first, 'y'), H) }); }
+  for (let i = 0; i < sy.length - 1; i++) { const y = seamAt(s, sy, i); this.handles.push({ id: `seam-y-${i}`, kind: 'seam', axis: 'y', index: i, a: new THREE.Vector3(x0, y, H), b: new THREE.Vector3(x1, y, H), width: s.gap + 2 * s.wall, probe: new THREE.Vector3(first.x + mid(first, 'x'), y, H) }); }
+  for (const t of tiles) for (const axis of ['x', 'y'] as const) dividerPositions(t, axis).forEach((p, i) => {
+   const other = axis === 'x' ? 'y' : 'x', len = axis === 'x' ? t.length : t.width, o = mid(t, other);
+   const at = (u: number) => axis === 'x' ? new THREE.Vector3(t.x + p, t.y + u, H) : new THREE.Vector3(t.x + u, t.y + p, H);
+   this.handles.push({ id: `divider-${t.id}-${axis}-${i}`, kind: 'divider', axis, index: i, tileId: t.id, a: at(s.wall), b: at(len - s.wall), width: s.wall, probe: at(o) });
+  });
+  for (const h of this.handles) { const m = new THREE.Mesh(this.pickBox, this.pickMaterial); m.userData.handle = h; this.picks.add(m); }
+  if (this.hover) this.hover = this.handles.find(h => h.id === this.hover!.id);
+  // Drag handles: small hollow ink squares on the wall tops at rest, constant size on screen; solid signal on hover / drag.
+  (['divider', 'seam'] as const).forEach((kind, i) => { const p = this.rest[i]; (p.material as THREE.PointsMaterial).color.setHex(this.C.inkSoft); setPoints(p, this.handles.filter(h => h.kind === kind).map(h => h.probe)); });
+  this.markHot();
+ }
+ /** The hovered or dragged handle, drawn solid signal over its hollow rest square. */
+ private markHot() {
+  const h = this.drag?.handle ?? this.hover, live = h && this.handles.find(x => x.id === h.id);
+  (this.hot.material as THREE.PointsMaterial).color.setHex(this.C.signal); setPoints(this.hot, live ? [live.probe] : []);
+ }
+
+ // ── Picking ──
+ private worldPerPixel() { return 2 * this.camera.position.distanceTo(this.controls.target) * Math.tan(THREE.MathUtils.degToRad(this.camera.fov / 2)) / Math.max(1, this.host.clientHeight); }
+ private ray(e: { clientX: number; clientY: number }) { const r = this.host.getBoundingClientRect(); this.ndc.set((e.clientX - r.left) / r.width * 2 - 1, -(e.clientY - r.top) / r.height * 2 + 1); this.raycaster.setFromCamera(this.ndc, this.camera); }
+ /** Handle under the pointer: invisible boxes on the wall tops, sized to at least a finger/cursor width on screen, not hidden behind a nearer tray. */
+ private pick(e: PointerEvent): Handle | undefined {
+  if (!this.handles.length || !this.input) return;
+  const H = this.input.settings.height, wpp = this.worldPerPixel(), px = e.pointerType === 'mouse' ? 6 : 14, depth = Math.max(H * 0.6, 2);
+  for (const m of this.picks.children) {
+   const h = m.userData.handle as Handle, w = Math.max(h.width + 1, 2 * px * wpp), len = h.a.distanceTo(h.b);
+   m.scale.set(h.axis === 'x' ? w : len, h.axis === 'x' ? len : w, depth + 1); m.position.copy(h.a).add(h.b).multiplyScalar(0.5); m.position.z = H + 1 - (depth + 1) / 2;
+  }
+  this.picks.updateMatrixWorld(true); this.ray(e);
+  const hits = this.raycaster.intersectObjects(this.picks.children, false); if (!hits.length) return;
+  const tray = this.raycaster.intersectObjects(this.meshes, false)[0], tol = 2 * px * wpp + this.input.settings.wall * 2;
+  return hits.find(hit => !tray || hit.distance <= tray.distance + tol)?.object.userData.handle as Handle | undefined;
+ }
+ /** Pointer on the horizontal plane at the organizer's top (z = height), drawer mm. */
+ private planeAt(e: { clientX: number; clientY: number }) {
+  this.ray(e); const p = new THREE.Vector3();
+  return this.raycaster.ray.intersectPlane(new THREE.Plane(new THREE.Vector3(0, 0, 1), -this.input!.settings.height), p) ? p : undefined;
+ }
+ private cursorFor(h: Handle) {
+  const a = h.probe.clone().project(this.camera), b = h.probe.clone().add(unit(h.axis).multiplyScalar(this.span * 0.05)).project(this.camera);
+  return Math.abs((b.x - a.x) * this.camera.aspect) >= Math.abs(b.y - a.y) ? 'ew-resize' : 'ns-resize';
+ }
+ /** Tray under the pointer (hover shows its edges in blueprint). */
+ private trayAt(e: PointerEvent) { this.ray(e); return this.raycaster.intersectObjects(this.meshes, false)[0]?.object.userData.tileId as string | undefined; }
+ private setHoverTile(id: string | undefined) {
+  if (id === this.hoverTile) return;
+  const m = this.trays.userData.edges as { edge: THREE.Material; hoverEdge: THREE.Material } | undefined, set = (tid: string | undefined, mat: THREE.Material | undefined) => { const l = tid && this.lines.get(tid); if (l && mat && !l.userData.selected) l.material = mat; };
+  set(this.hoverTile, m?.edge); this.hoverTile = id; set(id, m?.hoverEdge);
+ }
+ private setHover(h: Handle | undefined) {
+  if (h?.id === this.hover?.id) return;
+  this.hover = h; this.renderer.domElement.style.cursor = h ? this.cursorFor(h) : '';
+  this.markHot(); this.drawOverlay();
+ }
+
+ // ── Pointer ──
+ private onDown(e: PointerEvent) {
+  this.down = { x: e.clientX, y: e.clientY, handled: false };
+  if (this.drag || e.button !== 0 || !this.input?.editable || this.input.exploded) return;
+  const h = this.pick(e); if (!h) return;
+  const at = this.planeAt(e); if (!at) return;
+  e.stopPropagation(); e.preventDefault(); this.down.handled = true;
+  const { settings: s, tiles, selected } = this.input, ctx = this.hooks.context(), coord = h.axis === 'x' ? at.x : at.y;
+  let origin: number, start: number[] = [], tile: Tile | undefined, select: string | undefined;
+  if (h.kind === 'seam') {
+   start = moduleSizes(tiles, h.axis); origin = seamAt(s, start, h.index);
+   // Keep the selection when it is one of the two trays being resized; otherwise pick the tray under the pointer.
+   const key = h.axis === 'x' ? 'column' : 'row', other = h.axis === 'x' ? at.y : at.x, cur = tiles.find(t => t.id === selected);
+   if (!cur || (cur[key] !== h.index && cur[key] !== h.index + 1)) select = (tiles.find(t => t[key] === h.index && (h.axis === 'x' ? other >= t.y && other <= t.y + t.length : other >= t.x && other <= t.x + t.width)) || tiles.find(t => t[key] === h.index))?.id;
+  } else {
+   tile = tiles.find(t => t.id === h.tileId)!; origin = (h.axis === 'x' ? tile.x : tile.y) + dividerPositions(tile, h.axis)[h.index]; select = tile.id;
+  }
+  const cursor = this.cursorFor(h);
+  this.drag = { handle: h, pointerId: e.pointerId, grab: coord - origin, origin, ctx, start, tile, committed: '', cursor, last: { x: e.clientX, y: e.clientY } };
+  try { this.renderer.domElement.setPointerCapture(e.pointerId); } catch { /* synthetic events */ }
+  this.controls.enabled = false; this.hover = h; this.renderer.domElement.style.cursor = cursor; document.documentElement.style.cursor = cursor;
+  this.hooks.begin(); if (select && select !== selected) this.hooks.select(select);
+  this.drawOverlay();
+ }
+ private onMove(e: PointerEvent) {
+  const d = this.drag;
+  if (d) { if (e.pointerId === d.pointerId) { d.last = { x: e.clientX, y: e.clientY }; d.pending = { ...d.last, shiftKey: e.shiftKey, altKey: e.altKey }; } return; }
+  if (e.buttons || e.pointerType !== 'mouse' && e.pointerType !== 'pen') return;
+  this.hoverPending = e;
+ }
+ private onUp(e: PointerEvent) {
+  const d = this.drag, down = this.down; this.down = undefined;
+  if (d) {
+   if (e.pointerId !== d.pointerId) return;
+   if (d.pending) this.step();
+   const plan = d.plan, over = plan && (plan.errors[0] || plan.errors[1]) && plan.limit;
+   this.finish();
+   if (over) { this.lastLimit = { kind: over.kind, label: over.label, message: over.message }; this.hooks.limited(over.message); } else this.lastLimit = undefined;
+   this.hooks.end(true);
+   return;
+  }
+  if (!down || down.handled || e.button !== 0 || Math.hypot(e.clientX - down.x, e.clientY - down.y) > 5) return;
+  this.ray(e); const hit = this.raycaster.intersectObjects(this.meshes, false)[0]; if (hit) this.hooks.select(hit.object.userData.tileId);
+ }
+ /** Shift / Alt pressed or released mid-drag: plan again at the last pointer position with the new snap mode. */
+ private modifier(e: KeyboardEvent) {
+  const d = this.drag; if (!d || (e.key !== 'Shift' && e.key !== 'Alt')) return;
+  if (e.key === 'Alt') e.preventDefault(); // keep the browser menu from taking focus
+  d.pending = { ...d.last, shiftKey: e.shiftKey, altKey: e.altKey };
+ }
+ private finish() {
+  const d = this.drag; if (!d) return;
+  this.drag = undefined; this.controls.enabled = true; document.documentElement.style.cursor = '';
+  try { this.renderer.domElement.releasePointerCapture(d.pointerId); } catch { /* already released */ }
+  this.chips = []; this.markHot(); this.drawOverlay();
+ }
+ /** Esc / pointer cancel: revert the whole drag. */
+ cancel() { if (!this.drag) return; this.finish(); this.hooks.end(false); }
+ /** One rAF-throttled drag step: plan against the drag-start design, commit only the valid value when it changes. */
+ private step() {
+  const d = this.drag!, e = d.pending!; d.pending = undefined;
+  const at = this.planeAt({ clientX: e.x, clientY: e.y }); if (!at) return;
+  const h = d.handle, pos = (h.axis === 'x' ? at.x : at.y) - d.grab, stepMm = snapStep(e);
+  if (h.kind === 'seam') {
+   const a = d.start[h.index], delta = stepMm ? snapTo(a + pos - d.origin, stepMm) - a : pos - d.origin;
+   const plan = d.plan = planSeam(d.ctx, h.axis, h.index, d.start, delta), key = plan.sizes.join(',');
+   if (key !== d.committed) { d.committed = key; this.hooks.setSizes(h.axis, plan.sizes); }
+  } else {
+   const t = d.tile!, size = h.axis === 'x' ? t.width : t.length, local = pos - (h.axis === 'x' ? t.x : t.y);
+   const plan = d.plan = planDivider(d.ctx, t, h.axis, h.index, (stepMm ? snapTo(local, stepMm) : local) / size), key = String(plan.fraction);
+   if (key !== d.committed) { d.committed = key; this.hooks.setLayout(t.id, plan.layout); }
+  }
+  this.drawOverlay();
+ }
+
+ // ── Overlay: handle highlight, ghost, limit markers, dimension callouts ──
+ // Geometry is rebuilt each step; every material comes from the cache (no shader recompiles while dragging).
+ private drawOverlay() {
+  clear(this.overlay); this.chips = [];
+  if (!this.input) return;
+  const { settings: s } = this.input, C = this.C, H = s.height, top = H + 0.35;
+  const bar = (a: THREE.Vector3, b: THREE.Vector3, axis: Axis, width: number, color: number, opacity = 0.95) => {
+   const len = a.distanceTo(b), m = new THREE.Mesh(new THREE.BoxGeometry(axis === 'x' ? width : len, axis === 'x' ? len : width, 0.5), this.basic(color, opacity, false));
+   m.position.copy(a).add(b).multiplyScalar(0.5); m.position.z = top; m.renderOrder = 12; this.overlay.add(m);
+  };
+  const d = this.drag, h = d?.handle || this.hover, wpp = this.worldPerPixel();
+  if (!h) return;
+  const thick = (x: number) => Math.max(x, 3 * wpp);
+  if (!d?.plan) { bar(h.a, h.b, h.axis, thick(h.width), C.signal, d ? 1 : 0.85); return; }
+  const plan = d.plan, danger = C.danger, off = Math.max(8, this.span * 0.045), dash = Math.max(2, Math.round(this.span / 120));
+  // In-plane helpers: u runs along the drag axis, v across it.
+  const P = (u: number, v: number, z = top) => h.axis === 'x' ? new THREE.Vector3(u, v, z) : new THREE.Vector3(v, u, z);
+  const line = (pts: THREE.Vector3[], color: number, opacity = 0.95, dashed_ = false) => {
+   const g = new THREE.BufferGeometry().setFromPoints(pts), o = new THREE.Line(g, dashed_ ? this.dashMat(color, opacity, dash) : this.lineMat(color, opacity, false));
+   if (dashed_) o.computeLineDistances(); o.renderOrder = 13; this.overlay.add(o);
+  };
+  const ghost = (u0: number, u1: number, v0: number, v1: number) => {
+   if (u1 - u0 < 0.2) return;
+   const box = new THREE.BoxGeometry(...(h.axis === 'x' ? [u1 - u0, v1 - v0, H] : [v1 - v0, u1 - u0, H]) as [number, number, number]), c = P((u0 + u1) / 2, (v0 + v1) / 2, H / 2);
+   const fillMesh = new THREE.Mesh(box, this.basic(danger, 0.06)); fillMesh.position.copy(c); fillMesh.renderOrder = 11; this.overlay.add(fillMesh);
+   const edges = new THREE.LineSegments(new THREE.EdgesGeometry(box), this.lineMat(danger, 0.9, false)); edges.position.copy(c); edges.renderOrder = 13; this.overlay.add(edges);
+  };
+  /** Dimension line between u0 and u1 at v (extension lines from vFrom); `chip` adds its callout. */
+  const dim = (u0: number, u1: number, v: number, vFrom: number, text: string, error: string | undefined, chip: boolean) => {
+   const color = error ? danger : C.blueprint, tick = off * 0.18, ext = v + Math.sign(v - vFrom) * tick;
+   line([P(u0, v), P(u1, v)], color); line([P(u0, vFrom), P(u0, ext)], color, 0.6); line([P(u1, vFrom), P(u1, ext)], color, 0.6);
+   const along = P(1, v).sub(P(0, v)), n = new THREE.Vector3(0, 0, 1);
+   if (Math.abs(u1 - u0) > tick * 2.6) for (const [u, sgn] of [[Math.min(u0, u1), -1], [Math.max(u0, u1), 1]] as const) { const m = new THREE.Mesh(arrowGeometry(P(u, v), along.clone().multiplyScalar(sgn), n, tick * 1.1, tick * 0.34), this.basic(color, 1, false)); m.renderOrder = 13; this.overlay.add(m); }
+   if (chip) this.chips.push({ text: error ? `${text} — ${error}` : text, tone: error ? 'error' : 'ok', at: P((u0 + u1) / 2, v) });
+  };
+  /** Limit marker; each tag steps further out so two never overlap. */
+  const mark = (u: number, v0: number, v1: number, label: string, k: number) => { line([P(u, v0, top), P(u, v1, top)], danger, 1, true); line([P(u, v0, 0.2), P(u, v1, 0.2)], danger, 0.7, true); line([P(u, v1, 0.2), P(u, v1, top)], danger, 0.7, true); this.chips.push({ text: label, tone: 'mark', at: P(u, v1 + off * (0.35 + 0.8 * k), top) }); };
+  // Within the limits both spans get a callout; past a limit only the span that hit it does (one red callout).
+  const over = !!(plan.errors[0] || plan.errors[1]), side = plan.limit?.side ?? (plan.errors[0] ? 0 : 1), callout = (i: 0 | 1) => !over || i === side;
+  const mm = (n: number) => `${fmt(Math.max(0, n))} mm`;
+  if (isSeam(plan)) {
+   const i = h.index, sizes = plan.sizes, startU = moduleStart(s, d.start, i), seam = seamAt(s, sizes, i), req = plan.requested, reqSeam = startU + req[0] + s.gap / 2;
+   const across = h.axis === 'x' ? [s.clearance, s.length - s.clearance] : [s.clearance, s.width - s.clearance], [v0, v1] = across;
+   const rows = this.input.tiles.filter(t => (h.axis === 'x' ? t.column : t.row) === i);
+   const spans = rows.map(t => h.axis === 'x' ? [t.y, t.y + t.length] : [t.x, t.x + t.width]);
+   if (plan.errors[0]) for (const [a, b] of spans) ghost(startU, startU + Math.max(0, req[0]), a, b);
+   if (plan.errors[1]) for (const [a, b] of spans) ghost(reqSeam + s.gap / 2, reqSeam + s.gap / 2 + Math.max(0, req[1]), a, b);
+   bar(P(seam, v0), P(seam, v1), h.axis, thick(h.width), C.signal);
+   if (over) line([P(reqSeam, v0 - off * 0.5), P(reqSeam, v1)], danger, 0.9, true);
+   plan.marks.forEach((m, k) => mark(d.origin + m.at, v0 - off * 1.4, v1 + off * 0.3, m.label, k));
+   const v = v0 - off, e0 = plan.errors[0], e1 = plan.errors[1];
+   dim(startU, startU + Math.max(0, req[0]), v, v0, mm(req[0]), e0, callout(0));
+   dim(reqSeam + s.gap / 2, reqSeam + s.gap / 2 + Math.max(0, req[1]), v, v0, mm(req[1]), e1, callout(1));
+  } else {
+   const t = d.tile!, size = h.axis === 'x' ? t.width : t.length, o = h.axis === 'x' ? t.x : t.y, f = flareOf(t, s);
+   const [lo, hi] = h.axis === 'x' ? ['left', 'right'] as const : ['front', 'back'] as const;
+   const fr = dividerFractions(t.layout, h.axis).map((v, k) => k === h.index ? plan.requested : v), b = [0, ...fr.map(v => v * size), size], open = openings(t, s, h.axis, fr), k = h.index, last = b.length - 2;
+   const v0 = (h.axis === 'x' ? t.y : t.x), v1 = v0 + (h.axis === 'x' ? t.length : t.width);
+   const face = (j: number, side: 0 | 1) => o + (side ? b[j + 1] - (j === last ? f.wall(hi) : s.wall / 2) : b[j] + (j === 0 ? f.wall(lo) : s.wall / 2));
+   if (over) ghost(o + plan.requested * size - s.wall / 2, o + plan.requested * size + s.wall / 2, v0 + s.wall, v1 - s.wall);
+   bar(P(o + plan.fraction * size, v0 + s.wall), P(o + plan.fraction * size, v1 - s.wall), h.axis, thick(s.wall), C.signal);
+   plan.marks.forEach((m, j) => mark(o + m.at * size, v0 - off * 1.2, v1 + off * 0.2, m.label, j));
+   const v = v0 - off * 0.7;
+   dim(face(k, 0), Math.max(face(k, 0), face(k, 1)), v, v0, mm(open[k]), plan.errors[0], callout(0));
+   dim(face(k + 1, 0), Math.max(face(k + 1, 0), face(k + 1, 1)), v, v0, mm(open[k + 1]), plan.errors[1], callout(1));
+  }
+ }
+
+ // ── Labels ──
+ private place() {
+  const host = this.host, cw = host.clientWidth, ch = host.clientHeight, v = new THREE.Vector3(), labels = this.hooks.labels();
+  /** Position a chip over a scene point; `keep` holds it inside the canvas (drag callouts must stay readable). */
+  const put = (el: HTMLElement, at: THREE.Vector3, keep = false) => {
+   v.copy(at).project(this.camera); let x = (v.x + 1) / 2 * cw, y = (1 - v.y) / 2 * ch;
+   if (keep) { const hw = el.offsetWidth / 2 + 8, hh = el.offsetHeight / 2 + 8; x = Math.min(cw - hw, Math.max(hw, x)); y = Math.min(ch - hh, Math.max(hh, y)); }
+   const visible = v.z < 1 && (keep || Math.abs(v.x) < 1.1 && Math.abs(v.y) < 1.1); el.style.opacity = visible ? '' : '0'; el.style.transform = `translate(${x.toFixed(1)}px,${y.toFixed(1)}px) translate(-50%,-50%)`;
+  };
+  // The drawer chips step aside while a drag shows its own dimensions.
+  for (const name of ['width', 'length', 'height', 'bed'] as const) { const el = labels[name], at = this.anchors.find(([n]) => n === name)?.[1]; if (!el) continue; if (!at) { el.style.opacity = '0'; continue; } put(el, at); if (this.drag && name !== 'bed') el.style.opacity = '0'; }
+  this.dims.visible = !this.drag;
+  const layer = this.hooks.callouts();
+  if (layer) {
+   while (this.chipEls.length < this.chips.length) { const el = document.createElement('div'); el.className = 'dim-chip mono drag-chip'; layer.appendChild(el); this.chipEls.push(el); }
+   this.chipEls.forEach((el, i) => { const c = this.chips[i]; el.hidden = !c; if (!c) return; if (el.textContent !== c.text) el.textContent = c.text; el.dataset.tone = c.tone; put(el, c.at, true); });
+  }
+  const svg = this.hooks.axes(); if (!svg) return; const q = this.camera.quaternion.clone().invert();
+  (['x', 'y', 'z'] as const).forEach((a, i) => { v.set(+(i === 0), +(i === 1), +(i === 2)).applyQuaternion(q); const line = svg.querySelector<SVGLineElement>(`.ax-${a}`), text = svg.querySelector<SVGTextElement>(`.at-${a}`); line?.setAttribute('x2', String(28 + v.x * 18)); line?.setAttribute('y2', String(28 - v.y * 18)); text?.setAttribute('x', String(28 + v.x * 24)); text?.setAttribute('y', String(31 - v.y * 24)); });
+ }
+
+ // ── Dev test hook ──
+ /** Every drag handle with its probe point in client (page) pixels. */
+ handleScreens() {
+  const r = this.host.getBoundingClientRect(), v = new THREE.Vector3();
+  return this.handles.map(h => { v.copy(h.probe).project(this.camera); return { id: h.id, kind: h.kind, axis: h.axis, index: h.index, tileId: h.tileId, x: r.left + (v.x + 1) / 2 * r.width, y: r.top + (1 - v.y) / 2 * r.height, world: h.probe.toArray() }; });
+ }
+ /** A drawer-space point (mm) in client pixels. */
+ project(x: number, y: number, z: number) { const r = this.host.getBoundingClientRect(), v = new THREE.Vector3(x, y, z).project(this.camera); return { x: r.left + (v.x + 1) / 2 * r.width, y: r.top + (1 - v.y) / 2 * r.height }; }
+ testState() {
+  const d = this.drag, p = d?.plan;
+  return {
+   hover: this.hover?.id, editable: !!this.input?.editable, exploded: !!this.input?.exploded, view: this.input?.view, auto: this.auto,
+   camera: this.camera.position.toArray(), lastLimit: this.lastLimit,
+   drag: d ? { handle: d.handle.id, requested: p?.requested, committed: p ? (isSeam(p) ? p.sizes : p.fraction) : undefined, errors: p?.errors, limit: p?.limit && { kind: p.limit.kind, label: p.limit.label, message: p.limit.message }, marks: p?.marks, overLimit: !!p && !!(p.errors[0] || p.errors[1]) } : null,
+   chips: this.chips.map(c => ({ text: c.text, tone: c.tone })),
+  };
+ }
+
+ dispose() {
+  cancelAnimationFrame(this.frame); this.resize.disconnect(); this.cleanup.forEach(f => f()); this.controls.dispose();
+  this.chipEls.forEach(el => el.remove());
+  clear(this.stage, true, true); clear(this.dims); clear(this.dots, true, true); clear(this.trays, false); clear(this.overlay);
+  this.mats.forEach(m => m.dispose()); this.mats.clear();
+  for (const e of this.cache.values()) { e.geometry.dispose(); e.edges.dispose(); }
+  this.pickBox.dispose(); this.pickMaterial.dispose(); this.key.shadow.map?.dispose();
+  this.rest.forEach(p => (p.material as THREE.PointsMaterial).map?.dispose());
+  this.renderer.dispose(); this.renderer.domElement.remove();
+ }
+}
+
+/** Flat filled arrowhead: tip at `tip`, pointing along `dir`, lying in the plane with normal `normal` (length a, half-width b). */
+function arrowGeometry(tip: THREE.Vector3, dir: THREE.Vector3, normal: THREE.Vector3, a: number, b: number) {
+ const d = dir.clone().normalize(), side = new THREE.Vector3().crossVectors(d, normal).normalize().multiplyScalar(b), base = tip.clone().sub(d.multiplyScalar(a));
+ const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute([...tip.toArray(), ...base.clone().add(side).toArray(), ...base.sub(side).toArray()], 3)); return g;
+}
+/** Drafting center line: long dash, gap, dot, gap (unit = dot length), as line segments along a polyline. */
+function centerline(points: THREE.Vector3[], color: number, opacity: number, unit: number) {
+ const pattern = [8 * unit, 2 * unit, unit, 2 * unit], out: number[] = [], d = new THREE.Vector3();
+ let k = 0, left = pattern[0];
+ for (let i = 0; i < points.length - 1; i++) {
+  const a = points[i], len = a.distanceTo(points[i + 1]); d.subVectors(points[i + 1], a).normalize();
+  for (let t = 0; t < len - 1e-9;) {
+   const step = Math.min(left, len - t);
+   if (k % 2 === 0) out.push(a.x + d.x * t, a.y + d.y * t, a.z + d.z * t, a.x + d.x * (t + step), a.y + d.y * (t + step), a.z + d.z * (t + step));
+   t += step; left -= step; if (left <= 1e-9) { k = (k + 1) % pattern.length; left = pattern[k]; }
+  }
+ }
+ const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(out, 3));
+ return new THREE.LineSegments(g, new THREE.LineBasicMaterial({ color, transparent: true, opacity }));
+}
+/** Point positions for a Points object (its geometry replaced; the material, and so its program, stays). */
+function setPoints(p: THREE.Points, at: THREE.Vector3[]) { p.geometry.dispose(); p.geometry = new THREE.BufferGeometry().setFromPoints(at.map(v => new THREE.Vector3(v.x, v.y, v.z + 0.3))); }
+/** A hollow square sprite, exactly `px` device pixels with a `line`-pixel border, white (tinted by the material color). */
+function hollow(px: number, line: number) {
+ const c = document.createElement('canvas'); c.width = c.height = px;
+ const g = c.getContext('2d'); if (g) { g.fillStyle = '#fff'; g.fillRect(0, 0, px, px); g.clearRect(line, line, px - 2 * line, px - 2 * line); }
+ const t = new THREE.CanvasTexture(c); t.magFilter = t.minFilter = THREE.NearestFilter; t.generateMipmaps = false; return t;
+}
+/** Remove a group's children, disposing their geometry (tray geometry is cached: pass false). Materials are cached and shared, so only `materials` disposes them. */
+function clear(group: THREE.Group, geometry = true, materials = false) {
+ for (const o of [...group.children]) {
+  group.remove(o);
+  const m = o as THREE.Mesh;
+  if (geometry) m.geometry?.dispose();
+  if (materials && m.material) (Array.isArray(m.material) ? m.material : [m.material]).forEach(x => x.dispose());
+ }
+}

@@ -1,0 +1,133 @@
+/**
+ * Direct manipulation in the 3D view: moving the seam between two module columns/rows, and moving a
+ * compartment divider inside one module. Pure math; the only limits are the printer bed (per axis,
+ * joint footprint included) and the physical checks the rest of the app already enforces.
+ * A plan always carries a valid value to commit plus what the pointer asked for, so the view can show
+ * the over-limit request without ever committing it.
+ */
+import { validate, makeTiles, layoutIssue, dividerFractions, dividerRange, withDivider, flareOf, type Axis, type Layout, type Settings, type Tile } from './geometry';
+import { axisLimits, connectionErrors, type Connection } from './connections';
+import { BED_MARGIN, bedLimits, type Printer } from './printers';
+
+export type EditContext = { settings: Settings; layouts: Record<string, Layout>; connection: Connection; printer: Printer };
+export type LimitKind = 'bed' | 'tile' | 'min' | 'fit';
+/** The binding limit of a drag: `at` is the closest valid value (seam: offset in mm from the start; divider: fraction). `side` is the span that hit it (0 before the handle, 1 after). */
+export type Limit = { kind: LimitKind; side: 0 | 1; label: string; message: string; at: number; max?: number };
+/** A marker line where a limit sits, in the same units as Limit.at. */
+export type Mark = { at: number; kind: LimitKind; label: string };
+/** Smallest module, the same rule as gridErrors/validate. */
+export const MIN_MODULE = 20;
+/** Snap steps in mm: fine by default, coarse with Shift; Alt drags freely. */
+export const SNAP = { fine: 0.5, coarse: 5 };
+export const snapStep = (mods: { shiftKey?: boolean; altKey?: boolean }) => mods.altKey ? 0 : mods.shiftKey ? SNAP.coarse : SNAP.fine;
+export const snapTo = (v: number, step: number) => step > 0 ? Math.round(v / step) * step : v;
+const n1 = (v: number) => Number(v.toFixed(1)).toString();
+const EPS = 1e-9;
+
+/** Module sizes along an axis: column widths ('x') or row lengths ('y'). */
+export const moduleSizes = (tiles: Tile[], axis: Axis) => axis === 'x' ? tiles.filter(t => t.row === 0).map(t => t.width) : tiles.filter(t => t.column === 0).map(t => t.length);
+/** Start of module `index` along the axis, drawer coordinates. */
+export const moduleStart = (s: Settings, sizes: number[], index: number) => s.clearance + sizes.slice(0, index).reduce((a, b) => a + b, 0) + index * s.gap;
+/** Middle of the gap between module `index` and `index + 1`, drawer coordinates. */
+export const seamAt = (s: Settings, sizes: number[], index: number) => moduleStart(s, sizes, index + 1) - s.gap / 2;
+/** Largest body size per module along the axis: the per-axis bed limit (or the smaller maximum tile size), minus the joint tab on every module that carries one (all but the last). */
+export function bodyLimits(s: Settings, c: Connection, p: Printer, axis: Axis, count: number): number[] {
+ const lim = axisLimits(s, p, c)[axis], joint = c.type !== 'none' ? c.depth + s.gap : 0;
+ return Array.from({ length: count }, (_, i) => lim - (i < count - 1 ? joint : 0));
+}
+/** 'tile' when the user's maximum tile size, not the bed, sets this axis's limit. */
+const limitSource = (s: Settings, c: Connection, p: Printer, axis: Axis): 'bed' | 'tile' => axisLimits(s, p, c)[axis] >= s.maxTile - EPS && s.maxTile < bedLimits(p).long - EPS ? 'tile' : 'bed';
+const overLabel = (kind: 'bed' | 'tile', p: Printer, max: number) => kind === 'bed' ? `EXCEEDS ${p.name.toUpperCase()} BED (MAX ${n1(max)} mm)` : `EXCEEDS MAX TILE SIZE (MAX ${n1(max)} mm)`;
+const minLabel = `BELOW MIN ${MIN_MODULE} mm`;
+/** Short callout label for a fit message from layoutIssue/connectionErrors. */
+export const fitLabel = (message: string) => /receiver|joint/i.test(message) ? 'NO ROOM FOR JOINT' : /flare/i.test(message) ? 'FLARE NEEDS MORE FLOOR' : /narrow/i.test(message) ? 'COMPARTMENT TOO NARROW' : 'DOES NOT FIT';
+
+/** First physical problem with these module sizes (compartments, flared floor, joints) in the modules next to the seam. */
+export function seamIssue(ctx: EditContext, axis: Axis, index: number, sizes: number[]): string | undefined {
+ const { settings, layouts, connection: c, printer: p } = ctx, s = { ...settings, [axis === 'x' ? 'columnWidths' : 'rowLengths']: sizes };
+ const invalid = validate(s, p)[0]; if (invalid) return invalid;
+ const tiles = makeTiles(s, layouts, c, p); if (!tiles.length) return 'These module sizes do not fit.';
+ const near = tiles.filter(t => { const k = axis === 'x' ? t.column : t.row; return k === index || k === index + 1; });
+ return near.map(t => layoutIssue(t, s)).find(Boolean) || connectionErrors(s, c, near, p)[0];
+}
+/** Largest step from `ok` toward `bad` that passes `fits` (bisection, then rounded toward `ok` to 0.01). */
+function backOff(fits: (v: number) => boolean, ok: number, bad: number, round = 100): number {
+ for (let k = 0; k < 40; k++) { const m = (ok + bad) / 2; if (fits(m)) ok = m; else bad = m; }
+ const r = (bad > ok ? Math.floor : Math.ceil)(ok * round) / round;
+ return fits(r) ? r : ok;
+}
+
+export type SeamPlan = {
+ /** Sizes to commit: always valid. */ sizes: number[];
+ /** The two adjacent sizes the pointer asks for (may be over a limit). */ requested: [number, number];
+ /** Per-span callout error for the requested sizes. */ errors: [string | undefined, string | undefined];
+ limit?: Limit; marks: Mark[];
+};
+/**
+ * Move the seam after module `index` by `delta` mm from `start` sizes: module index grows, index + 1 shrinks, the sum stays.
+ * Bounded by the printer bed per axis (joint footprint included), the 20 mm module minimum, then every compartment/joint fit check.
+ */
+export function planSeam(ctx: EditContext, axis: Axis, index: number, start: number[], delta: number): SeamPlan {
+ const { settings: s, connection: c, printer: p } = ctx, lim = bodyLimits(s, c, p, axis, start.length), source = limitSource(s, c, p, axis);
+ const a = start[index], b = start[index + 1], requested: [number, number] = [a + delta, b - delta];
+ const bedHi = lim[index] - a, bedLo = b - lim[index + 1], minHi = b - MIN_MODULE, minLo = MIN_MODULE - a;
+ const hi = Math.min(bedHi, minHi), lo = Math.max(bedLo, minLo);
+ const sizesAt = (d: number) => start.map((v, i) => i === index ? a + d : i === index + 1 ? b - d : v);
+ const errors: SeamPlan['errors'] = [undefined, undefined], marks: Mark[] = [];
+ const span = (side: 0 | 1) => {
+  const v = requested[side], max = lim[index + side];
+  if (v > max + EPS) { errors[side] = overLabel(source, p, max); marks.push({ at: side ? bedLo : bedHi, kind: source, label: source === 'bed' ? 'BED LIMIT' : 'TILE LIMIT' }); }
+  else if (v < MIN_MODULE - EPS) { errors[side] = minLabel; marks.push({ at: side ? minHi : minLo, kind: 'min', label: `MIN ${MIN_MODULE} mm` }); }
+ };
+ span(0); span(1);
+ let d = lo > hi ? 0 : Math.min(hi, Math.max(lo, delta)), limit: Limit | undefined;
+ if (delta > hi + EPS || delta < lo - EPS) {
+  const grow = delta > 0, side: 0 | 1 = grow ? (bedHi <= minHi ? 0 : 1) : (bedLo >= minLo ? 1 : 0), over = grow ? bedHi <= minHi : bedLo >= minLo;
+  const max = lim[index + side], joint = c.type !== 'none' && index + side < start.length - 1;
+  limit = over
+   ? { kind: source, side, at: d, max, label: errors[side] || overLabel(source, p, max), message: source === 'bed' ? `Module limited to ${n1(max)} mm: the ${p.name} bed is ${p.width} × ${p.length} mm with a ${BED_MARGIN} mm margin${joint ? `, and its ${n1(c.depth + s.gap)} mm joint tab counts too` : ''}.` : `Module limited to ${n1(max)} mm by the maximum tile size. Raise it (up to the ${p.name} bed) for larger modules.` }
+   : { kind: 'min', side, at: d, label: minLabel, message: `Module limited to ${MIN_MODULE} mm, the smallest printable module.` };
+ }
+ const fits = (x: number) => !seamIssue(ctx, axis, index, sizesAt(x));
+ if (!fits(d)) {
+  const far = d;
+  d = fits(0) ? backOff(fits, 0, d) : 0;
+  // Name the check that binds just past the stop, not whatever fails further out.
+  const message = seamIssue(ctx, axis, index, sizesAt(d + Math.sign(far - d) * 0.02)) || seamIssue(ctx, axis, index, sizesAt(far))!;
+  const side: 0 | 1 = delta >= 0 ? 1 : 0, label = fitLabel(message);
+  if (!errors[side]) errors[side] = label;
+  marks.push({ at: d, kind: 'fit', label: 'FIT LIMIT' });
+  limit = { kind: 'fit', side, at: d, label, message: `Module stopped at ${n1(sizesAt(d)[index + side])} mm. ${message}` };
+ }
+ return { sizes: sizesAt(d), requested, errors, limit, marks };
+}
+
+/** Clear openings (top, inside the walls) of every compartment along the axis for these divider fractions. */
+export function openings(tile: Tile, s: Settings, axis: Axis, fractions = dividerFractions(tile.layout, axis)): number[] {
+ const size = axis === 'x' ? tile.width : tile.length, f = flareOf(tile, s), [lo, hi] = axis === 'x' ? ['left', 'right'] as const : ['front', 'back'] as const;
+ const b = [0, ...fractions.map(v => v * size), size];
+ return b.slice(1).map((v, k) => v - b[k] - (k === 0 ? f.wall(lo) : s.wall / 2) - (k === b.length - 2 ? f.wall(hi) : s.wall / 2));
+}
+export type DividerPlan = {
+ /** Layout to commit: always valid. */ layout: Layout; fraction: number;
+ /** Fraction the pointer asks for, kept between the neighbors. */ requested: number;
+ errors: [string | undefined, string | undefined]; limit?: Limit; marks: Mark[];
+};
+/** Move divider `index` of a module to `fraction`, limited by the minimum opening, the flare floor and the joint receivers. */
+export function planDivider(ctx: EditContext, tile: Tile, axis: Axis, index: number, fraction: number): DividerPlan {
+ const { settings: s, connection: c, printer: p } = ctx, f = dividerFractions(tile.layout, axis), size = axis === 'x' ? tile.width : tile.length;
+ const gap = 1e-3, lo = (index ? f[index - 1] : 0) + gap, hi = (index < f.length - 1 ? f[index + 1] : 1) - gap;
+ const requested = Math.min(hi, Math.max(lo, Number.isFinite(fraction) ? fraction : f[index]));
+ const issueAt = (x: number) => { const t = { ...tile, layout: withDivider(tile.layout, axis, index, x) }; return layoutIssue(t, s) || connectionErrors(s, c, [t], p)[0]; };
+ const [min, max] = dividerRange(tile, s, axis, index);
+ let at = min > max ? f[index] : Math.min(max, Math.max(min, requested));
+ if (issueAt(at)) at = issueAt(f[index]) ? f[index] : backOff(x => !issueAt(x), f[index], at, 1e6);
+ const errors: DividerPlan['errors'] = [undefined, undefined], marks: Mark[] = [];
+ let limit: Limit | undefined;
+ if (Math.abs(requested - at) * size > 1e-6) {
+  const side: 0 | 1 = requested < at ? 0 : 1, message = issueAt(at + Math.sign(requested - at) * Math.min(Math.abs(requested - at), 0.02 / size)) || issueAt(requested) || 'This position does not fit.', label = fitLabel(message);
+  errors[side] = label; marks.push({ at, kind: 'fit', label: 'MIN OPENING' });
+  limit = { kind: 'fit', side, at, label, message: `Divider stopped at ${n1(at * size)} mm. ${message}` };
+ }
+ return { layout: withDivider(tile.layout, axis, index, at), fraction: at, requested, errors, limit, marks };
+}

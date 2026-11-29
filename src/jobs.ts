@@ -1,0 +1,135 @@
+/**
+ * Shared slicing state: per-plate slice results plus the selected slicer profile, filament and overrides.
+ * Slicing writes it, Manufacturing reads finished results. A result is STALE when the plate's design hash
+ * or the slicing config changed after it was sliced. Persisted in localStorage (memory-only where unavailable).
+ */
+import { useSyncExternalStore } from 'react';
+import type { Settings } from './geometry';
+import type { Connection } from './connections';
+import type { Printer } from './printers';
+import type { PrintPlate } from './printing';
+import type { SliceStats } from '../server/profiles';
+
+export type { SliceStats };
+export type SliceStatus = 'idle' | 'queued' | 'slicing' | 'done' | 'error' | 'stale';
+export type SliceConfig = {
+ /** Bridge profile id; null = the bridge default (Ender-3 Pro Klipper · calibrated). */ profileId: string | null;
+ /** PrusaSlicer filament preset id; null = the profile's own filament. */ filamentId: string | null;
+ /** Quick overrides (server/profiles.ts OVERRIDES keys). Absent key = profile value. */ overrides: Record<string, number | string | boolean>;
+ /** Advanced `key = value` overrides. */ advanced: [string, string][];
+};
+export type PlateJob = {
+ plateIndex: number;
+ designHash: string;
+ configHash: string;
+ status: Exclude<SliceStatus, 'idle' | 'stale'>;
+ jobId?: string;
+ stats?: SliceStats;
+ filename?: string;
+ warnings?: string[];
+ error?: string;
+ updatedAt: number;
+ /** Set by Manufacturing after an upload: path relative to the gcodes root. */ uploaded?: { path: string; at: number; printerUrl: string };
+};
+export type JobsState = { config: SliceConfig; jobs: Record<number, PlateJob> };
+/** What a design hash covers. */
+export type DesignInput = { settings: Settings; connection: Connection; printer: Printer };
+
+export const DEFAULT_SLICE_CONFIG: SliceConfig = { profileId: null, filamentId: null, overrides: {}, advanced: [] };
+const KEY = 'slotly-slicing-v1';
+
+// ---------- Hashing ----------
+/** Deterministic JSON: sorted keys, numbers rounded to 1e-6, undefined dropped. */
+export function stableStringify(value: unknown): string {
+ if (value === null || value === undefined) return 'null';
+ if (typeof value === 'number') return Number.isFinite(value) ? String(Math.round(value * 1e6) / 1e6) : 'null';
+ if (typeof value !== 'object') return JSON.stringify(value);
+ if (Array.isArray(value)) return `[${value.map(stableStringify).join(',')}]`;
+ return `{${Object.keys(value).filter(k => (value as Record<string, unknown>)[k] !== undefined).sort().map(k => `${JSON.stringify(k)}:${stableStringify((value as Record<string, unknown>)[k])}`).join(',')}}`;
+}
+/** cyrb53: fast 53-bit string hash, as 14 hex chars. */
+export function hashString(str: string, seed = 0): string {
+ let h1 = 0xdeadbeef ^ seed, h2 = 0x41c6ce57 ^ seed;
+ for (let i = 0; i < str.length; i++) { const ch = str.charCodeAt(i); h1 = Math.imul(h1 ^ ch, 2654435761); h2 = Math.imul(h2 ^ ch, 1597334677); }
+ h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+ h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+ return (4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(16).padStart(14, '0');
+}
+/**
+ * Hash of everything that shapes one plate's printed geometry: settings, joints, printer, and the plate's parts
+ * (placement, rotation, tile size, compartment layout and joint edges). Other plates' edits do not stale it.
+ */
+export function designHash(design: DesignInput, plate: PrintPlate): string {
+ const { settings, connection, printer } = design;
+ return hashString(stableStringify({
+  settings, connection, printer: { id: printer.id, width: printer.width, length: printer.length, height: printer.height },
+  parts: plate.parts.map(({ tile, ...p }) => ({ ...p, tile: tile && { index: tile.index, row: tile.row, column: tile.column, width: tile.width, length: tile.length, layout: tile.layout, edges: tile.edges } })),
+ }));
+}
+export const plateHashes = (design: DesignInput, plates: PrintPlate[]) => plates.map(p => designHash(design, p));
+export const configHash = (config: SliceConfig) => hashString(stableStringify({ ...config, advanced: config.advanced.filter(([k]) => k.trim()) }));
+
+/** Status shown for a plate: finished results whose design/config hash no longer match are stale. */
+export function effectiveStatus(job: PlateJob | undefined, design: string, config: string): SliceStatus {
+ if (!job) return 'idle';
+ if ((job.status === 'done' || job.status === 'error') && (job.designHash !== design || job.configHash !== config)) return 'stale';
+ return job.status;
+}
+export type SlicingSummary = { total: number; done: number; stale: number; active: number; errors: number; printTimeSeconds: number; filamentGrams: number; filamentMm: number; filamentCost: number };
+export function slicingSummary(state: JobsState, hashes: string[], cfg: string = configHash(state.config)): SlicingSummary {
+ const sum: SlicingSummary = { total: hashes.length, done: 0, stale: 0, active: 0, errors: 0, printTimeSeconds: 0, filamentGrams: 0, filamentMm: 0, filamentCost: 0 };
+ hashes.forEach((h, i) => {
+  const job = state.jobs[i], status = effectiveStatus(job, h, cfg);
+  if (status === 'done') { sum.done++; sum.printTimeSeconds += job!.stats?.printTimeSeconds || 0; sum.filamentGrams += job!.stats?.filamentGrams || 0; sum.filamentMm += job!.stats?.filamentMm || 0; sum.filamentCost += job!.stats?.filamentCost || 0; }
+  else if (status === 'stale') sum.stale++;
+  else if (status === 'queued' || status === 'slicing') sum.active++;
+  else if (status === 'error') sum.errors++;
+ });
+ return sum;
+}
+/** Finished, current results (for Manufacturing). */
+export const readyJobs = (state: JobsState, hashes: string[], cfg: string = configHash(state.config)) => hashes.map((h, i) => state.jobs[i]).filter((job, i): job is PlateJob => effectiveStatus(job, hashes[i], cfg) === 'done');
+
+// ---------- Store ----------
+type Listener = () => void;
+function storage(): Storage | null { try { return typeof localStorage !== 'undefined' ? localStorage : null; } catch { return null; } }
+function load(): JobsState {
+ try {
+  const raw = JSON.parse(storage()?.getItem(KEY) || 'null') as Partial<JobsState> | null;
+  if (!raw || typeof raw !== 'object') throw 0;
+  const config = { ...DEFAULT_SLICE_CONFIG, ...(raw.config || {}) };
+  if (!Array.isArray(config.advanced)) config.advanced = [];
+  if (!config.overrides || typeof config.overrides !== 'object') config.overrides = {};
+  const jobs: Record<number, PlateJob> = {};
+  // In-flight work does not survive a reload.
+  for (const [k, j] of Object.entries(raw.jobs || {})) if (j && typeof j === 'object' && (j.status === 'done' || j.status === 'error')) jobs[Number(k)] = j;
+  return { config, jobs };
+ } catch { return { config: DEFAULT_SLICE_CONFIG, jobs: {} }; }
+}
+let state: JobsState = load();
+const listeners = new Set<Listener>();
+function commit(next: JobsState) {
+ state = next;
+ try { storage()?.setItem(KEY, JSON.stringify(next)); } catch { /* storage full or blocked; state stays in memory */ }
+ for (const l of [...listeners]) l();
+}
+export const jobsStore = {
+ getState: () => state,
+ subscribe(fn: Listener) { listeners.add(fn); return () => { listeners.delete(fn); }; },
+ setConfig(patch: Partial<SliceConfig>) { commit({ ...state, config: { ...state.config, ...patch } }); },
+ /** Set (value) or reset to profile (undefined) one quick override. */
+ setOverride(key: string, value: number | string | boolean | undefined) { const overrides = { ...state.config.overrides }; if (value === undefined) delete overrides[key]; else overrides[key] = value; commit({ ...state, config: { ...state.config, overrides } }); },
+ /** Create or patch a plate's job. `designHash`/`configHash` are required when creating. */
+ setJob(plateIndex: number, patch: Partial<PlateJob>) {
+  const prev = state.jobs[plateIndex];
+  const job = { ...(prev || { plateIndex, designHash: '', configHash: '', status: 'queued' }), ...patch, plateIndex, updatedAt: Date.now() } as PlateJob;
+  commit({ ...state, jobs: { ...state.jobs, [plateIndex]: job } });
+ },
+ clearJob(plateIndex: number) { const jobs = { ...state.jobs }; delete jobs[plateIndex]; commit({ ...state, jobs }); },
+ /** Drop results for plates that no longer exist (plate count shrank). */
+ prune(plateCount: number) { if (Object.keys(state.jobs).some(k => Number(k) >= plateCount)) commit({ ...state, jobs: Object.fromEntries(Object.entries(state.jobs).filter(([k]) => Number(k) < plateCount)) }); },
+ clearAll() { commit({ ...state, jobs: {} }); },
+ /** Tests only. */
+ reset(next: JobsState = { config: DEFAULT_SLICE_CONFIG, jobs: {} }) { commit(next); },
+};
+export const useJobs = (): JobsState => useSyncExternalStore(jobsStore.subscribe, jobsStore.getState, jobsStore.getState);
