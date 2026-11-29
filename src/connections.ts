@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import polygonClipping from 'polygon-clipping';
-import type { Settings, Tile } from './geometry';
+import { checkWarp, dividerPositions, flareOf, flareWarp, isFlared, type Settings, type Side, type Tile } from './geometry';
+import { bedLimits, defaultPrinter, type Printer } from './printers';
 
 type Point = [number, number];
 type Ring = Point[];
@@ -12,22 +13,59 @@ export function normalizeConnection(value: unknown): Connection {
  if(!v||!['none','dovetail','tongue'].includes(String(v.type))||v.type==='none')return {...defaultConnection};
  return {type:v.type!,width:v.width??12,depth:v.depth??4,tolerance:v.tolerance??0.2,count:v.count??2};
 }
-export function connectionErrors(s: Settings,c: Connection,tiles: Tile[]=[]): string[] {
+/** Joint minimums that protect printability; upper bounds come from the per-module fit checks. */
+export const JOINT_LIMITS = { width: { min: 6 }, depth: { min: 2 }, tolerance: { min: 0.1 }, count: { min: 1 } };
+/** Floor left between a leaning wall's base and the nearest joint wall, mm. */
+export const FLARE_JOINT_GAP = 1;
+/** Browser preview limit (computational, not a design constraint). */
+export const MAX_MODULES = 2000;
+/** Per-axis footprint limits. On a rectangular bed the long side runs along whichever drawer axis needs fewer modules. */
+export function axisLimits(s: Settings,p: Printer=defaultPrinter,c?: Connection):{x:number;y:number} {
+ const {short,long}=bedLimits(p),a=Math.min(s.maxTile,long),b=Math.min(s.maxTile,short);
+ if(!(a>b))return {x:a,y:a};
+ const joint=c&&c.type!=='none'?c.depth+s.gap:0,w=s.width-2*s.clearance,l=s.length-2*s.clearance,n=(size:number,cap:number)=>Math.ceil((size+s.gap)/(cap-joint+s.gap));
+ const xLong=n(w,a)*n(l,b),yLong=n(w,b)*n(l,a);
+ return xLong<yLong||xLong===yLong&&w>=l?{x:a,y:b}:{x:b,y:a};
+}
+/** Balanced module grid, computed without building tiles. maxWidth/maxLength are module body limits (footprint minus joint). */
+export function moduleGrid(s: Settings,c?: Connection,p: Printer=defaultPrinter) {
+ const lim=axisLimits(s,p,c),joint=c&&c.type!=='none'?c.depth+s.gap:0,bx=lim.x-joint,by=lim.y-joint,w=s.width-2*s.clearance,l=s.length-2*s.clearance;
+ const columns=Math.ceil((w+s.gap)/(bx+s.gap)),rows=Math.ceil((l+s.gap)/(by+s.gap));
+ return {columns,rows,width:(w-(columns-1)*s.gap)/columns,length:(l-(rows-1)*s.gap)/rows,maxWidth:bx,maxLength:by};
+}
+export function gridErrors(s: Settings,c?: Connection,p: Printer=defaultPrinter): string[] {
+ const g=moduleGrid(s,c,p),count=g.columns*g.rows,n=(x:number)=>x.toLocaleString('en-US');
+ if(!(count<=MAX_MODULES))return [`This drawer would need ${Number.isFinite(count)?n(count):'too many'} modules, more than the ${n(MAX_MODULES)} the browser preview can handle. Raise the maximum tile size or choose a printer with a larger bed.`];
+ if(!(g.width>=20&&g.length>=20))return ['Modules would be smaller than 20 mm. Raise the maximum tile size or reduce the module gap.'];
+ return [];
+}
+export function connectionErrors(s: Settings,c: Connection,tiles: Tile[]=[],p: Printer=defaultPrinter): string[] {
+ const lim=axisLimits(s,p,c);
+ for(const t of tiles){const f=moduleFootprint(t,s,c);if(f.width>lim.x+1e-7||f.length>lim.y+1e-7)return [`A module${c.type==='none'?'':' including its joint'} exceeds your ${p.name}'s print limit. Reduce its custom width or length.`];}
  if(c.type==='none')return [];
  if(!['dovetail','tongue'].includes(c.type))return ['Choose a supported connection type.'];
  if(![c.width,c.depth,c.tolerance,c.count].every(Number.isFinite))return ['Enter valid joint dimensions.'];
- if(c.width<6||c.width>24||c.depth<2||c.depth>8||c.tolerance<0.1||c.tolerance>0.6||!Number.isInteger(c.count)||c.count<1||c.count>3)return ['Use a 6–24 mm joint width, 2–8 mm depth, 0.1–0.6 mm fit clearance, and 1–3 joints per edge.'];
- if(s.maxTile-c.depth-s.gap<20)return ['Increase the maximum tile size to leave room for the integrated joints.'];
+ const L=JOINT_LIMITS;
+ if(c.width<L.width.min||c.depth<L.depth.min||c.tolerance<L.tolerance.min||!Number.isInteger(c.count)||c.count<L.count.min)return [`Use a joint width of at least ${L.width.min} mm, depth of at least ${L.depth.min} mm, at least ${L.tolerance.min} mm fit clearance, and a whole number of joints per edge.`];
+ if(Math.min(lim.x,lim.y)-c.depth-s.gap<20)return ['Increase the maximum tile size to leave room for the integrated joints.'];
+ const grid=gridErrors(s,c,p);if(grid.length)return grid;
  const slope=c.type==='dovetail'?c.width*0.15/c.depth:0;
  const socketHalf=c.width/2+slope*c.tolerance+c.tolerance*Math.sqrt(1+slope*slope);
  for(const t of tiles){
   const e=t.edges;
-  const footprint=moduleFootprint(t,s,c);
-  if(footprint.width>s.maxTile+1e-7||footprint.length>s.maxTile+1e-7)return ['A module including its joint exceeds the print limit. Reduce its custom width or length.'];
   if(((e?.left||e?.right)&&t.length/(c.count+1)<socketHalf*2+2*s.wall+1)||((e?.front||e?.back)&&t.width/(c.count+1)<socketHalf*2+2*s.wall+1))return ['These joints are too wide for a module edge. Reduce joint width or count, or increase module size.'];
-  const firstColumn=t.layout.columns===2?t.width*t.layout.split/100:t.width/t.layout.columns;
-  const firstRow=t.length/t.layout.rows;
+  const firstColumn=dividerPositions(t,'x')[0]??t.width,firstRow=dividerPositions(t,'y')[0]??t.length;
   if(e?.left&&firstColumn<c.depth+c.tolerance+2*s.wall+2||e?.front&&firstRow<c.depth+c.tolerance+2*s.wall+2)return ['A receiver needs more room inside its compartment. Reduce joint depth or compartment divisions.'];
+  // Sockets on two receiving edges must not meet and cut off the tray corner.
+  const reach=c.depth+c.tolerance+s.wall;
+  if(e?.left&&e?.front&&t.length/(c.count+1)-socketHalf<reach&&t.width/(c.count+1)-socketHalf<reach)return ['Joints meet at a module corner. Reduce joint width, depth or count, or increase module size.'];
+  // Joints keep vertical walls: a leaning wall's base must stop short of every joint feature along its axis.
+  const f=flareOf(t,s);
+  if(isFlared(f)){
+   const clear=(side:Side,distance:number)=>!f.lean[side]||distance-f.wall(side)-f.inset>=FLARE_JOINT_GAP-1e-9;
+   const jx=t.width/(c.count+1)-socketHalf-s.wall,jy=t.length/(c.count+1)-socketHalf-s.wall;
+   if((e?.front||e?.back)&&!(clear('left',jx)&&clear('right',jx))||(e?.left||e?.right)&&!(clear('front',jy)&&clear('back',jy))||e?.left&&t.layout.columns===1&&!clear('right',t.width-reach)||e?.front&&t.layout.rows===1&&!clear('back',t.length-reach))return ['A flared wall would run into a joint. Reduce the flare or height, or the joint width, count or depth.'];
+  }
  }
  return [];
 }
@@ -43,9 +81,8 @@ function openRing(ring:Ring):Ring {
  const points=ring.slice(0,-1).map(([x,y])=>[x,y] as Point);
  return points;
 }
-function intervals(size:number,wall:number,count:number,split:number):[number,number][] {
- const dividers=Array.from({length:count-1},(_,i)=>count===2?size*split/100:size*(i+1)/count);
- return Array.from({length:count},(_,i)=>[i===0?wall:dividers[i-1]+wall/2,i===count-1?size-wall:dividers[i]-wall/2]);
+function intervals(size:number,lo:number,hi:number,wall:number,centers:number[]):[number,number][] {
+ return Array.from({length:centers.length+1},(_,i)=>[i===0?lo:centers[i-1]+wall/2,i===centers.length?size-hi:centers[i]-wall/2]);
 }
 /** Exact 2D boundary with solid tabs and recessed receivers, plus sealed bin interiors. */
 export function connectedContours(tile:Tile,s:Settings,c:Connection):{outer:Ring;holes:Ring[]} {
@@ -76,13 +113,14 @@ export function connectedContours(tile:Tile,s:Settings,c:Connection):{outer:Ring
  if(female.length)footprint=polygonClipping.difference(footprint,...female);
  if(footprint.length!==1||footprint[0].length!==1)throw new Error('The integrated joint must remain part of one tray.');
  const holes:Ring[]=[];
- for(const [x0,x1] of intervals(tile.width,s.wall,tile.layout.columns,tile.layout.split))for(const [y0,y1] of intervals(tile.length,s.wall,tile.layout.rows,50)){
+ const f=flareOf(tile,s);
+ for(const [x0,x1] of intervals(tile.width,f.wall('left'),f.wall('right'),s.wall,dividerPositions(tile,'x')))for(const [y0,y1] of intervals(tile.length,f.wall('front'),f.wall('back'),s.wall,dividerPositions(tile,'y'))){
   const interior=keepouts.length?polygonClipping.difference(rect(x0,y0,x1,y1),...keepouts):polygonClipping.union(rect(x0,y0,x1,y1));
   for(const p of interior){if(p.length!==1)throw new Error('A joint receiver created an unsupported interior island.');holes.push(openRing(p[0]));}
  }
  return {outer:openRing(footprint[0][0]),holes};
 }
-/** A single closed mesh: solid floor, perimeter, compartments and integral joints. */
+/** A single closed mesh: solid floor, perimeter, compartments and integral joints. Leaning perimeter walls warp the base and floor outlines; the top stays exact. */
 export function connectedTrayGeometry(tile:Tile,s:Settings,c:Connection):THREE.BufferGeometry {
  const {outer,holes}=connectedContours(tile,s,c),positions:number[]=[];
  const triangle=(a:Point,b:Point,d:Point,z:number,up:boolean)=>{
@@ -113,15 +151,20 @@ export function connectedTrayGeometry(tile:Tile,s:Settings,c:Connection):THREE.B
    }
   }
  };
- const sides=(ring:Ring,low:number,high:number,inward:boolean)=>{
-  const area=ring.reduce((n,p,i)=>{const q=ring[(i+1)%ring.length];return n+p[0]*q[1]-q[0]*p[1];},0);
-  const ordered=(area>0)!==!inward?[...ring].reverse():ring;
-  for(let i=0;i<ordered.length;i++){
-   const a=ordered[i],b=ordered[(i+1)%ordered.length];
-   positions.push(a[0],a[1],low,b[0],b[1],low,b[0],b[1],high,a[0],a[1],low,b[0],b[1],high,a[0],a[1],high);
+ // Lower and upper rings share vertex order; the lower one may be warped by the flare.
+ const sides=(lower:Ring,upper:Ring,low:number,high:number,inward:boolean)=>{
+  const area=upper.reduce((n,p,i)=>{const q=upper[(i+1)%upper.length];return n+p[0]*q[1]-q[0]*p[1];},0),flip=(area>0)!==!inward;
+  const lo=flip?[...lower].reverse():lower,hi=flip?[...upper].reverse():upper;
+  for(let i=0;i<lo.length;i++){
+   const j=(i+1)%lo.length,a=lo[i],b=lo[j],A=hi[i],B=hi[j];
+   positions.push(a[0],a[1],low,b[0],b[1],low,B[0],B[1],high,a[0],a[1],low,B[0],B[1],high,A[0],A[1],high);
   }
  };
- cap(outer,[],0,false);cap(outer,holes,s.height,true);sides(outer,0,s.height,false);
- for(const hole of holes){cap(hole,[],s.base,true);sides(hole,s.base,s.height,true);}
+ const warp=flareWarp(tile,s);
+ if(warp){const all=[outer,...holes].flat();checkWarp(warp,all.map(p=>p[0]),all.map(p=>p[1]));}
+ const at=(ring:Ring,z:number):Ring=>warp?ring.map(([x,y])=>warp(x,y,z)):ring;
+ const base=at(outer,0);
+ cap(base,[],0,false);cap(outer,holes,s.height,true);sides(base,outer,0,s.height,false);
+ for(const hole of holes){const floor=at(hole,s.base);cap(floor,[],s.base,true);sides(floor,hole,s.base,s.height,true);}
  const geometry=new THREE.BufferGeometry();geometry.setAttribute('position',new THREE.Float32BufferAttribute(positions,3));geometry.computeVertexNormals();return geometry;
 }

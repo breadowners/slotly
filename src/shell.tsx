@@ -1,0 +1,66 @@
+/**
+ * App shell seams: workspace routing (#design / #slicing / #manufacturing), and portals that let the
+ * active workspace render its own top-bar actions and status-bar segments.
+ *
+ *   <TopbarSlot>…buttons…</TopbarSlot>       → right side of the top bar (after the workspace tabs)
+ *   <StatusbarSlot>…segments…</StatusbarSlot> → the 28 px status bar (use .status-main / .seg / .seg-btn)
+ *
+ * Views stay mounted after their first visit (state survives tab switches); slots only render for the
+ * active view, so inactive views can keep their portals in their JSX unconditionally.
+ */
+import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+
+export const TABS = ['design', 'slicing', 'manufacturing'] as const;
+export type TabId = typeof TABS[number];
+export type HintTone = 'idle' | 'ok' | 'busy' | 'warn' | 'error';
+/** Small status shown next to a workspace tab, e.g. "4/6 sliced" or "Printing 42%". Empty text shows just the dot. */
+export type TabHint = { text: string; tone: HintTone; title?: string } | null;
+
+/** Status-bar dot for a tone: accent for ok/busy, amber for warn, red for error (matching the tab hints), grey when idle. */
+export const statusDotClass = (tone: HintTone) => `status-dot${tone === 'warn' ? ' warn' : tone === 'error' ? ' error' : tone === 'idle' ? ' idle' : ''}`;
+const TAB_KEY = 'slotly-tab';
+const TAB_TITLES: Record<TabId, string> = { design: 'Design', slicing: 'Slicing', manufacturing: 'Manufacturing' };
+const isTab = (v: unknown): v is TabId => typeof v === 'string' && (TABS as readonly string[]).includes(v);
+function initialTab(): TabId {
+ const hash = typeof location !== 'undefined' ? location.hash.replace(/^#\/?/, '') : '';
+ if (isTab(hash)) return hash;
+ try { const saved = localStorage.getItem(TAB_KEY); if (isTab(saved)) return saved; } catch { /* default */ }
+ return 'design';
+}
+/** Hash-routed, persisted active workspace. Back/forward buttons switch tabs. */
+export function useTabRoute(): [TabId, (tab: TabId) => void] {
+ const [tab, setTabState] = useState<TabId>(initialTab), current = useRef(tab);
+ current.current = tab;
+ useEffect(() => {
+  // An unknown hash (e.g. #bogus) is replaced with the tab that stays selected, so the URL never lies.
+  const onHash = () => { const h = location.hash.replace(/^#\/?/, ''); if (isTab(h)) setTabState(h); else history.replaceState(null, '', `#${current.current}`); };
+  window.addEventListener('hashchange', onHash);
+  if (location.hash.replace(/^#\/?/, '') !== tab) history.replaceState(null, '', `#${tab}`);
+  return () => window.removeEventListener('hashchange', onHash);
+ }, []);
+ useEffect(() => {
+  try { localStorage.setItem(TAB_KEY, tab); } catch { /* session only */ }
+  document.title = `${TAB_TITLES[tab]} · Slotly`;
+ }, [tab]);
+ const setTab = useCallback((next: TabId) => { setTabState(next); if (location.hash !== `#${next}`) history.pushState(null, '', `#${next}`); }, []);
+ return [tab, setTab];
+}
+
+type ShellCtx = { tab: TabId; setTab: (tab: TabId) => void; topbar: HTMLElement | null; status: HTMLElement | null };
+const Shell = createContext<ShellCtx>({ tab: 'design', setTab: () => undefined, topbar: null, status: null });
+export const ShellProvider = Shell.Provider;
+/** Active workspace and a way to switch (e.g. Slicing → "Send to Manufacturing"). */
+export const useShell = () => { const { tab, setTab } = useContext(Shell); return { tab, setTab }; };
+
+const View = createContext<{ id: TabId; active: boolean }>({ id: 'design', active: true });
+export const ViewProvider = View.Provider;
+/** Whether the view this component belongs to is the visible one (pause animations, streams, polling when false). */
+export const useViewActive = () => useContext(View).active;
+
+function Slot({ target, children }: { target: 'topbar' | 'status'; children: React.ReactNode }) {
+ const shell = useContext(Shell), view = useContext(View), el = shell[target];
+ return view.active && el ? createPortal(children, el) : null;
+}
+export const TopbarSlot = ({ children }: { children: React.ReactNode }) => <Slot target="topbar">{children}</Slot>;
+export const StatusbarSlot = ({ children }: { children: React.ReactNode }) => <Slot target="status">{children}</Slot>;

@@ -1,99 +1,73 @@
-import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { ArrowDownToLine, ArrowRight, Box, Check, CheckCheck, ChevronDown, ChevronRight, CircleHelp, Download, FileBox, FolderOpen, Grid2X2, Layers3, Link2, MoveUpRight, Plus, Printer, RotateCcw, Ruler, Save, Settings2, ShieldCheck, SlidersHorizontal, Sparkles, Upload, X } from 'lucide-react';
-import Viewport from './Viewport';
-import { defaults, makeTiles, validate, layoutFits, binarySTL, tileVolume, type Settings, type Layout, type Tile } from './geometry';
-import { defaultConnection, normalizeConnection, jointCount, connectionErrors, type Connection } from './connections';
-import { planPlates, printPack, plateSVG, PRINT_BED } from './printing';
+// Base styles first: the workspace stylesheets (imported by the views) cascade after them.
 import './styles.css';
-const KEY='slotly-project-v1';
-const colors=[{name:'Warm white',hex:'#e8e4d6'},{name:'Sage',hex:'#a8b7a0'},{name:'Clay',hex:'#c68e70'},{name:'Graphite',hex:'#737b78'}];
-function readSaved(){try{return JSON.parse(localStorage.getItem(KEY)||'null');}catch{return null;}}
-function download(data:Uint8Array|string,name:string,type:string){const blob=new Blob([typeof data==='string'?data:new Uint8Array(data)],{type});const url=URL.createObjectURL(blob);const a=document.createElement('a');a.href=url;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);}
-const mm=(n:number)=>Number(n.toFixed(1));
-function NumberField({label,value,onChange,min,max,step=1,hint}:{label:string;value:number;onChange:(n:number)=>void;min:number;max:number;step?:number;hint?:string}){
- return <label className="number-field"><span>{label}{hint&&<span className="field-hint" title={hint}>ⓘ</span>}</span><div><input aria-label={label} type="number" value={Number.isNaN(value)?'':value} min={min} max={max} step={step} onChange={e=>onChange(e.target.value===''?NaN:Number(e.target.value))}/><span>mm</span></div></label>;
+import { AppStateProvider, useAppState } from './appState';
+import { ShellProvider, TABS, ViewProvider, useTabRoute, type TabHint, type TabId } from './shell';
+import DesignView from './design/DesignView';
+import SlicingView from './slicing/SlicingView';
+import ManufacturingView from './manufacturing/ManufacturingView';
+import { useSlicingHint } from './slicing/hint';
+import { useManufacturingHint } from './manufacturing/hint';
+import { Glyph } from './ui';
+import { printerStore } from './manufacturing/printer';
+
+/** Workspaces as numbered drawing sheets. */
+const META: Record<TabId, { num: string; label: string; View: () => React.ReactNode }> = {
+ design: { num: '01', label: 'Design', View: DesignView },
+ slicing: { num: '02', label: 'Slice', View: SlicingView },
+ manufacturing: { num: '03', label: 'Make', View: ManufacturingView },
+};
+
+function useDesignHint(): TabHint {
+ const { invalid, errors, tiles } = useAppState();
+ return invalid ? { text: 'Error', tone: 'error', title: errors[0] } : { text: `${tiles.length} mod`, tone: 'ok', title: `${tiles.length} module${tiles.length === 1 ? '' : 's'}, printable` };
 }
-function DimensionField({label,value,onChange,min,max}:{label:string;value:number;onChange:(n:number)=>void;min:number;max:number}){
- const id=useId();
- const limit=Number.isFinite(max)?Math.max(min,max):min;
- const sliderValue=Number.isFinite(value)?Math.min(limit,Math.max(min,value)):min;
- return <div className="dimension-field">
-  <div className="dimension-field-heading">
-   <label htmlFor={id}>{label}</label>
-   <div className="dimension-value"><input id={id} aria-label={label} type="number" min={min} max={limit} step={0.1} value={Number.isFinite(value)?value:''} onChange={e=>onChange(e.target.valueAsNumber)}/><span>mm</span></div>
+
+function App() {
+ const [tab, setTab] = useTabRoute();
+ const { theme, setTheme, toast, toastTone, dismissToast } = useAppState();
+ const [topbar, setTopbar] = useState<HTMLElement | null>(null), [status, setStatus] = useState<HTMLElement | null>(null);
+ // Views mount on first visit and then stay mounted, so their state survives tab switches.
+ const [visited, setVisited] = useState<Set<TabId>>(() => new Set([tab]));
+ useEffect(() => { setVisited(v => v.has(tab) ? v : new Set(v).add(tab)); }, [tab]);
+ useEffect(() => { printerStore.init(); }, []);
+ const hints: Record<TabId, TabHint> = { design: useDesignHint(), slicing: useSlicingHint(), manufacturing: useManufacturingHint() };
+ const tabRefs = useRef<Partial<Record<TabId, HTMLButtonElement | null>>>({});
+ /** Arrow keys move between workspace tabs (automatic activation), Home/End jump. */
+ const onTabKey = (e: React.KeyboardEvent) => {
+  const i = TABS.indexOf(tab), next = e.key === 'ArrowRight' ? TABS[(i + 1) % TABS.length] : e.key === 'ArrowLeft' ? TABS[(i + TABS.length - 1) % TABS.length] : e.key === 'Home' ? TABS[0] : e.key === 'End' ? TABS[TABS.length - 1] : null;
+  if (!next) return;
+  e.preventDefault(); setTab(next); tabRefs.current[next]?.focus();
+ };
+
+ return <ShellProvider value={{ tab, setTab, topbar, status }}>
+  <div className="app" data-tab={tab}>
+   <header className="topbar">
+    <a className="brand" href="#design" onClick={e => { e.preventDefault(); setTab('design'); }} aria-label="Slotly, Design workspace"><Glyph />Slotly</a>
+    <nav className="workspaces" role="tablist" aria-label="Workspace" onKeyDown={onTabKey}>
+     {TABS.map(id => { const hint = hints[id]; return <button key={id} id={`ws-tab-${id}`} ref={el => { tabRefs.current[id] = el; }} role="tab" aria-selected={tab === id} aria-controls={`ws-panel-${id}`} tabIndex={tab === id ? 0 : -1} className="ws-tab" onClick={() => setTab(id)} title={hint?.title}>
+      <span className="ws-num" aria-hidden="true">{META[id].num}</span><span className="ws-label">{META[id].label}</span>
+      <span className="ws-hint" data-tone={hint?.tone ?? 'idle'}><i className="hint-dot" /><span className="ws-hint-text">{hint?.text || 'Idle'}</span></span>
+     </button>; })}
+    </nav>
+    <div className="topbar-slot" ref={setTopbar} />
+    <div className="topbar-end">
+     <div className="theme-switch"><div className="seg-control" role="group" aria-label="Theme"><button aria-pressed={theme === 'paper'} aria-label="Paper theme" onClick={() => setTheme('paper')}>Paper</button><button aria-pressed={theme === 'graphite'} aria-label="Graphite theme" onClick={() => setTheme('graphite')}>Graphite</button></div>
+      {/* Phones: one cell naming the current theme; tapping switches. */}
+      <button className="theme-toggle" aria-label={`Theme: ${theme === 'paper' ? 'Paper' : 'Graphite'}. Switch to ${theme === 'paper' ? 'Graphite' : 'Paper'}`} onClick={() => setTheme(theme === 'paper' ? 'graphite' : 'paper')}>{theme === 'paper' ? 'Paper' : 'Graphite'}</button></div>
+     <div className="product-code" aria-hidden="true"><b>SL—03</b>Modular tray sys.</div>
+    </div>
+   </header>
+
+   {/* Every tab has its panel element (aria-controls always resolves); the view inside mounts on first visit. */}
+   {TABS.map(id => { const { View } = META[id]; return <section key={id} id={`ws-panel-${id}`} role="tabpanel" aria-labelledby={`ws-tab-${id}`} className={`view ${id}-view`} hidden={tab !== id}>
+    {visited.has(id) && <ViewProvider value={{ id, active: tab === id }}><View /></ViewProvider>}
+   </section>; })}
+
+   <footer className="statusbar mono" ref={setStatus} />
+   {toast && <div className="toast" role={toastTone === 'error' ? 'alert' : 'status'} data-tone={toastTone}><span className="toast-tag">{toastTone === 'error' ? 'Error' : 'Note'}</span>{toast}<button aria-label="Dismiss notification" onClick={dismissToast}>×</button></div>}
   </div>
-  <input aria-label={`${label} slider`} aria-valuetext={`${sliderValue} millimeters`} type="range" min={min} max={limit} step={0.1} value={sliderValue} onChange={e=>onChange(e.target.valueAsNumber)}/>
-  <div className="dimension-limits"><span>{min} mm</span><span>{limit.toLocaleString()} mm</span></div>
- </div>;
+ </ShellProvider>;
 }
-function MiniTile({layout,selected=false}:{layout:Layout;selected?:boolean}){return <span className={`mini-tile ${selected?'selected':''}`} style={{gridTemplateColumns:`repeat(${layout.columns},1fr)`,gridTemplateRows:`repeat(${layout.rows},1fr)`}}>{Array.from({length:layout.columns*layout.rows},(_,i)=><i key={i}/>)}</span>;}
-function App(){
- const saved=useMemo(readSaved,[]);
- const [settings,setSettings]=useState<Settings>(saved?.settings&&validate(saved.settings).length===0?saved.settings:defaults);
- const [layouts,setLayouts]=useState<Record<string,Layout>>(saved?.layouts||{});
- const [connection,setConnection]=useState<Connection>(normalizeConnection(saved?.connection));
- const [color,setColor]=useState<string>(saved?.color||colors[0].hex),[selected,setSelected]=useState('0-0'),[tab,setTab]=useState('drawer');
- const [exportOpen,setExportOpen]=useState(false),[helpOpen,setHelpOpen]=useState(false),[exportScope,setExportScope]=useState('all'),[toast,setToast]=useState(''),[advanced,setAdvanced]=useState(false);
- const input=useRef<HTMLInputElement>(null);
- const errors=validate(settings),tiles=useMemo(()=>makeTiles(settings,layouts,connection),[settings,layouts,connection]);
- const current=tiles.find(t=>t.id===selected)||tiles[0];
- const layoutErrors=tiles.some(t=>!layoutFits(t,settings))?['A compartment is too narrow. Reduce its rows or columns, or use thinner walls.']:[];
- const allErrors=[...errors,...layoutErrors,...connectionErrors(settings,connection,tiles)];
- const plates=useMemo(()=>allErrors.length?[]:planPlates(tiles,settings,connection),[tiles,settings,connection]);
- const previewState=useRef({settings:defaults,tiles:makeTiles(defaults),connection:defaultConnection});
- if(!allErrors.length)previewState.current={settings,tiles,connection};
- const compartments=tiles.reduce((n,t)=>n+t.layout.rows*t.layout.columns,0),volume=allErrors.length?0:tiles.reduce((n,t)=>n+tileVolume(t,settings,connection),0)/1000;
- const notify=(text:string)=>{setToast(text);};
- useEffect(()=>{if(!toast)return;const timer=setTimeout(()=>setToast(''),3500);return()=>clearTimeout(timer);},[toast]);
- useEffect(()=>{if(!allErrors.length)try{localStorage.setItem(KEY,JSON.stringify({version:1,settings,layouts,connection,color}));}catch{/* Saving the file remains available. */}},[settings,layouts,connection,color]);
- useEffect(()=>{if(!exportOpen&&!helpOpen)return;const listener=(e:KeyboardEvent)=>{if(e.key==='Escape'){setExportOpen(false);setHelpOpen(false);}};window.addEventListener('keydown',listener);return()=>window.removeEventListener('keydown',listener);},[exportOpen,helpOpen]);
- const update=(key:keyof Settings,value:number)=>setSettings(s=>({...s,[key]:value,...(['width','length','maxTile','gap','clearance'].includes(key)?{columnWidths:undefined,rowLengths:undefined}:{})}));
- const updateConnection=(value:Partial<Connection>)=>{setConnection(c=>({...c,...value}));if(value.type!==undefined||value.depth!==undefined)setSettings(s=>({...s,columnWidths:undefined,rowLengths:undefined}));};
- const bodyLimit=settings.maxTile-(connection.type==='none'?0:connection.depth+settings.gap);
- const updateLayout=(value:Partial<Layout>)=>{if(current)setLayouts(l=>({...l,[current.id]:{...current.layout,...value}}));};
- const resizeModule=(axis:'width'|'length',value:number)=>{
-  if(!current)return;
-  const group=axis==='width'?tiles.filter(t=>t.row===0):tiles.filter(t=>t.column===0);
-  const idx=axis==='width'?current.column:current.row;
-  const total=group.reduce((n,t)=>n+t[axis],0);
-  const sizes=group.map((_,i)=>i===idx?value:(total-value)/(group.length-1));
-  if(sizes.some(n=>!Number.isFinite(n)||n<20-0.001||n>bodyLimit+0.001))return;
-  setSettings(s=>({...s,[axis==='width'?'columnWidths':'rowLengths']:sizes}));
- };
- const sizeRange=(axis:'width'|'length')=>{
-  const group=axis==='width'?tiles.filter(t=>t.row===0):tiles.filter(t=>t.column===0);
-  const total=group.reduce((n,t)=>n+t[axis],0),count=group.length;
-  return {min:Math.ceil(Math.max(20,total-(count-1)*bodyLimit)*10)/10,max:Math.floor(Math.min(bodyLimit,total-(count-1)*20)*10)/10,count};
- };
- const saveProject=()=>{download(JSON.stringify({version:1,settings,layouts,connection,color},null,2),'my-drawer.slotly.json','application/json');notify('Project saved. You can open it again anytime.');};
- const importProject=async(file:File)=>{try{const data=JSON.parse(await file.text());if(data.version!==1||!data.settings||validate(data.settings).length||!data.layouts||typeof data.layouts!=='object')throw Error();for(const l of Object.values(data.layouts) as Layout[])if(!Number.isInteger(l.columns)||!Number.isInteger(l.rows)||l.columns<1||l.columns>6||l.rows<1||l.rows>6||l.split<20||l.split>80)throw Error();const c=normalizeConnection(data.connection);if(connectionErrors(data.settings,c,makeTiles(data.settings,data.layouts,c)).length)throw Error();setSettings(data.settings);setLayouts(data.layouts);setConnection(c);setColor(colors.some(x=>x.hex===data.color)?data.color:colors[0].hex);setSelected('0-0');notify('Project opened. Welcome back.');}catch{notify('Could not open this file. Choose a valid Slotly project.');}};
- const exportFiles=()=>{
-  if(allErrors.length||!current)return;
-  const name=(t:Tile)=>`module-${String(t.index+1).padStart(2,'0')}_${mm(t.width)}x${mm(t.length)}x${settings.height}mm.stl`;
-  if(exportScope==='selected')download(binarySTL(current,settings,connection),name(current),'model/stl');
-  else download(printPack(plates,tiles,settings,connection,{version:1,settings,layouts,connection,color}),'slotly-ender3-print-plates.zip','application/zip');
-  setExportOpen(false);notify(exportScope==='all'?`Your ${plates.length} arranged print plates are ready.`:'Module STL downloaded. Ready for PrusaSlicer.');
- };
- return <><header className="site-header"><a className="brand" href="/" aria-label="Slotly home"><span className="brand-mark"><i/><i/><i/></span>slotly<span className="brand-dot">.</span></a><div className="header-divider"/><span className="brand-caption">A place for everything.</span><nav><button className="help-button" onClick={()=>setHelpOpen(true)}><CircleHelp size={16}/>How it works</button><a href="https://www.printables.com/model/376225-catch-all-trays-desk-organizer" target="_blank" rel="noreferrer">The inspiration<MoveUpRight size={13}/></a><span className="version-badge">MADE TO FIT</span></nav></header>
- <main><div className="page-heading"><div><div className="eyebrow"><span/>YOUR DRAWER, REIMAGINED</div><h1>A little order.<br className="mobile-break"/> A perfect fit.</h1><p>From empty drawer to everything in its place. Design it. Print it. Make it yours.</p></div><div className="heading-actions"><button className="button secondary" onClick={saveProject} disabled={!!allErrors.length}><Save size={15}/>Save project</button><button className="button primary" onClick={()=>setExportOpen(true)} disabled={!!allErrors.length}><Download size={16}/>Export for printing<ChevronDown size={14}/></button></div></div>
- <div className="workspace"><aside className="configuration"><div className="panel-title"><span><SlidersHorizontal size={17}/>Make it yours</span><button className="icon-button" title="Open a saved project" onClick={()=>input.current?.click()}><FolderOpen size={17}/></button><input type="file" ref={input} hidden accept=".json" onChange={e=>{const f=e.target.files?.[0];if(f)void importProject(f);e.target.value='';}}/></div>
- <div className="config-tabs"><button className={tab==='drawer'?'active':''} onClick={()=>setTab('drawer')}>Dimensions</button><button className={tab==='connections'?'active':''} onClick={()=>setTab('connections')}>Connections{connection.type!=='none'&&<span/>}</button></div>
- {tab==='drawer'?<><section className="config-section"><div className="section-heading"><span className="step-number">01</span><h2>Your drawer</h2><Ruler size={15}/></div><p className="section-description">Measure the inside. We’ll handle the rest.</p><div className="dimension-fields"><DimensionField label="Width" value={settings.width} min={30} max={2000} onChange={n=>update('width',n)}/><DimensionField label="Length" value={settings.length} min={30} max={2000} onChange={n=>update('length',n)}/><DimensionField label="Internal height" value={settings.drawerHeight} min={10} max={1000} onChange={n=>update('drawerHeight',n)}/></div><div className="drawer-diagram"><svg viewBox="0 0 250 80" fill="none"><path d="M39 31L155 13L213 34L95 57Z" fill="#f2f3ed" stroke="#a9b5a2"/><path d="M39 31V50L95 73L213 49V34M95 57V73" stroke="#8e9c89"/><path d="M39 31L95 57L213 34M39 50L155 31L213 49M155 13V31" stroke="#a9b5a2"/><path d="M26 27L26 48M22 30L26 26L30 30M22 45L26 49L30 45" stroke="#87957d"/><text x="14" y="44" fill="#6b7966" fontSize="9">H</text><text x="62" y="70" fill="#6b7966" fontSize="9">W</text><text x="163" y="69" fill="#6b7966" fontSize="9">L</text></svg><span>All dimensions in millimeters</span></div></section>
- <section className="config-section"><div className="section-heading"><span className="step-number">02</span><h2>The details</h2><Settings2 size={15}/></div><DimensionField label="Organizer height" value={settings.height} min={5} max={Number.isFinite(settings.drawerHeight)?Math.min(settings.drawerHeight-1,250):250} onChange={n=>update('height',n)}/><div className="field-grid"><NumberField label="Wall thickness" value={settings.wall} min={0.8} max={5} step={0.2} onChange={n=>update('wall',n)}/><NumberField label="Base thickness" value={settings.base} min={0.6} max={5} step={0.2} onChange={n=>update('base',n)}/></div><button className="advanced-toggle" onClick={()=>setAdvanced(!advanced)}><ChevronRight size={13} className={advanced?'rotated':''}/>Fit & tile settings<span>{advanced?'−':'+'}</span></button>{advanced&&<div className="advanced-fields"><div className="field-grid"><NumberField label="Edge clearance" value={settings.clearance} min={0} max={10} step={0.2} onChange={n=>update('clearance',n)}/><NumberField label="Module gap" value={settings.gap} min={0} max={3} step={0.1} onChange={n=>update('gap',n)}/></div><NumberField label="Maximum tile size" value={settings.maxTile} min={30} max={210} onChange={n=>update('maxTile',n)}/><p>Tiles are balanced to fill your drawer. Each stays within this print footprint.</p></div>}</section>
- <section className="color-section"><label>Preview color<span>Just for the look</span></label><div className="swatches">{colors.map(c=><button key={c.hex} title={c.name} aria-label={c.name} aria-pressed={color===c.hex} style={{background:c.hex}} className={color===c.hex?'chosen':''} onClick={()=>setColor(c.hex)}>{color===c.hex&&<Check size={14}/>}</button>)}<span>{colors.find(c=>c.hex===color)?.name}</span></div></section></>:<section className="config-section connections-section"><div className="section-heading"><span className="step-number"><Link2 size={13}/></span><h2>Better together. Or apart.</h2></div><p className="section-description">Every module prints as one piece. Connections are entirely optional.</p>{([{type:'none',title:'No connection',description:'Freestanding trays. Drop in and rearrange.'},{type:'dovetail',title:'Slide-fit dovetail',description:'Built-in flared tabs lock sideways. Slide trays together from above.'},{type:'tongue',title:'Straight tongue & slot',description:'Built-in straight tabs align the trays. Easier to pull apart sideways.'}] as const).map(c=><button key={c.type} className={`connection-card ${connection.type===c.type?'selected':''}`} onClick={()=>updateConnection({...defaultConnection,type:c.type})}><span className="radio">{connection.type===c.type&&<i/>}</span><span><strong>{c.title}</strong><small>{c.description}</small></span></button>)}{connection.type!=='none'&&<><div className="joint-sketch"><svg viewBox="0 0 220 100" aria-label={connection.type==='dovetail'?'Dovetail tab and matching recessed socket':'Straight tongue and matching slot'}><path d={connection.type==='dovetail'?'M110 20H185V80H110V64L134 72V28L110 36Z':'M110 20H185V80H110V66H134V34H110Z'} fill="#dce6d0" stroke="#789367" strokeWidth="1.2"/><path d={connection.type==='dovetail'?'M35 20H100V38H110L130 32V68L110 62H100V80H35Z':'M35 20H100V38H130V62H100V80H35Z'} fill="#e8c5a5" stroke="#b78d68" strokeWidth="1.2"/></svg><span>{jointCount(tiles,connection)} integrated joints · no loose parts</span></div><div className="field-grid"><NumberField label="Joint width" value={connection.width} min={6} max={24} step={0.5} onChange={n=>updateConnection({width:n})}/><NumberField label="Joint depth" value={connection.depth} min={2} max={8} step={0.2} onChange={n=>updateConnection({depth:n})}/></div><label className="joint-count-field">Joints per shared edge<select aria-label="Joints per shared edge" value={connection.count} onChange={e=>updateConnection({count:+e.target.value})}>{[1,2,3].map(n=><option key={n} value={n}>{n}</option>)}</select></label><NumberField label="Fit clearance" value={connection.tolerance} min={0.1} max={0.6} step={0.05} onChange={n=>updateConnection({tolerance:n})}/><p className="small-note">Tabs and sockets print as part of each complete tray. Lower the neighboring module vertically to join. Receiver pockets keep the bin walls closed.</p><p className="small-note">Higher clearance gives a looser fit. Print two modules first to check fit. The print layout includes the full tab footprint.</p><p className="reference-note">These are original Slotly joints. Fit with the Catch-All system is not assumed.</p></>}</section>}
- <div className="printer-card"><span className="printer-icon"><Printer size={24}/></span><div><strong>Ender 3 Pro<span className="online-dot"/></strong><small>220 × 220 × 250 mm build volume</small></div><ShieldCheck size={17}/></div></aside>
- <div className="center-panel"><div className="preview-heading"><div><span className="preview-icon"><Box size={17}/></span><h2>Your next satisfying project.</h2></div><span className="unit-tag">mm</span></div><Viewport settings={previewState.current.settings} tiles={previewState.current.tiles} selected={current?.id||selected} onSelect={setSelected} color={color} connection={previewState.current.connection}/><div className="preview-stats"><div><span className="stat-icon"><Layers3 size={18}/></span><span><strong>{tiles.length}</strong><small>printable modules</small></span></div><div><span className="stat-icon"><Grid2X2 size={18}/></span><span><strong>{compartments}</strong><small>little places for things</small></span></div><div><span className="stat-icon"><FileBox size={18}/></span><span><strong>{Math.round(volume)}<em> cm³</em></strong><small>solid model volume</small></span></div></div>
- <div className={`fit-banner ${allErrors.length?'invalid':''}`}><span className="fit-banner-icon">{allErrors.length?<CircleHelp size={20}/>:<CheckCheck size={20}/>}</span><div><strong>{allErrors.length?'A small adjustment needed':"A good fit. In your drawer and on your printer."}</strong><p>{allErrors[0]||`Every module prints in one piece. ${settings.clearance} mm around the edges gives your drawer a little breathing room.`}</p></div>{!allErrors.length&&<span className="fit-pill"><Check size={12}/>PRINT BED CHECKED</span>}</div>
- </div>
- <aside className="modules-panel"><div className="panel-title"><span><Grid2X2 size={16}/>Your modules</span><span className="count-badge">{tiles.length}</span></div><p className="modules-intro">Small pieces. A bigger picture.<br/>Select a module to make it your own.</p><div className="module-list">{tiles.map(t=><button key={t.id} className={`module-card ${current?.id===t.id?'selected':''}`} onClick={()=>setSelected(t.id)}><MiniTile layout={t.layout} selected={current?.id===t.id}/><span><strong>Module {String(t.index+1).padStart(2,'0')}</strong><small>{mm(t.width)} × {mm(t.length)} mm</small></span><span className="module-selection">{current?.id===t.id?<Check size={12}/>:<ChevronRight size={14}/>}</span></button>)}</div>
- {current&&<div className="module-editor"><div className="editor-heading"><span className="tiny-dot"/>EDIT MODULE {String(current.index+1).padStart(2,'0')}</div><div className="module-sizing">{(['width','length'] as const).map(axis=>{const range=sizeRange(axis);return <label className="split-control" key={axis}>{axis==='width'?'Column width':'Row length'}<span>{mm(current[axis])} mm</span>{range.count>1?<input type="range" aria-label={axis==='width'?'Module column width':'Module row length'} min={range.min} max={range.max} step={0.1} value={current[axis]} onChange={e=>resizeModule(axis,+e.target.value)}/>:<small>Fills the available drawer {axis}</small>}</label>;})}<p>Other {tiles.filter(t=>t.row===0).length>1?'columns and rows':'rows'} resize to keep a perfect fit.</p></div><label className="layout-label">Compartment layout</label><div className="layout-presets">{[{columns:1,rows:1,split:50},{columns:1,rows:2,split:50},{columns:2,rows:2,split:50},{columns:1,rows:3,split:50}].map((l,i)=><button key={i} aria-label={`${l.columns} columns, ${l.rows} rows`} title={`${l.columns*l.rows} compartment${l.columns*l.rows>1?'s':''}`} className={current.layout.columns===l.columns&&current.layout.rows===l.rows?'active':''} onClick={()=>updateLayout(l)}><MiniTile layout={l}/></button>)}</div><div className="field-grid compact"><label>Columns<select aria-label="Compartment columns" value={current.layout.columns} onChange={e=>updateLayout({columns:+e.target.value})}>{[1,2,3,4,5,6].map(i=><option key={i}>{i}</option>)}</select></label><label>Rows<select aria-label="Compartment rows" value={current.layout.rows} onChange={e=>updateLayout({rows:+e.target.value})}>{[1,2,3,4,5,6].map(i=><option key={i}>{i}</option>)}</select></label></div>{current.layout.columns===2&&<label className="split-control">Column split <span>{current.layout.split}% / {100-current.layout.split}%</span><input aria-label="Column split" type="range" min={20} max={80} value={current.layout.split} onChange={e=>updateLayout({split:+e.target.value})}/></label>}<button className="apply-button" onClick={()=>{setLayouts(Object.fromEntries(tiles.map(t=>[t.id,{...current.layout}])));notify('Layout applied to every module.');}}>Apply layout to all<ArrowRight size={13}/></button></div>}
- <div className="one-piece-note"><Box size={17}/><span><strong>Whole modules. Zero glue.</strong>Print individually. Place together.</span></div></aside></div>
- <div className="workspace-footer"><span><span className="footer-dot"/>Designed in your browser. Made on your printer.</span><button onClick={()=>{setSettings(defaults);setLayouts({});setConnection(defaultConnection);setSelected('0-0');notify('A fresh start. Default dimensions restored.');}}><RotateCcw size={13}/>Start fresh</button><span className="footer-tagline">Less clutter. More possibility.<Sparkles size={13}/></span></div>
- </main>
- {toast&&<div className="toast" role="status"><Check size={16}/>{toast}<button aria-label="Dismiss notification" onClick={()=>setToast('')}><X size={14}/></button></div>}
- {exportOpen&&<div className="modal-backdrop" onClick={()=>setExportOpen(false)}><section className="modal export-modal" role="dialog" aria-modal="true" aria-labelledby="export-title" onClick={e=>e.stopPropagation()}><button className="close-modal" aria-label="Close export" onClick={()=>setExportOpen(false)}><X size={20}/></button><span className="modal-icon"><Download size={24}/></span><div className="eyebrow">FROM PIXELS TO PLASTIC</div><h2 id="export-title">Ready to make it real?</h2><p>Already arranged for your Ender 3 Pro.<br/>Open one plate, slice, and print. No manual nesting.</p><button className={`export-choice ${exportScope==='all'?'selected':''}`} onClick={()=>setExportScope('all')}><Layers3 size={24}/><span><strong>The whole drawer · auto-arranged</strong><small>{plates.length} ready-to-slice plates · 3MF + STL · ZIP</small></span><span className="radio">{exportScope==='all'&&<i/>}</span></button><button className={`export-choice ${exportScope==='selected'?'selected':''}`} onClick={()=>setExportScope('selected')}><Box size={24}/><span><strong>Just module {String((current?.index||0)+1).padStart(2,'0')}</strong><small>One complete tray · STL</small></span><span className="radio">{exportScope==='selected'&&<i/>}</span></button>{exportScope==='all'&&<div className="plate-preview-section"><div className="plate-preview-heading"><span><Printer size={13}/>{plates.length} print plates · model top view</span><small>{PRINT_BED.width} × {PRINT_BED.length} mm bed</small></div><div className="plate-previews">{plates.map(plate=><div className="plate-preview" key={plate.index}><img src={`data:image/svg+xml;charset=utf-8,${encodeURIComponent(plateSVG(plate,settings,connection,false))}`} alt={`Plate ${plate.index+1}: actual walls and compartments of ${plate.parts.filter(p=>p.kind==='module').length} modules, including their integrated joints`}/><strong>Plate {String(plate.index+1).padStart(2,'0')}</strong><small>{plate.parts.length} {plate.parts.length===1?'part':'parts'}</small></div>)}</div><p>5 mm bed margin · 6 mm part spacing{connection.type!=='none'?` · ${jointCount(tiles,connection)} integrated joints`:''}</p></div>}<div className="export-info"><Printer size={18}/><span>{exportScope==='all'?<>Open each 3MF separately in PrusaSlicer. The nesting is done.<br/>Select your Ender 3 Pro profile and filament, then slice.</>:<>Open the STL in PrusaSlicer. The tray is already base-down.<br/>Use your Ender 3 Pro profile and filament, then slice.</>}</span></div><button className="button primary export-download" onClick={exportFiles}><ArrowDownToLine size={17}/>Download {exportScope==='all'?'print pack':'STL'}<ArrowRight size={16}/></button><small className="modal-footnote">Preview color is for display. Pick your filament in PrusaSlicer.</small></section></div>}
- {helpOpen&&<div className="modal-backdrop" onClick={()=>setHelpOpen(false)}><section className="modal help-modal" role="dialog" aria-modal="true" aria-labelledby="help-title" onClick={e=>e.stopPropagation()}><button className="close-modal" aria-label="Close help" onClick={()=>setHelpOpen(false)}><X size={20}/></button><span className="modal-icon"><Sparkles size={25}/></span><h2 id="help-title">A place for everything.<br/>In three little steps.</h2>{[{n:'01',title:'Measure your drawer',text:'Enter its internal width, length, and height. Adjust organizer height, walls, and fit clearance.'},{n:'02',title:'Make room for your things',text:'We divide your drawer into complete printable trays. Pick a module to change its compartments. Choose optional dovetail or tongue-and-slot joints printed directly into the trays.'},{n:'03',title:'Print. Place. Enjoy.',text:'Download the automatically arranged print plates. Open each 3MF separately in PrusaSlicer, select your Ender 3 Pro profile, and slice. No manual nesting or gluing required.'}].map(s=><div className="help-step" key={s.n}><span className="step-number">{s.n}</span><div><strong>{s.title}</strong><p>{s.text}</p></div></div>)}<button className="button primary export-download" onClick={()=>setHelpOpen(false)}>Let’s make some room<ArrowRight size={16}/></button></section></div>}
- </>;
-}
-createRoot(document.getElementById('root')!).render(<App/>);
+createRoot(document.getElementById('root')!).render(<AppStateProvider><App /></AppStateProvider>);
