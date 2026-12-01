@@ -7,6 +7,7 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { dividerFractions, dividerPositions, flareOf, tileGeometry, type Axis, type Layout, type Settings, type Tile } from './geometry';
+import { creasedGeometry, finishParams, outlineGeometry, resolveFinish } from './finish';
 import { type Connection } from './connections';
 import { type Printer } from './printers';
 import { moduleSizes, moduleStart, openings, planDivider, planSeam, seamAt, snapStep, snapTo, type DividerPlan, type EditContext, type SeamPlan } from './drag';
@@ -56,7 +57,13 @@ export class ViewportEngine {
  private stage = new THREE.Group(); private dims = new THREE.Group(); private trays = new THREE.Group(); private overlay = new THREE.Group(); private picks = new THREE.Group(); private dots = new THREE.Group();
  private ambient = new THREE.AmbientLight(0xffffff, 1); private key = new THREE.DirectionalLight(0xffffff, 1); private fill = new THREE.DirectionalLight(0xffffff, 1);
  private C: Palette = SCENE.paper; private dimsKey = ''; private hoverTile?: string; private lines = new Map<string, THREE.LineSegments>(); private scaleText = '';
- private cache = new Map<string, { geometry: THREE.BufferGeometry; edges: THREE.EdgesGeometry }>();
+ private cache = new Map<string, { geometry: THREE.BufferGeometry; edges: THREE.BufferGeometry; land: THREE.BufferGeometry; detail: THREE.BufferGeometry }>();
+ /**
+  * Fillet tangent lines by zoom, so the outline never thickens into a heavy line: the top land's edges once the land
+  * spans ~1.5 px (until then the wall top reads like a sharp one, its two faces' tangents a wall apart), the floor
+  * fillets' upper tangents once the smallest fillet spans ~3 px.
+  */
+ private detailGap = Infinity; private detailShown = false; private landGap = Infinity; private landShown = false;
  private meshes: THREE.Mesh[] = []; private handles: Handle[] = []; private pickBox = new THREE.BoxGeometry(1, 1, 1); private pickMaterial = new THREE.MeshBasicMaterial();
  private input?: SceneInput; private stageKey = ''; private corners: THREE.Vector3[] = []; private target = new THREE.Vector3(); private radius = 1; private span = 1;
  private anchors: [Anchor, THREE.Vector3][] = []; private chips: Chip[] = []; private chipEls: HTMLDivElement[] = [];
@@ -87,7 +94,8 @@ export class ViewportEngine {
   this.camera = new THREE.PerspectiveCamera(36, host.clientWidth / Math.max(1, host.clientHeight), 0.1, 1000); this.camera.up.set(0, 0, 1);
   const controls = this.controls = new OrbitControls(this.camera, renderer.domElement); controls.enableDamping = true; controls.maxPolarAngle = Math.PI / 2 - 0.04;
   controls.addEventListener('start', () => { this.auto = false; });
-  this.key.castShadow = true; this.key.shadow.mapSize.set(2048, 2048);
+  // Soft PCF edges (a Vogel-disk filter several texels wide), so no stair-stepped shadow edge shows on the floors.
+  this.key.castShadow = true; this.key.shadow.mapSize.set(2048, 2048); this.key.shadow.radius = 4;
   this.scene.add(this.ambient, this.key, this.key.target, this.fill, this.fill.target, this.stage, this.dims, this.trays, this.dots, this.overlay);
   this.overlay.renderOrder = 10;
   const dpr = renderer.getPixelRatio();
@@ -112,7 +120,7 @@ export class ViewportEngine {
    this.frame = requestAnimationFrame(draw); if (!host.clientWidth) return;
    if (this.drag?.pending) this.step();
    else if (this.hoverPending && !this.drag) { const e = this.hoverPending; this.hoverPending = undefined; const h = this.pick(e); this.setHover(h); this.setHoverTile(h ? undefined : this.trayAt(e)); }
-   this.controls.update(); this.renderer.render(this.scene, this.camera); this.place(); this.reportScale();
+   this.controls.update(); this.showDetail(); this.renderer.render(this.scene, this.camera); this.place(); this.reportScale();
   };
   draw();
  }
@@ -194,6 +202,8 @@ export class ViewportEngine {
    this.anchors = [['bed', new THREE.Vector3(bedX + printer.width / 2, 0, printer.height)]];
    if (!prev || this.auto) this.fit();
   }
+  // A plan view carries no cast shadows (a drawing, not a scene). Intensity, not castShadow: no shader variant to compile.
+  this.key.shadow.intensity = input.view === 'top' ? 0 : 1;
   this.buildDims(stageKey);
   this.buildTrays(offset);
   this.buildHandles();
@@ -221,6 +231,13 @@ export class ViewportEngine {
    this.anchors.push(['height', V(x, y, H / 2)]);
   }
  }
+ /** Close enough that the land spans ~1.5 px / the smallest fillet ~3 px: show those tangent lines too. */
+ private showDetail() {
+  const wpp = this.worldPerPixel(), land = wpp * 1.5 < this.landGap, detail = wpp * 3 < this.detailGap;
+  if (land === this.landShown && detail === this.detailShown) return;
+  this.landShown = land; this.detailShown = detail;
+  for (const l of this.lines.values()) for (const c of l.children) c.visible = c.userData.tier === 'land' ? land : detail;
+ }
  /** Drawing scale at the orbit target: true scale only in Top view (1 css px = 25.4/96 mm), "NTS" in perspective. */
  private reportScale() {
   if (!this.hooks.scale || !this.host.clientHeight) return;
@@ -239,19 +256,22 @@ export class ViewportEngine {
   const material = this.mat(`tray|${color}`, () => solid(base)), pickedMaterial = this.mat(`tray-picked|${color}|${C.signal}`, () => solid(base.clone().lerp(new THREE.Color(C.signal), 0.12)));
   // Edges follow the finish's brightness, not the theme: ink on light finishes, a light hairline on dark ones.
   const edge = this.lineMat(dark ? 0xefede8 : 0x121212, dark ? 0.8 : C.edgeOpacity), pickedEdge = this.lineMat(C.signal), hoverEdge = this.lineMat(C.blueprint);
-  const shape = `${s.wall}|${s.base}|${s.height}|${s.flare || 0}|${s.gap}|${JSON.stringify(connection)}`, used = new Set<string>();
+  const shape = `${s.wall}|${s.base}|${s.height}|${s.flare || 0}|${s.gap}|${JSON.stringify(connection)}|${JSON.stringify(resolveFinish(s))}`, used = new Set<string>();
   for (const tile of tiles) {
    const key = `${tile.width}|${tile.length}|${JSON.stringify(tile.layout)}|${JSON.stringify(tile.edges)}|${shape}`;
    let entry = this.cache.get(key);
-   if (!entry) { const geometry = tileGeometry(tile, s, connection); entry = { geometry, edges: new THREE.EdgesGeometry(geometry, 30) }; this.cache.set(key, entry); }
+   // Fillets shade smooth (creased normals); the outline is the feature edges plus the fillet tangent lines.
+   if (!entry) { const geometry = creasedGeometry(tileGeometry(tile, s, connection)), { lines, land, detail } = outlineGeometry(geometry); entry = { geometry, edges: lines, land, detail }; this.cache.set(key, entry); }
    used.add(key);
    // A lone tray is always selected; tinting it would hide the preview material.
    const isSelected = tile.id === selected && tiles.length > 1, [dx, dy] = offset(tile);
    const mesh = new THREE.Mesh(entry.geometry, isSelected ? pickedMaterial : material); mesh.position.set(tile.x + dx, tile.y + dy, 0);
    mesh.castShadow = true; mesh.receiveShadow = true; mesh.userData.tileId = tile.id; this.trays.add(mesh); this.meshes.push(mesh);
    const lines = new THREE.LineSegments(entry.edges, isSelected ? pickedEdge : tile.id === this.hoverTile ? hoverEdge : edge); lines.position.copy(mesh.position); lines.userData = { selected: isSelected }; this.trays.add(lines); this.lines.set(tile.id, lines);
+   for (const tier of ['land', 'detail'] as const) if (entry[tier].getAttribute('position').count) { const child = new THREE.LineSegments(entry[tier], lines.material); child.userData.tier = tier; child.visible = tier === 'land' ? this.landShown : this.detailShown; lines.add(child); }
   }
-  for (const [key, entry] of this.cache) if (!used.has(key)) { entry.geometry.dispose(); entry.edges.dispose(); this.cache.delete(key); }
+  for (const [key, entry] of this.cache) if (!used.has(key)) { entry.geometry.dispose(); entry.edges.dispose(); entry.land.dispose(); entry.detail.dispose(); this.cache.delete(key); }
+  const F = finishParams(s); this.detailGap = F.floor || Infinity; this.landGap = F.rimKind === 'fillet' ? s.wall - 2 * F.rim : Infinity;
   this.trays.userData.edges = { edge, hoverEdge };
  }
  /** Drag handles: seams between module columns/rows, and every interior divider. Off while exploded or invalid. */
@@ -309,7 +329,7 @@ export class ViewportEngine {
  private trayAt(e: PointerEvent) { this.ray(e); return this.raycaster.intersectObjects(this.meshes, false)[0]?.object.userData.tileId as string | undefined; }
  private setHoverTile(id: string | undefined) {
   if (id === this.hoverTile) return;
-  const m = this.trays.userData.edges as { edge: THREE.Material; hoverEdge: THREE.Material } | undefined, set = (tid: string | undefined, mat: THREE.Material | undefined) => { const l = tid && this.lines.get(tid); if (l && mat && !l.userData.selected) l.material = mat; };
+  const m = this.trays.userData.edges as { edge: THREE.Material; hoverEdge: THREE.Material } | undefined, set = (tid: string | undefined, mat: THREE.Material | undefined) => { const l = tid && this.lines.get(tid); if (l && mat && !l.userData.selected) { l.material = mat; for (const c of l.children) (c as THREE.LineSegments).material = mat; } };
   set(this.hoverTile, m?.edge); this.hoverTile = id; set(id, m?.hoverEdge);
  }
  private setHover(h: Handle | undefined) {
@@ -489,6 +509,8 @@ export class ViewportEngine {
   return this.handles.map(h => { v.copy(h.probe).project(this.camera); return { id: h.id, kind: h.kind, axis: h.axis, index: h.index, tileId: h.tileId, x: r.left + (v.x + 1) / 2 * r.width, y: r.top + (1 - v.y) / 2 * r.height, world: h.probe.toArray() }; });
  }
  /** A drawer-space point (mm) in client pixels. */
+ /** Dev/test: place the camera (drawer mm), e.g. for close-ups. */
+ look(eye: [number, number, number], at: [number, number, number]) { this.auto = false; this.camera.position.set(...eye); this.controls.target.set(...at); this.controls.update(); }
  project(x: number, y: number, z: number) { const r = this.host.getBoundingClientRect(), v = new THREE.Vector3(x, y, z).project(this.camera); return { x: r.left + (v.x + 1) / 2 * r.width, y: r.top + (1 - v.y) / 2 * r.height }; }
  testState() {
   const d = this.drag, p = d?.plan;
@@ -505,7 +527,7 @@ export class ViewportEngine {
   this.chipEls.forEach(el => el.remove());
   clear(this.stage, true, true); clear(this.dims); clear(this.dots, true, true); clear(this.trays, false); clear(this.overlay);
   this.mats.forEach(m => m.dispose()); this.mats.clear();
-  for (const e of this.cache.values()) { e.geometry.dispose(); e.edges.dispose(); }
+  for (const e of this.cache.values()) { e.geometry.dispose(); e.edges.dispose(); e.land.dispose(); e.detail.dispose(); }
   this.pickBox.dispose(); this.pickMaterial.dispose(); this.key.shadow.map?.dispose();
   this.rest.forEach(p => (p.material as THREE.PointsMaterial).map?.dispose());
   this.renderer.dispose(); this.renderer.domElement.remove();

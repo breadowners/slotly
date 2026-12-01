@@ -1,6 +1,6 @@
-import * as THREE from 'three';
 import polygonClipping from 'polygon-clipping';
-import { checkWarp, dividerPositions, flareOf, flareWarp, isFlared, type Settings, type Side, type Tile } from './geometry';
+import { dividerPositions, flareOf, isFlared, type Settings, type Side, type Tile } from './geometry';
+import { jointFinishError } from './finish';
 import { bedLimits, defaultPrinter, type Printer } from './printers';
 
 type Point = [number, number];
@@ -67,6 +67,8 @@ export function connectionErrors(s: Settings,c: Connection,tiles: Tile[]=[],p: P
    if((e?.front||e?.back)&&!(clear('left',jx)&&clear('right',jx))||(e?.left||e?.right)&&!(clear('front',jy)&&clear('back',jy))||e?.left&&t.layout.columns===1&&!clear('right',t.width-reach)||e?.front&&t.layout.rows===1&&!clear('back',t.length-reach))return ['A flared wall would run into a joint. Reduce the flare or height, or the joint width, count or depth.'];
   }
  }
+ // Only once every joint fits: the edge finish around them (corner radius, foot chamfer at the receivers).
+ for(const t of tiles){const finish=jointFinishError(t,s,c);if(finish)return [finish];}
  return [];
 }
 export function jointCount(tiles:Tile[],c:Connection):number {
@@ -84,7 +86,7 @@ function openRing(ring:Ring):Ring {
 function intervals(size:number,lo:number,hi:number,wall:number,centers:number[]):[number,number][] {
  return Array.from({length:centers.length+1},(_,i)=>[i===0?lo:centers[i-1]+wall/2,i===centers.length?size-hi:centers[i]-wall/2]);
 }
-/** Exact 2D boundary with solid tabs and recessed receivers, plus sealed bin interiors. */
+/** Exact 2D boundary (sharp, before the edge finish) with solid tabs and recessed receivers, plus sealed bin interiors. */
 export function connectedContours(tile:Tile,s:Settings,c:Connection):{outer:Ring;holes:Ring[]} {
  const male:Polygon[]=[],female:Polygon[]=[],keepouts:Polygon[]=[];
  const neck=c.type==='dovetail'?c.width*0.7:c.width;
@@ -92,7 +94,7 @@ export function connectedContours(tile:Tile,s:Settings,c:Connection):{outer:Ring
  const sideClearance=c.tolerance*Math.sqrt(1+slope*slope),tipHalf=neck/2+slope*(c.depth+c.tolerance)+sideClearance;
  const epsilon=0.01;
  for(const side of ['left','right','front','back'] as const){
-  if(!tile.edges?.[side])continue;
+  if(!tile.edges?.[side]||c.type==='none')continue;
   const vertical=side==='left'||side==='right',positive=side==='right'||side==='back';
   const span=vertical?tile.length:tile.width;
   const map=(u:number,v:number):Point=>vertical?[positive?tile.width+u:u,v]:[v,positive?tile.length+u:u];
@@ -109,6 +111,12 @@ export function connectedContours(tile:Tile,s:Settings,c:Connection):{outer:Ring
    }
   }
  }
+ if(!male.length&&!female.length&&!keepouts.length){
+  // No joints: plain rectangles, no clipping needed.
+  const f=flareOf(tile,s),holes:Ring[]=[];
+  for(const [x0,x1] of intervals(tile.width,f.wall('left'),f.wall('right'),s.wall,dividerPositions(tile,'x')))for(const [y0,y1] of intervals(tile.length,f.wall('front'),f.wall('back'),s.wall,dividerPositions(tile,'y')))holes.push([[x0,y0],[x1,y0],[x1,y1],[x0,y1]]);
+  return {outer:[[0,0],[tile.width,0],[tile.width,tile.length],[0,tile.length]],holes};
+ }
  let footprint=polygonClipping.union(rect(0,0,tile.width,tile.length),...male);
  if(female.length)footprint=polygonClipping.difference(footprint,...female);
  if(footprint.length!==1||footprint[0].length!==1)throw new Error('The integrated joint must remain part of one tray.');
@@ -119,52 +127,4 @@ export function connectedContours(tile:Tile,s:Settings,c:Connection):{outer:Ring
   for(const p of interior){if(p.length!==1)throw new Error('A joint receiver created an unsupported interior island.');holes.push(openRing(p[0]));}
  }
  return {outer:openRing(footprint[0][0]),holes};
-}
-/** A single closed mesh: solid floor, perimeter, compartments and integral joints. Leaning perimeter walls warp the base and floor outlines; the top stays exact. */
-export function connectedTrayGeometry(tile:Tile,s:Settings,c:Connection):THREE.BufferGeometry {
- const {outer,holes}=connectedContours(tile,s,c),positions:number[]=[];
- const triangle=(a:Point,b:Point,d:Point,z:number,up:boolean)=>{
-  const cross=(b[0]-a[0])*(d[1]-a[1])-(b[1]-a[1])*(d[0]-a[0]);
-  if((cross>0)!==up)[b,d]=[d,b];
-  positions.push(a[0],a[1],z,b[0],b[1],z,d[0],d[1],z);
- };
- const cap=(contour:Ring,voids:Ring[],z:number,up:boolean)=>{
-  const vectors=contour.map(p=>new THREE.Vector2(...p)),voidVectors=voids.map(r=>r.map(p=>new THREE.Vector2(...p)));
-  const vertices=[...contour,...voids.flat()];
-  for(const face of THREE.ShapeUtils.triangulateShape(vectors,voidVectors)){
-   const corners=face.map(i=>vertices[i]);
-   const area=(corners[1][0]-corners[0][0])*(corners[2][1]-corners[0][1])-(corners[1][1]-corners[0][1])*(corners[2][0]-corners[0][0]);
-   if(Math.abs(area)<1e-9)continue;
-   const boundary:Point[]=[];
-   for(let i=0;i<3;i++){
-    const a=corners[i],b=corners[(i+1)%3],dx=b[0]-a[0],dy=b[1]-a[1],length2=dx*dx+dy*dy;
-    boundary.push(a);
-    const points=vertices.map(p=>({p,t:((p[0]-a[0])*dx+(p[1]-a[1])*dy)/length2})).filter(({p,t})=>t>1e-8&&t<1-1e-8&&Math.abs((p[0]-a[0])*dy-(p[1]-a[1])*dx)<1e-7).sort((x,y)=>x.t-y.t);
-    for(const {p} of points)if(Math.hypot(p[0]-boundary[boundary.length-1][0],p[1]-boundary[boundary.length-1][1])>1e-7)boundary.push(p);
-   }
-   if(boundary.length===3)triangle(corners[0],corners[1],corners[2],z,up);
-   else{
-    // Earcut can omit collinear hole vertices. Restore them on both adjacent
-    // triangles so wall and cap edges match exactly, with no T-junctions.
-    const center:Point=[corners.reduce((n,p)=>n+p[0],0)/3,corners.reduce((n,p)=>n+p[1],0)/3];
-    for(let i=0;i<boundary.length;i++)triangle(center,boundary[i],boundary[(i+1)%boundary.length],z,up);
-   }
-  }
- };
- // Lower and upper rings share vertex order; the lower one may be warped by the flare.
- const sides=(lower:Ring,upper:Ring,low:number,high:number,inward:boolean)=>{
-  const area=upper.reduce((n,p,i)=>{const q=upper[(i+1)%upper.length];return n+p[0]*q[1]-q[0]*p[1];},0),flip=(area>0)!==!inward;
-  const lo=flip?[...lower].reverse():lower,hi=flip?[...upper].reverse():upper;
-  for(let i=0;i<lo.length;i++){
-   const j=(i+1)%lo.length,a=lo[i],b=lo[j],A=hi[i],B=hi[j];
-   positions.push(a[0],a[1],low,b[0],b[1],low,B[0],B[1],high,a[0],a[1],low,B[0],B[1],high,A[0],A[1],high);
-  }
- };
- const warp=flareWarp(tile,s);
- if(warp){const all=[outer,...holes].flat();checkWarp(warp,all.map(p=>p[0]),all.map(p=>p[1]));}
- const at=(ring:Ring,z:number):Ring=>warp?ring.map(([x,y])=>warp(x,y,z)):ring;
- const base=at(outer,0);
- cap(base,[],0,false);cap(outer,holes,s.height,true);sides(base,outer,0,s.height,false);
- for(const hole of holes){const floor=at(hole,s.base);cap(floor,[],s.base,true);sides(floor,hole,s.base,s.height,true);}
- const geometry=new THREE.BufferGeometry();geometry.setAttribute('position',new THREE.Float32BufferAttribute(positions,3));geometry.computeVertexNormals();return geometry;
 }

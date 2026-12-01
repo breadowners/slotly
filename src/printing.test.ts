@@ -41,13 +41,16 @@ test('the print pack separates plates, includes integral joints without extra co
  assert.equal(Object.keys(files).filter(n=>n.endsWith('.3mf')).length,plates.length);assert.equal(Object.keys(files).filter(n=>n.endsWith('.stl')).length,plates.length);
  const manifest=JSON.parse(strFromU8(files['plate-manifest.json']));assert.equal(manifest.jointCount,14);assert.equal(manifest.plates.flatMap((p:any)=>p.parts).length,6);assert.equal(manifest.clipCount,undefined);assert.equal(manifest.plateCount,6);assert.ok(strFromU8(files['START-HERE.txt']).includes('No manual nesting is needed.'));
 });
+/** A surface's path as closed loops ("M x,y L x,y … Z" each). */
 function surfaceTriangles(svg:string,surface:'floor'|'walls'){
  const path=svg.match(new RegExp(`data-surface="${surface}" d="([^"]*)"`))?.[1];assert.ok(path,`${surface} surface is present`);
- return [...path.matchAll(/M([^,]+),([^L]+)L([^,]+),([^L]+)L([^,]+),([^Z]+)Z/g)].map(m=>m.slice(1).map(Number));
+ return path.split('Z').filter(Boolean).map(loop=>loop.slice(1).split('L').map(q=>q.split(',').map(Number)));
 }
-function covers(triangles:number[][],x:number,y:number){
- const sign=(ax:number,ay:number,bx:number,by:number)=>(x-bx)*(ay-by)-(ax-bx)*(y-by);
- return triangles.some(([ax,ay,bx,by,cx,cy])=>{const a=sign(ax,ay,bx,by),b=sign(bx,by,cx,cy),c=sign(cx,cy,ax,ay);return !([a,b,c].some(n=>n<-1e-5)&&[a,b,c].some(n=>n>1e-5));});
+/** Nonzero winding, as the SVG fills the path. */
+function covers(loops:number[][][],x:number,y:number){
+ let w=0;
+ for(const l of loops)for(let i=0;i<l.length;i++){const [ax,ay]=l[i],[bx,by]=l[(i+1)%l.length],c=(bx-ax)*(y-ay)-(by-ay)*(x-ax);if(ay<=y&&by>y&&c>0)w++;else if(ay>y&&by<=y&&c<0)w--;}
+ return w!==0;
 }
 test('plate previews show actual dividers and custom splits in the exported orientation',()=>{
  const tile={...makeTiles(defaults)[0],layout:{columns:2,rows:3,split:30}};

@@ -160,7 +160,8 @@ svg { flex: none; }
 .crumb { display: flex; gap: 8px; align-items: baseline; min-width: 0; color: var(--ink-faint); font-size: 10.5px; letter-spacing: .06em; text-transform: uppercase; white-space: nowrap; overflow: hidden; }
 .crumb i { font-style: normal; color: var(--rule-strong); }
 .crumb b { min-width: 0; font-weight: 500; color: var(--ink); font-stretch: var(--wide); letter-spacing: 0; text-transform: uppercase; overflow: hidden; text-overflow: ellipsis; }
-.crumb > span, .crumb > i, .crumb > b:last-of-type { flex: none; }
+.crumb > span, .crumb > i { flex: none; }
+.crumb > b:last-of-type { flex: 0 1 auto; }
 .crumb b .u { color: var(--ink-faint); }
 .topbar-actions { margin-left: auto; display: flex; align-items: center; gap: 4px; }
 .topbar-end { display: flex; align-items: stretch; flex: none; border-left: 1px solid var(--rule); }
@@ -289,6 +290,19 @@ svg { flex: none; }
 .num-input input::-webkit-inner-spin-button, .num-input input::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
 .num-input span { padding: 0 0 0 6px; min-width: 26px; font-size: 10px; letter-spacing: .04em; text-transform: uppercase; color: var(--ink-faint); }
 .dim-field { display: grid; gap: 4px; }
+/* Finish: preset strip (inverted active; CUSTOM is a status cell), field notes under a slider */
+.finish-presets { display: flex; width: 100%; }
+.finish-presets > button { flex: 1 1 auto; min-width: 0; padding: 0 6px; }
+.finish-presets > button:disabled { cursor: default; color: var(--ink-faint); border-style: dashed; opacity: 1; }
+.finish-presets > button:disabled[aria-pressed="true"] { color: var(--paper); border-style: solid; }
+.finish-field { display: grid; gap: 4px; }
+.field-notes { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 8px; }
+.field-note { flex: 1 1 180px; font-size: 11px; line-height: 1.5; color: var(--ink-soft); }
+.field-note b { font-weight: 600; font-stretch: var(--wide); margin-right: 4px; text-transform: uppercase; letter-spacing: .04em; }
+.field-note[data-tone="limit"] { color: var(--blueprint-text); }
+.field-note[data-tone="info"] { color: var(--signal-text); }
+.field-action { flex: none; margin-left: auto; border-color: var(--rule-strong) !important; }
+.field-action[aria-pressed="true"] { background: var(--ink); color: var(--paper); opacity: 1; }
 
 /* Slider: hairline track with a tick every 10 %, ink fill, square thumb (signal while held) */
 .range { -webkit-appearance: none; appearance: none; width: 100%; height: 16px; margin: 0; background: transparent; cursor: pointer; --fill: 0%; }
@@ -405,6 +419,12 @@ svg { flex: none; }
 .fs-text.accent { fill: var(--blueprint-text); font-weight: 600; }
 .fs-text.dim { fill: var(--ink-faint); text-transform: uppercase; letter-spacing: .08em; }
 .fs-text.label { fill: var(--ink); font-weight: 700; letter-spacing: .1em; text-transform: uppercase; }
+.fs-fill { stroke: none; }
+.fs-land { fill: var(--paper-3); stroke: none; }
+.fs-thin { fill: none; stroke: var(--ink-soft); stroke-width: .6; stroke-linejoin: round; }
+/* Virtual sharps (ISO 128 imaginary intersections): thin continuous lines crossing at the theoretical corner. */
+.fs-phantom { fill: none; stroke: var(--ink-faint); stroke-width: .5; }
+.fs-detail { fill: none; stroke: var(--ink-faint); stroke-width: .8; }
 
 /* Printer list */
 .printer-list { display: grid; border: 1px solid var(--rule); }
@@ -547,7 +567,7 @@ svg { flex: none; }
 .module-row .dims { font-size: 11.5px; color: var(--ink-soft); font-stretch: var(--wide); }
 .module-row[aria-pressed="true"] .dims { color: var(--ink); }
 .module-row .cells { font-size: 10.5px; color: var(--ink-faint); min-width: 18px; text-align: right; }
-.mini-tile { display: grid; gap: 1px; width: 20px; height: 20px; padding: 0; border: 1px solid var(--ink-soft); background: var(--ink-soft); }
+.mini-tile { display: grid; gap: 1px; width: 20px; height: 20px; padding: 0; overflow: hidden; border: 1px solid var(--ink-soft); background: var(--ink-soft); }
 .mini-tile i { background: var(--paper); }
 .mini-tile.selected { border-color: var(--signal); background: var(--signal); }
 .editor { flex: none; display: grid; gap: 10px; padding: 14px 16px 16px; border-top: 1px solid var(--ink); max-height: 62%; overflow-y: auto; }

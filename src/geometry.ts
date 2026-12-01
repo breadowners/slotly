@@ -1,5 +1,6 @@
 import * as THREE from 'three';
-import { connectedTrayGeometry, connectionErrors, gridErrors, moduleGrid, type Connection } from './connections';
+import { connectionErrors, gridErrors, moduleGrid, type Connection } from './connections';
+import { finishErrors, isSharp, resolveFinish, trayGeometry, type Finish } from './finish';
 import { BED_MARGIN, defaultPrinter, maxTileFor, printerErrors, type Printer } from './printers';
 
 export type Settings = {
@@ -8,6 +9,8 @@ export type Settings = {
   /** Outward lean of the drawer-facing (perimeter) walls, degrees from vertical. The top edge stays put; the base steps in by height·tan(flare). Absent = 0. */
   flare?: number;
   columnWidths?: number[]; rowLengths?: number[];
+  /** Edge finish (corners, fillets, edge breaks; see finish.ts). Absent fields take the STANDARD defaults fitted to the design (resolveFinish). */
+  finish?: Finish;
 };
 /** xs/ys: sorted divider centers as fractions (0..1) of the module width/length (columns−1 / rows−1 values); absent = even spacing. `split` is the legacy 2-column percentage. */
 export type Layout = { columns: number; rows: number; split?: number; xs?: number[]; ys?: number[] };
@@ -35,6 +38,7 @@ export function validate(s: Settings, printer: Printer = defaultPrinter): string
   if (s.base < 0.6 || s.base >= s.height) errors.push('Base thickness must be at least 0.6 mm and below the organizer height.');
   if (s.clearance < 0 || s.gap < 0) errors.push('Edge clearance and module gap cannot be negative.');
   if (s.flare !== undefined && !(Number.isFinite(s.flare) && s.flare >= 0 && s.flare <= MAX_FLARE)) errors.push(`Wall flare must be 0–${MAX_FLARE}°. A steeper outward lean overhangs past the ${MAX_FLARE}° an FDM printer can print without supports.`);
+  errors.push(...finishErrors(s));
   if (s.maxTile < 20 || s.maxTile > tileLimit + 1e-9) errors.push(`Maximum tile size must be 20–${mmText(tileLimit)} mm to fit your ${printer.name}'s ${printer.width} × ${printer.length} mm bed with a ${BED_MARGIN} mm margin.`);
   // Loose bound here; connectionErrors checks each module footprint against the per-axis bed limits.
   for(const [values,total] of [[s.columnWidths,s.width],[s.rowLengths,s.length]] as const){
@@ -152,40 +156,9 @@ export function layoutIssue(tile: Tile, s: Settings): string | undefined {
 }
 export const layoutFits = (tile: Tile, s: Settings): boolean => !layoutIssue(tile, s);
 
-function axis(size: number, lo: number, hi: number, wall: number, centers: number[]): number[] {
-  const points = [0, lo, size - hi, size];
-  for (const c of centers) points.push(c - wall / 2, c + wall / 2);
-  return [...new Set(points)].sort((a,b) => a-b);
-}
-/** A boundary-only grid mesh: floors and intersecting walls form one closed solid. Leaning perimeter walls are applied as a final vertex warp. */
+/** One closed solid (contour loft): floor, walls, compartments, integral joints, flare and edge finish. */
 export function tileGeometry(tile: Tile, s: Settings, connection?:Connection): THREE.BufferGeometry {
-  if(connection&&connection.type!=='none')return connectedTrayGeometry(tile,s,connection);
-  const fl=flareOf(tile,s),cx=dividerPositions(tile,'x'),cy=dividerPositions(tile,'y');
-  const [l,r,fr,bk]=(['left','right','front','back'] as const).map(side=>fl.wall(side));
-  const xs = axis(tile.width, l, r, s.wall, cx);
-  const ys = axis(tile.length, fr, bk, s.wall, cy);
-  const zs = [0, s.base, s.height];
-  const nx=xs.length-1, ny=ys.length-1;
-  const wallAt=(mid:number, size:number, lo:number, hi:number, centers:number[]) => mid < lo || mid > size-hi || centers.some(p=>Math.abs(mid-p)<s.wall/2+1e-7);
-  const wallX=xs.slice(0,-1).map((a,i)=>wallAt((a+xs[i+1])/2,tile.width,l,r,cx)),wallY=ys.slice(0,-1).map((a,i)=>wallAt((a+ys[i+1])/2,tile.length,fr,bk,cy));
-  const solid=(x:number,y:number,z:number) => x>=0&&x<nx&&y>=0&&y<ny&&z>=0&&z<2&&(z===0||wallX[x]||wallY[y]);
-  const positions:number[]=[];
-  const quad=(a:number[],b:number[],c:number[],d:number[])=>positions.push(...a,...b,...c,...a,...c,...d);
-  for(let x=0;x<nx;x++)for(let y=0;y<ny;y++)for(let z=0;z<2;z++)if(solid(x,y,z)){
-    const a=xs[x],b=xs[x+1],c=ys[y],d=ys[y+1],e=zs[z],f=zs[z+1];
-    if(!solid(x-1,y,z))quad([a,c,e],[a,c,f],[a,d,f],[a,d,e]);
-    if(!solid(x+1,y,z))quad([b,c,e],[b,d,e],[b,d,f],[b,c,f]);
-    if(!solid(x,y-1,z))quad([a,c,e],[b,c,e],[b,c,f],[a,c,f]);
-    if(!solid(x,y+1,z))quad([a,d,e],[a,d,f],[b,d,f],[b,d,e]);
-    if(!solid(x,y,z-1))quad([a,c,e],[a,d,e],[b,d,e],[b,c,e]);
-    if(!solid(x,y,z+1))quad([a,c,f],[b,c,f],[b,d,f],[a,d,f]);
-  }
-  const warp=flareWarp(tile,s);
-  if(warp){checkWarp(warp,xs,ys);for(let i=0;i<positions.length;i+=3)[positions[i],positions[i+1]]=warp(positions[i],positions[i+1],positions[i+2]);}
-  const geometry=new THREE.BufferGeometry();
-  geometry.setAttribute('position',new THREE.Float32BufferAttribute(positions,3));
-  geometry.computeVertexNormals();
-  return geometry;
+  return trayGeometry(tile, s, connection);
 }
 /** Signed volume of a closed triangle mesh, mm³. */
 export function meshVolume(g:THREE.BufferGeometry):number {
@@ -194,7 +167,7 @@ export function meshVolume(g:THREE.BufferGeometry):number {
   return volume;
 }
 export function tileVolume(tile:Tile,s:Settings,connection?:Connection):number {
-  if(connection&&connection.type!=='none'||isFlared(flareOf(tile,s))){const g=tileGeometry(tile,s,connection),volume=meshVolume(g);g.dispose();return volume;}
+  if(connection&&connection.type!=='none'||isFlared(flareOf(tile,s))||!isSharp(resolveFinish(s))){const g=tileGeometry(tile,s,connection),volume=meshVolume(g);g.dispose();return volume;}
   const innerW=tile.width-2*s.wall,innerL=tile.length-2*s.wall;
   const openArea=(innerW-(tile.layout.columns-1)*s.wall)*(innerL-(tile.layout.rows-1)*s.wall);
   return tile.width*tile.length*s.height-openArea*(s.height-s.base);

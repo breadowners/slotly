@@ -11,6 +11,7 @@ import { configHash, effectiveStatus, jobsStore, slicingSummary, useJobs, type P
 import type { PrintPlate } from '../printing';
 import { plateThumb } from '../manufacturing/thumbs';
 import { NumField, Range, Stepper, TitleBlock, pad } from '../ui';
+import { finishName } from '../finish';
 import { plateOffset } from '../../server/profiles';
 import { BridgeError, FILL_PATTERNS, OVERRIDES, SEAM_POSITIONS, gcodeExists, gcodeUrl, openInPrusaSlicer, profileMismatch, profileTooSmall, slicerStatus, type SlicerStatus } from './api';
 import { freshJobs, sliceRunner, useSliceRunner } from './runner';
@@ -73,7 +74,8 @@ function chip(status: SliceStatus, job?: PlateJob): { text: string; tone: string
 }
 
 export default function SlicingView() {
- const { plates, plateHashes: hashes, plateFill, printer, invalid, errors, design, settings, connection, theme, notify, bed: slotlyBed } = useAppState();
+ const { plates, plateHashes: hashes, plateFill, printer, invalid, errors, design, settings, connection, theme, notify, bed: slotlyBed, tiles } = useAppState();
+ const finish = useMemo(() => finishName(settings, tiles, connection).toUpperCase(), [settings, tiles, connection]);
  const jobs = useJobs(), run = useSliceRunner(), active = useViewActive(), { setTab } = useShell();
  const [status, setStatus] = useState<SlicerStatus | null>(null), [bridgeError, setBridgeError] = useState<BridgeError | null>(null), [checking, setChecking] = useState(false);
  const [selected, setSelected] = useState(0), [customLayer, setCustomLayer] = useState(false), [opening, setOpening] = useState(false);
@@ -283,7 +285,7 @@ export default function SlicingView() {
 
   <main className="stage" ref={stage}>
    <GcodePreview model={shown} bed={profile?.bed ?? shown?.bed} ghosts={ghosts} theme={theme}
-    caption={plate ? <>{plateName(plate.index)}{shown ? null : <> · {plate.parts.length} {plate.parts.length === 1 ? 'part' : 'parts'} · not sliced</>}</> : null}
+    caption={plate ? <>{plateName(plate.index)}{shown ? null : <> · {plate.parts.length} {plate.parts.length === 1 ? 'part' : 'parts'} · {finish} finish · not sliced</>}</> : null}
     titleBlock={figure => <TitleBlock sheet={2} caption={figure} cells={[{ label: 'Layer', value: Number.isFinite(layer) ? <>{formatMm(layer)} <i className="u">mm</i></> : '—' }, { label: 'Plate', value: plates.length ? `${pad((plate?.index ?? 0) + 1)}/${pad(plates.length)}` : '—', hide: 'sm' }]} footer={{ label: 'Profile', value: profile?.name ?? (ready ? '—' : engine), hide: 'sm' }} />}>
     {plate && !shown && <div className="sl-stage-card" role="status" data-tone={invalid || st === 'error' ? 'error' : undefined}>
      {invalid ? <><span className="sc-tag">Err</span><strong>Resolve the design issue first</strong><small>{errors[0]}</small><button className="btn secondary small" onClick={() => setTab('design')}><span className="arrow">←</span> Back to Design</button></>

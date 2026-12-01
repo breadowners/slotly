@@ -7,6 +7,7 @@ import { PROJECT_VERSION, parseProject, serializeProject } from './project';
 import { defaultPrinter } from './printers';
 import { planPlates, plateSVG } from './printing';
 import { connectionErrors, defaultConnection, moduleFootprint, normalizeConnection, jointCount, connectedContours } from './connections';
+import { SHARP } from './finish';
 function inspect(g:THREE.BufferGeometry){
  const p=g.getAttribute('position'),edges=new Map<string,number>(),directed=new Map<string,number>();let volume=0;
  const point=(i:number)=>[p.getX(i),p.getY(i),p.getZ(i)];const key=(v:number[])=>v.map(n=>n.toFixed(4)).join(',');
@@ -146,7 +147,7 @@ test('perimeter flare: watertight sweep, unchanged top footprint and base inset 
  let checked=0,rejected=0;
  const layouts=[{columns:1,rows:1},{columns:2,rows:3},{columns:3,rows:2,xs:[0.4,0.6],ys:[0.7]},{columns:6,rows:6},{columns:2,rows:2,xs:[0.75],ys:[0.3]}];
  for(const flare of [0,10,30,45])for(const type of ['none','dovetail','tongue'] as const)for(const size of [{},{width:150,length:120,maxTile:80}]){
-  const s={...defaults,...size,flare},c={...defaultConnection,type},tiles=makeTiles(s,{},c);assert.ok(tiles.length);
+  const s={...defaults,...size,flare,finish:SHARP},c={...defaultConnection,type},tiles=makeTiles(s,{},c);assert.ok(tiles.length);
   for(const tile of tiles)for(const layout of layouts){
    const t={...tile,layout},inset=s.height*Math.tan(flare*Math.PI/180);
    if(layoutIssue(t,s)||connectionErrors(s,c,[t]).length){rejected++;continue;}
@@ -164,7 +165,7 @@ test('perimeter flare: watertight sweep, unchanged top footprint and base inset 
 test('flared walls keep their true thickness and an exact swept volume',()=>{
  // One leaning (left) wall: every horizontal section is the vertical tray shifted on that side.
  for(const flare of [10,30,45]){
-  const s={...defaults,flare},tile={...makeTiles(defaults)[0],edges:{left:false,right:true,front:true,back:true},layout:{columns:1,rows:1}},t=Math.tan(flare*Math.PI/180),w=s.wall/Math.cos(flare*Math.PI/180);
+  const s={...defaults,flare,finish:SHARP},tile={...makeTiles(defaults)[0],edges:{left:false,right:true,front:true,back:true},layout:{columns:1,rows:1}},t=Math.tan(flare*Math.PI/180),w=s.wall/Math.cos(flare*Math.PI/180);
   const {width:W,length:L}=tile,H=s.height,b=s.base,outer=L*(W*H-t*H*H/2),cavity=(L-2*s.wall)*((W-s.wall-w)*(H-b)-t*(H-b)**2/2);
   const g=tileGeometry(tile,s),v=inspect(g);assert.ok(Math.abs(v-(outer-cavity))/v<1e-5,`${v} vs ${outer-cavity}`);
   assert.ok(Math.abs(tileVolume(tile,s)-v)<1e-6);g.dispose();

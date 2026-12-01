@@ -37,26 +37,32 @@ function FieldRow({ id, label, value, onChange, min, max, step = 1, unit = 'mm',
 }
 export function NumField(p: FieldProps) { const id = useId(); return <FieldRow id={id} {...p} inputMax={p.max} />; }
 
+/** Slider. A max that is not a whole number of steps is still reachable: the last step snaps to it. */
 export function Range({ label, value, min, max, step = 0.1, onChange, valueText }: { label: string; value: number; min: number; max: number; step?: number; onChange: (n: number) => void; valueText?: string }) {
  const pct = max > min ? (clamp(value, min, max) - min) / (max - min) * 100 : 0;
- return <input className="range" aria-label={label} aria-valuetext={valueText} type="range" min={min} max={max} step={step} value={value} style={{ '--fill': `${pct}%` } as React.CSSProperties} onChange={e => onChange(e.target.valueAsNumber)} />;
+ return <input className="range" aria-label={label} aria-valuetext={valueText} type="range" min={min} max={max} step={step} value={value} style={{ '--fill': `${pct}%` } as React.CSSProperties} onChange={e => { const v = e.target.valueAsNumber; onChange(v > max - step / 2 ? max : v); }} />;
 }
 
-/** Field plus slider. With grow, the slider range expands (never shrinks) to twice any larger typed value; typed input is unbounded. */
-export function DimField({ label, value, onChange, min, max, grow = false, step = 0.1, unit = 'mm', children }: FieldProps & { max: number; grow?: boolean; children?: ReactNode }) {
+/**
+ * Field plus slider. With grow, the slider range expands (never shrinks) to twice any larger typed value; typed input is
+ * unbounded. With span, the slider covers min..span (a practical range inside a far larger max) and expands, never
+ * shrinking, to twice any larger typed value, up to max; typing still reaches max.
+ */
+export function DimField({ label, value, onChange, min, max, grow = false, span, step = 0.1, unit = 'mm', hint, children }: FieldProps & { max: number; grow?: boolean; span?: number; children?: ReactNode }) {
  const id = useId(), [range, setRange] = useState(0);
  useEffect(() => { if (grow && Number.isFinite(value) && value > Math.max(max, range)) setRange(Math.ceil(value * 2 / 100) * 100); }, [grow, value, max, range]);
- const limit = Number.isFinite(max) ? Math.max(min, max, grow ? range : 0) : min;
- const sliderValue = Number.isFinite(value) ? clamp(value, min, limit) : min;
+ useEffect(() => { if (span !== undefined && Number.isFinite(value) && value > Math.max(span, range)) setRange(value * 2); }, [span, value, range]);
+ const limit = Number.isFinite(max) ? Math.max(min, max, grow ? range : 0) : min, slider = span === undefined ? limit : Math.min(limit, Math.max(span, range));
+ const sliderValue = Number.isFinite(value) ? clamp(value, min, slider) : min;
  return <div className="dim-field">
-  <FieldRow id={id} label={label} value={value} onChange={onChange} min={min} max={grow ? undefined : limit} step={step} unit={unit} inputMax={grow ? undefined : limit} />
-  <Range label={`${label} slider`} step={unit === '°' ? step : undefined} valueText={`${sliderValue} ${unit === '°' ? 'degrees' : 'millimeters'}`} value={sliderValue} min={min} max={limit} onChange={onChange} />
+  <FieldRow id={id} label={label} value={value} onChange={onChange} min={min} max={grow ? undefined : limit} step={step} unit={unit} hint={hint} inputMax={grow ? undefined : limit} />
+  <Range label={`${label} slider`} step={unit === '°' || step < 0.1 ? step : undefined} valueText={`${sliderValue} ${unit === '°' ? 'degrees' : 'millimeters'}`} value={sliderValue} min={min} max={slider} onChange={onChange} />
   {children}
  </div>;
 }
 
 /** SVG ids must not contain the colons React's useId produces. */
-const useSvgId = () => useId().replace(/[^a-zA-Z0-9_-]/g, '');
+export const useSvgId = () => useId().replace(/[^a-zA-Z0-9_-]/g, '');
 /** 45° section hatching and blueprint arrowheads for the inspector drawings. */
 export function DrawingDefs({ id }: { id: string }) {
  return <defs>
@@ -64,40 +70,11 @@ export function DrawingDefs({ id }: { id: string }) {
   <marker id={`${id}-arrow`} viewBox="0 0 8 8" refX="8" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse" markerUnits="userSpaceOnUse"><path className="fs-arrow" d="M0 1.2L8 4L0 6.8Z" /></marker>
  </defs>;
 }
-/** Section A–A through a drawer-facing wall: hatched cut, plumb center line, flare angle arc, base inset H·tanθ and height, to scale. */
-export function FlareSection({ angle, height, wall, base }: { angle: number; height: number; wall: number; base: number }) {
- const id = useSvgId();
- if (![angle, height, wall, base].every(Number.isFinite) || height <= 0) return null;
- const deg = clamp(angle, 0, 89), r = deg * Math.PI / 180, inset = height * Math.tan(r), W = 276, H = 148;
- const k = Math.min(80 / height, 112 / Math.max(inset, 1)), ox = 62, oy = 30, bottom = oy + height * k, bx = ox + inset * k;
- const t = Math.max(3.5, wall / Math.cos(r) * k), b = Math.max(3, base * k), right = W - 56, tanK = Math.tan(r);
- const innerAtBase = ox + t + (height - base) * tanK * k, R = 28, p = (n: number) => n.toFixed(1);
- const solid = `M${p(ox)} ${p(oy)}L${p(ox + t)} ${p(oy)}L${p(innerAtBase)} ${p(bottom - b)}L${p(right)} ${p(bottom - b)}L${p(right)} ${p(bottom)}L${p(bx)} ${p(bottom)}Z`;
- // The angle sits outside the material: between the plumb line through the top outer edge and the leaning outer face.
- const arcEnd = [ox + R * Math.sin(r), oy + R * Math.cos(r)], dy = bottom + 14, hx = W - 30, arrow = `url(#${id}-arrow)`;
- return <svg className="flare-sketch" viewBox={`0 0 ${W} ${H}`} role="img" aria-label={`Wall section: ${fmt(deg)} degree outward flare, base inset ${fmt(inset)} mm over ${fmt(height)} mm height`}>
-  <DrawingDefs id={id} />
-  <text className="fs-text label" x="10" y="14">Section A–A</text>
-  <text className="fs-text dim" x={W - 10} y="14" textAnchor="end">Scale {(k >= 1 ? `${fmt(k)}:1` : `1:${fmt(1 / k)}`)}</text>
-  <path className="fs-ref" d={`M${p(ox)} ${p(oy - 10)}V${p(bottom + 6)}`} />
-  <path className="fs-solid" d={solid} fill={`url(#${id}-hatch)`} />
-  <path className="fs-ref" d={`M${p(right)} ${p(bottom)}H${p(W - 44)}M${p(right)} ${p(bottom - b)}H${p(W - 44)}`} />
-  {deg > 0 && <><path className="fs-arc" d={`M${p(ox)} ${p(oy + R)}A${R} ${R} 0 0 0 ${p(arcEnd[0])} ${p(arcEnd[1])}`} markerEnd={arrow} /><text className="fs-text accent" x={p(ox - 6)} y={p(oy + R + 3)} textAnchor="end">{fmt(deg)}°</text></>}
-  {inset * k > 10 ? <path className="fs-dim" d={`M${p(ox)} ${p(dy)}H${p(bx)}`} markerStart={arrow} markerEnd={arrow} /> : <path className="fs-dim" d={`M${p(ox - 10)} ${p(dy)}H${p(ox)}M${p(Math.max(bx, ox))} ${p(dy)}H${p(Math.max(bx, ox) + 10)}`} />}
-  <path className="fs-dim" d={`M${p(ox)} ${p(oy + 4)}V${p(dy + 4)}M${p(bx)} ${p(bottom + 2)}V${p(dy + 4)}`} strokeOpacity=".6" />
-  <text className="fs-text accent" x={p(Math.max(bx, ox) + (inset * k > 10 ? 6 : 14))} y={p(dy + 3)}>{deg > 0 ? `${fmt(inset)}` : '0 · vertical'}</text>
-  <path className="fs-dim" d={`M${hx} ${p(oy)}V${p(bottom)}`} markerStart={arrow} markerEnd={arrow} />
-  <path className="fs-dim" d={`M${p(ox + t + 3)} ${p(oy)}H${hx + 4}`} strokeOpacity=".6" />
-  <text className="fs-text accent" x={hx + 4} y={p((oy + bottom) / 2 + 3)}>{fmt(height)}</text>
-  <text className="fs-text dim" x={ox - 8} y={p(oy + 4)} textAnchor="end">Drawer</text>
-  <text className="fs-text dim" x={p(right - 4)} y={p(bottom - b - 6)} textAnchor="end">Inside</text>
- </svg>;
-}
-
 /** CSS grid track sizes that follow the module's divider positions. */
 const spans = (layout: Layout, axis: 'x' | 'y') => { const b = [0, ...dividerFractions(layout, axis), 1]; return b.slice(1).map((v, i) => `${Number((v - b[i]).toFixed(4))}fr`).join(' '); };
-export function MiniTile({ layout, selected = false }: { layout: Layout; selected?: boolean }) {
- return <span className={`mini-tile${selected ? ' selected' : ''}`} style={{ gridTemplateColumns: spans(layout, 'x'), gridTemplateRows: spans(layout, 'y') }}>{Array.from({ length: Math.min(64, layout.columns * layout.rows) }, (_, i) => <i key={i} />)}</span>;
+/** Module icon; `radius` (px) draws the finish's corner radius on the outline. */
+export function MiniTile({ layout, selected = false, radius = 0 }: { layout: Layout; selected?: boolean; radius?: number }) {
+ return <span className={`mini-tile${selected ? ' selected' : ''}`} style={{ gridTemplateColumns: spans(layout, 'x'), gridTemplateRows: spans(layout, 'y'), borderRadius: radius ? `${radius}px` : undefined }}>{Array.from({ length: Math.min(64, layout.columns * layout.rows) }, (_, i) => <i key={i} />)}</span>;
 }
 
 /** − n + control that steps through the allowed values only. */
