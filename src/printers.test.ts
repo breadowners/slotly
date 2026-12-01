@@ -86,9 +86,9 @@ test('version 1 projects load with the default printer and version 2 keeps the p
  const tall={...defaults,drawerHeight:400,height:300};
  assert.throws(()=>parseProject({version:1,settings:tall,layouts:{}}),'Version 1 files are checked against the Ender 3 Pro');
  const saved=JSON.parse(JSON.stringify(serializeProject({settings:tall,layouts:{'0-0':{columns:12,rows:1,split:50}},connection:defaultConnection,color:'#e8e4d6',printer:xl})));
- assert.equal(saved.version,3);const v2=parseProject({...saved,version:2});assert.equal(v2.printer.id,'prusaxl');assert.equal(v2.layouts['0-0'].columns,12);
+ assert.equal(saved.version,PROJECT_VERSION);const v2=parseProject({...saved,version:2});assert.equal(v2.printer.id,'prusaxl');assert.equal(v2.layouts['0-0'].columns,12);
  const custom=parseProject({...saved,printer:customPrinter(400,300,500)});assert.equal(custom.printer.width,400);
- for(const bad of [{...saved,version:4},{...saved,printer:{id:'unknown'}},{...saved,printer:customPrinter(30,300,300)},{...saved,layouts:{'0-0':{columns:0,rows:1,split:50}}},{...saved,layouts:{'0-0':{columns:2,rows:1,split:100}}},{...saved,layouts:{'0-0':{columns:1.5,rows:1,split:50}}},{...saved,settings:{...tall,height:400}},null,'text'])assert.throws(()=>parseProject(bad));
+ for(const bad of [{...saved,version:PROJECT_VERSION+1},{...saved,printer:{id:'unknown'}},{...saved,printer:customPrinter(30,300,300)},{...saved,layouts:{'0-0':{columns:0,rows:1,split:50}}},{...saved,layouts:{'0-0':{columns:2,rows:1,split:100}}},{...saved,layouts:{'0-0':{columns:1.5,rows:1,split:50}}},{...saved,settings:{...tall,height:400}},null,'text'])assert.throws(()=>parseProject(bad));
 });
 test('exports name the selected printer and its build volume',()=>{
  const s={...defaults,drawerHeight:400,height:300},tiles=makeTiles(s,{},defaultConnection,xl),plates=planPlates(tiles,s,defaultConnection,xl);

@@ -7,8 +7,11 @@ import { printPack, plateSVG, printPackName } from '../printing';
 import { PRINTERS, BED_MARGIN, PART_GAP, bedLimits, customPrinter, maxTileFor, printerErrors, printerLabel } from '../printers';
 import { parseProject } from '../project';
 import { planDivider, type DividerPlan } from '../drag';
-import { BuildVolume, DimField, DrawingDefs, FlareSection, Footprint, HeightBudget, MiniTile, NumField, PlateBars, Range, Stepper, TitleBlock, fmt, mm, pad } from '../ui';
+import { BuildVolume, DimField, DrawingDefs, Footprint, HeightBudget, MiniTile, NumField, PlateBars, Range, Stepper, TitleBlock, fmt, mm, pad } from '../ui';
 import { COLORS, useAppState } from '../appState';
+import { FlareSection } from '../drawings';
+import FinishPanel from './FinishPanel';
+import { finishName, finishable, followFinish, resolveFinish } from '../finish';
 import { StatusbarSlot, TopbarSlot, useViewActive } from '../shell';
 
 const JOINTS = [{ type: 'none', title: 'None', description: 'Freestanding trays. Drop in, rearrange freely.' }, { type: 'dovetail', title: 'Slide-fit dovetail', description: 'Flared tabs lock sideways. Join from above.' }, { type: 'tongue', title: 'Tongue & slot', description: 'Straight tabs align trays. Pull apart sideways.' }] as const;
@@ -70,7 +73,13 @@ export default function DesignView() {
   const top = row.getBoundingClientRect().top - box.getBoundingClientRect().top + box.scrollTop, bottom = top + row.offsetHeight;
   if (top < box.scrollTop) box.scrollTop = top; else if (bottom > box.scrollTop + box.clientHeight) box.scrollTop = bottom - box.clientHeight;
  }, [current?.id]);
- const update = (key: keyof Settings, value: number) => setSettings(s => ({ ...s, [key]: value, ...(['width', 'length', 'maxTile', 'gap', 'clearance'].includes(key) ? { columnWidths: undefined, rowLengths: undefined } : {}) }));
+ // A preset finish (or a full-round top) follows wall, base and height edits; the last finishable design is the
+ // reference while a field is mid-edit (empty or out of range).
+ const finishRef = useRef(settings); if (finishable(settings)) finishRef.current = settings;
+ const update = (key: keyof Settings, value: number) => setSettings(s => {
+  const next = { ...s, [key]: value, ...(['width', 'length', 'maxTile', 'gap', 'clearance'].includes(key) ? { columnWidths: undefined, rowLengths: undefined } : {}) };
+  return key === 'wall' || key === 'base' || key === 'height' ? { ...next, finish: followFinish(finishable(s) ? s : { ...finishRef.current, finish: s.finish }, next, tiles, connection) } : next;
+ });
  const updateConnection = (value: Partial<Connection>) => { setConnection(c => ({ ...c, ...value })); if (value.type !== undefined || value.depth !== undefined) setSettings(s => ({ ...s, columnWidths: undefined, rowLengths: undefined })); };
  const grid = moduleGrid(settings, connection, printer), limits = axisLimits(settings, printer, connection), bed = bedLimits(printer);
  const bodyLimit = (axis: 'width' | 'length') => axis === 'width' ? grid.maxWidth : grid.maxLength;
@@ -112,6 +121,8 @@ export default function DesignView() {
  };
  const columns = tiles.filter(t => t.row === 0).length, joints = jointCount(tiles, connection);
  const heightMax = Number.isFinite(settings.drawerHeight) ? Math.min(settings.drawerHeight - 1, printer.height) : printer.height;
+ /** Icon corner radius: the finish's corner to the icon's scale, at least 1.5 px so a rounded module reads as rounded. */
+ const corner = resolveFinish(settings).corner, iconRadius = (w: number, l: number) => corner > 0 ? Math.min(8, Math.max(1.5, corner / Math.min(w, l) * 20)) : 0;
  const tallest = tiles.length ? tiles.reduce((a, t) => t.width * t.length > a.width * a.length ? t : a) : { width: limits.x, length: limits.y };
 
  const geometryTab = <>
@@ -127,8 +138,11 @@ export default function DesignView() {
   </Section>
   <Section title="Perimeter" aside={<span className="section-aside mono">{flare ? `${fmt(flare)}° flare` : 'vertical'}</span>}>
    <DimField label="Flare angle" value={flare} min={0} max={MAX_FLARE} step={0.5} unit="°" onChange={n => update('flare', n)} />
-   <FlareSection angle={flare} height={settings.height} wall={settings.wall} base={settings.base} />
+   <FlareSection settings={settings} />
    <p className="readout-note">Every drawer-facing wall leans out by this angle. The top keeps its footprint; the base steps in {fmt(Number.isFinite(flareInset) ? flareInset : 0)} mm. Over {MAX_FLARE}° the overhang needs supports.</p>
+  </Section>
+  <Section title="Finish" aside={<span className="section-aside mono">{finishName(settings, previewState.current.tiles, connection)}</span>}>
+   <FinishPanel settings={settings} setSettings={setSettings} tiles={previewState.current.tiles} connection={connection} onLimit={setFlash} />
   </Section>
   <Section title="Fit">
    <NumField label="Edge clearance" value={settings.clearance} min={0} step={0.2} onChange={n => update('clearance', n)} hint="Gap to the drawer wall on each side" />
@@ -172,10 +186,9 @@ export default function DesignView() {
 
  return <>
   <TopbarSlot>
-   <span className="crumb mono" title="Drawer inside dimensions"><span>Drawer</span><i>/</i><b>{fmt(settings.width)} × {fmt(settings.length)} × {fmt(settings.drawerHeight)}<i className="u">mm</i></b></span>
+   <span className="crumb mono" title={`Drawer inside dimensions: ${fmt(settings.width)} × ${fmt(settings.length)} × ${fmt(settings.drawerHeight)} mm`}><span>Drawer</span><i>/</i><b>{fmt(settings.width)} × {fmt(settings.length)} × {fmt(settings.drawerHeight)}<i className="u">mm</i></b></span>
    <nav className="topbar-actions" aria-label="Design actions">
     <button className="btn ghost hide-sm" onClick={() => setHelpOpen(true)}>Guide</button>
-    <a className="link-muted hide-xl" href={INSPIRATION} target="_blank" rel="noreferrer">Inspiration ↗</a>
     <span className="divider" />
     <button className="btn ghost" title="Open a saved project" onClick={() => input.current?.click()}>Open</button>
     <input type="file" ref={input} hidden accept=".json" onChange={e => { const f = e.target.files?.[0]; if (f) void importProject(f); e.target.value = ''; }} />
@@ -187,7 +200,7 @@ export default function DesignView() {
   <aside className="inspector" aria-label="Design settings">
    <div className="tabs" role="tablist" aria-label="Settings">{([['geometry', 'Geometry'], ['joints', 'Joints'], ['printer', 'Printer']] as const).map(([id, name]) => <button key={id} role="tab" aria-selected={tab === id} className="tab" onClick={() => setTab(id)}>{name}{id === 'joints' && connection.type !== 'none' && <i className="tab-dot" />}</button>)}</div>
    <div className="panel-scroll" role="tabpanel">{tab === 'geometry' ? geometryTab : tab === 'joints' ? jointsTab : printerTab}</div>
-   <footer className="inspector-foot"><button className="btn ghost small" onClick={startFresh}>Start fresh</button><a className="link-muted show-xl" href={INSPIRATION} target="_blank" rel="noreferrer">Inspiration ↗</a><button className="btn ghost small show-sm" onClick={() => setHelpOpen(true)}>Guide</button></footer>
+   <footer className="inspector-foot"><button className="btn ghost small" onClick={startFresh}>Start fresh</button><a className="link-muted" href={INSPIRATION} target="_blank" rel="noreferrer">Inspiration ↗</a><button className="btn ghost small show-sm" onClick={() => setHelpOpen(true)}>Guide</button></footer>
   </aside>
 
   <main className="stage">
@@ -203,13 +216,13 @@ export default function DesignView() {
     <PlateBars fills={plateFill} />
     <div className="plates-meta"><span className="micro">Print plates · bed fill</span><span className="mono">{plates.length ? <>{plates.length} <i>{plates.length === 1 ? 'plate' : 'plates'}</i> · {Math.round(plateFill.reduce((a, b) => a + b, 0) / plateFill.length * 100)}% <i>avg</i></> : '—'}</span></div>
    </div>
-   <div className="module-list" ref={list}>{tiles.map(t => <button key={t.id} aria-pressed={current?.id === t.id} className="module-row" onClick={() => setSelected(t.id)}><span className="mono idx">{pad(t.index + 1)}</span><MiniTile layout={t.layout} selected={current?.id === t.id} /><span className="mono dims">{mm(t.width)} × {mm(t.length)}</span><span className="mono cells" title="Compartments">{t.layout.columns * t.layout.rows}</span></button>)}{!tiles.length && <p className="empty-note">No modules. Resolve the issue to continue.</p>}</div>
+   <div className="module-list" ref={list}>{tiles.map(t => <button key={t.id} aria-pressed={current?.id === t.id} className="module-row" onClick={() => setSelected(t.id)}><span className="mono idx">{pad(t.index + 1)}</span><MiniTile layout={t.layout} selected={current?.id === t.id} radius={iconRadius(t.width, t.length)} /><span className="mono dims">{mm(t.width)} × {mm(t.length)}</span><span className="mono cells" title="Compartments">{t.layout.columns * t.layout.rows}</span></button>)}{!tiles.length && <p className="empty-note">No modules. Resolve the issue to continue.</p>}</div>
    {current && <div className="editor">
     <header className="section-head"><h3 className="micro">Module {pad(current.index + 1)}</h3><span className="section-aside mono">{mm(current.width)} × {mm(current.length)} × {fmt(settings.height)}</span></header>
     {(['width', 'length'] as const).map(axis => { const range = sizeRange(axis), label = axis === 'width' ? 'Column width' : 'Row length'; return <div className="slider-row" key={axis}><div className="kv"><span>{label}</span><span className="mono">{mm(current[axis])}<i className="u">mm</i></span></div>{range.count > 1 ? <Range label={axis === 'width' ? 'Module column width' : 'Module row length'} min={range.min} max={range.max} value={current[axis]} onChange={n => resizeModule(axis, n)} /> : <small className="dim">Fills the drawer {axis}</small>}</div>; })}
     {columns > 1 || tiles.length > 1 ? <p className="readout-note">Neighbors resize to keep the fit.</p> : null}
     <div className="sub-head micro">Compartments</div>
-    <div className="layout-presets">{PRESETS.map((l, i) => { const fits = layoutFits({ ...current, layout: l }, settings); return <button key={i} aria-label={`${l.columns} columns, ${l.rows} rows`} title={`${l.columns * l.rows} compartment${l.columns * l.rows > 1 ? 's' : ''}`} aria-pressed={current.layout.columns === l.columns && current.layout.rows === l.rows} disabled={!fits} onClick={() => setLayout({ ...l })}><MiniTile layout={l} /></button>; })}</div>
+    <div className="layout-presets">{PRESETS.map((l, i) => { const fits = layoutFits({ ...current, layout: l }, settings); return <button key={i} aria-label={`${l.columns} columns, ${l.rows} rows`} title={`${l.columns * l.rows} compartment${l.columns * l.rows > 1 ? 's' : ''}`} aria-pressed={current.layout.columns === l.columns && current.layout.rows === l.rows} disabled={!fits} onClick={() => setLayout({ ...l })}><MiniTile layout={l} radius={iconRadius(current.width, current.length)} /></button>; })}</div>
     <div className="steppers"><div><span>Columns</span><Stepper label="Compartment columns" value={current.layout.columns} options={divisionOptions('columns')} onChange={n => current && setLayout(withDivisions(current.layout, 'x', n))} /></div><div><span>Rows</span><Stepper label="Compartment rows" value={current.layout.rows} options={divisionOptions('rows')} onChange={n => current && setLayout(withDivisions(current.layout, 'y', n))} /></div></div>
     {(['x', 'y'] as const).map(axis => { const pos = dividerPositions(current, axis), size = axis === 'x' ? current.width : current.length; return pos.length ? <div className="divider-list" key={axis}>
      <div className="kv"><span>{axis === 'x' ? 'Column dividers' : 'Row dividers'}</span><span className="mono dim">from {axis === 'x' ? 'left' : 'front'} edge</span></div>
@@ -235,7 +248,7 @@ export default function DesignView() {
     </div>
     {exportScope === 'all' && <div className="plate-section"><div className="readout-head"><span className="micro">Plates · top view</span><span className="mono">{printer.width} × {printer.length} mm bed</span></div>
      <div className="plate-grid">{plates.map((plate, i) => <figure className="plate" key={plate.index}><img src={`data:image/svg+xml;charset=utf-8,${encodeURIComponent(plateSVG(plate, settings, connection, false, printer))}`} alt={`Plate ${plate.index + 1}: actual walls and compartments of ${plate.parts.filter(p => p.kind === 'module').length} modules, including their integrated joints`} /><figcaption className="mono"><span>P{pad(plate.index + 1)}</span><span>{plate.parts.length} {plate.parts.length === 1 ? 'part' : 'parts'} · {Math.round(plateFill[i] * 100)}%</span></figcaption></figure>)}</div>
-     <p className="readout-note mono">{BED_MARGIN} mm bed margin · {PART_GAP} mm part spacing{connection.type !== 'none' ? ` · ${joints} integrated joints` : ''}</p></div>}
+     <p className="readout-note mono">{BED_MARGIN} mm bed margin · {PART_GAP} mm part spacing{connection.type !== 'none' ? ` · ${joints} integrated joints` : ''} · {finishName(settings, tiles, connection).toUpperCase()} finish</p></div>}
     <div className="info-line"><span className="tag">Note</span><span>{exportScope === 'all' ? <>Open each 3MF on its own in your slicer. Parts are already arranged. Select your {printer.name} profile and filament, then slice.</> : <>Open the STL in your slicer. The tray is already base-down. Use your {printer.name} profile.</>}</span></div>
    </div>
    <footer className="modal-foot"><small>Material is display only</small><button className="btn primary" onClick={exportFiles}>Download {exportScope === 'all' ? 'print pack' : 'STL'} <span className="arrow">↓</span></button></footer>

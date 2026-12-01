@@ -14,7 +14,7 @@ type Props = { settings: Settings; tiles: Tile[]; selected: string; onSelect: (i
  /** Rendered over the canvas (the title block). */ children?: ReactNode };
 type Label = HTMLDivElement | null;
 /** Dev-only test hook: drag handle screen positions, drawer-to-screen projection, and drag/limit state. */
-declare global { interface Window { __slotlyViewport?: { handles: () => ReturnType<ViewportEngine['handleScreens']>; state: () => ReturnType<ViewportEngine['testState']>; project: ViewportEngine['project'] } } }
+declare global { interface Window { __slotlyViewport?: { handles: () => ReturnType<ViewportEngine['handleScreens']>; state: () => ReturnType<ViewportEngine['testState']>; project: ViewportEngine['project']; look: ViewportEngine['look'] } } }
 
 export default function Viewport({ settings, tiles, selected, onSelect, color, connection, theme, printer, editable = false, onLimit, onScale, children }: Props) {
  const app = useAppState();
@@ -40,7 +40,7 @@ export default function Viewport({ settings, tiles, selected, onSelect, color, c
   const e = ViewportEngine.create(host, hooks);
   if (!e) { setFailed(true); return; }
   engine.current = e;
-  if (import.meta.env.DEV) window.__slotlyViewport = { handles: () => e.handleScreens(), state: () => e.testState(), project: (x, y, z) => e.project(x, y, z) };
+  if (import.meta.env.DEV) window.__slotlyViewport = { handles: () => e.handleScreens(), state: () => e.testState(), project: (x, y, z) => e.project(x, y, z), look: (eye, at) => e.look(eye, at) };
   return () => { e.dispose(); engine.current = null; if (import.meta.env.DEV) delete window.__slotlyViewport; };
  }, []);
  useEffect(() => { engine.current?.update({ settings, tiles, selected, color, connection, theme, printer, showBed, exploded, view, editable, dimensions }); }, [settings, tiles, selected, color, connection, theme, printer, showBed, exploded, view, editable, dimensions, failed]);

@@ -5,6 +5,7 @@
  */
 import { useSyncExternalStore } from 'react';
 import type { Settings } from './geometry';
+import { resolveFinish } from './finish';
 import type { Connection } from './connections';
 import type { Printer } from './printers';
 import type { PrintPlate } from './printing';
@@ -61,8 +62,9 @@ export function hashString(str: string, seed = 0): string {
  */
 export function designHash(design: DesignInput, plate: PrintPlate): string {
  const { settings, connection, printer } = design;
+ // The finish in effect (older designs without one get the defaults, which change their geometry).
  return hashString(stableStringify({
-  settings, connection, printer: { id: printer.id, width: printer.width, length: printer.length, height: printer.height },
+  settings: { ...settings, finish: resolveFinish(settings) }, connection, printer: { id: printer.id, width: printer.width, length: printer.length, height: printer.height },
   parts: plate.parts.map(({ tile, ...p }) => ({ ...p, tile: tile && { index: tile.index, row: tile.row, column: tile.column, width: tile.width, length: tile.length, layout: tile.layout, edges: tile.edges } })),
  }));
 }
