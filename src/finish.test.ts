@@ -192,7 +192,8 @@ test('the default design and its joints stay valid with the default finish (no n
 test('project files: v4 round-trips the finish; v1–v3 load with the defaults; malformed finishes are rejected', () => {
  const settings = { ...defaults, finish: { ...MACHINED, corner: 2.5 } };
  const saved = JSON.parse(JSON.stringify(serializeProject({ settings, layouts: {}, connection: defaultConnection, printer: defaultPrinter })));
- assert.equal(saved.version, PROJECT_VERSION); assert.equal(PROJECT_VERSION, 4);
+ assert.equal(saved.version, PROJECT_VERSION); assert.ok(PROJECT_VERSION >= 4);
+ assert.deepEqual(parseProject({ ...saved, version: 4 }).settings.finish, settings.finish);
  assert.deepEqual(parseProject(saved).settings.finish, settings.finish);
  const v3 = parseProject({ ...saved, version: 3, settings: defaults });
  assert.equal(v3.settings.finish, undefined); assert.deepEqual(resolveFinish(v3.settings), STANDARD);

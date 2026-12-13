@@ -45,6 +45,12 @@ export const temp = (n: number | null | undefined, digits = 1) => n === null || 
 /** Path relative to the gcodes root → display name (last segment). */
 export const basename = (path: string) => path.split('/').pop() || path;
 export const dirname = (path: string) => path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : '';
+/** Extract a print version label like "v2" from a filename (e.g. `slotly-plate-01_v2_0.28mm_PLA.gcode`), or null. */
+export function fileVersion(path: string | null | undefined): string | null {
+ if (!path) return null;
+ const m = basename(path).match(/(?:^|[_-])v(\d+)(?:[_.-]|$)/i);
+ return m ? `v${Number(m[1])}` : null;
+}
 
 export const PRINT_STATE_LABEL: Record<PrintState, string> = { standby: 'Standby', printing: 'Printing', paused: 'Paused', complete: 'Complete', cancelled: 'Cancelled', error: 'Error' };
 /** A print is loaded (printing or paused): print controls show, new prints and heater presets are blocked. */

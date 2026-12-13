@@ -8,7 +8,7 @@ export function plateThumb(plate: PrintPlate, hash: string, design: DesignInput,
  const key = `${theme}:${plate.index}:${hash}`;
  let url = cache.get(key);
  if (!url) {
-  url = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(plateSVG(plate, design.settings, design.connection, false, design.printer, theme === 'graphite' ? PLATE_DARK : PLATE_LIGHT, true))}`;
+  url = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(plateSVG(plate, design.settings, design.connection, false, design.printer, theme === 'graphite' ? PLATE_DARK : PLATE_LIGHT, true, design.openJoint))}`;
   if (cache.size > 128) cache.clear();
   cache.set(key, url);
  }

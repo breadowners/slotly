@@ -20,16 +20,18 @@ export const FLARE_JOINT_GAP = 1;
 /** Browser preview limit (computational, not a design constraint). */
 export const MAX_MODULES = 2000;
 /** Per-axis footprint limits. On a rectangular bed the long side runs along whichever drawer axis needs fewer modules. */
-export function axisLimits(s: Settings,p: Printer=defaultPrinter,c?: Connection):{x:number;y:number} {
+export function axisLimits(s: Settings,p: Printer=defaultPrinter,c?: Connection,openDepth=0):{x:number;y:number} {
  const {short,long}=bedLimits(p),a=Math.min(s.maxTile,long),b=Math.min(s.maxTile,short);
  if(!(a>b))return {x:a,y:a};
- const joint=c&&c.type!=='none'?c.depth+s.gap:0,w=s.width-2*s.clearance,l=s.length-2*s.clearance,n=(size:number,cap:number)=>Math.ceil((size+s.gap)/(cap-joint+s.gap));
+ const closedExt=c&&c.type!=='none'?c.depth+s.gap:0,openExt=openDepth>0?openDepth+s.gap:0,joint=Math.max(closedExt,openExt);
+ const w=s.width-2*s.clearance,l=s.length-2*s.clearance,n=(size:number,cap:number)=>Math.ceil((size+s.gap)/(cap-joint+s.gap));
  const xLong=n(w,a)*n(l,b),yLong=n(w,b)*n(l,a);
  return xLong<yLong||xLong===yLong&&w>=l?{x:a,y:b}:{x:b,y:a};
 }
 /** Balanced module grid, computed without building tiles. maxWidth/maxLength are module body limits (footprint minus joint). */
-export function moduleGrid(s: Settings,c?: Connection,p: Printer=defaultPrinter) {
- const lim=axisLimits(s,p,c),joint=c&&c.type!=='none'?c.depth+s.gap:0,bx=lim.x-joint,by=lim.y-joint,w=s.width-2*s.clearance,l=s.length-2*s.clearance;
+export function moduleGrid(s: Settings,c?: Connection,p: Printer=defaultPrinter,openDepth=0) {
+ const lim=axisLimits(s,p,c,openDepth),closedExt=c&&c.type!=='none'?c.depth+s.gap:0,openExt=openDepth>0?openDepth+s.gap:0,joint=Math.max(closedExt,openExt);
+ const bx=lim.x-joint,by=lim.y-joint,w=s.width-2*s.clearance,l=s.length-2*s.clearance;
  const columns=Math.ceil((w+s.gap)/(bx+s.gap)),rows=Math.ceil((l+s.gap)/(by+s.gap));
  return {columns,rows,width:(w-(columns-1)*s.gap)/columns,length:(l-(rows-1)*s.gap)/rows,maxWidth:bx,maxLength:by};
 }
@@ -72,11 +74,16 @@ export function connectionErrors(s: Settings,c: Connection,tiles: Tile[]=[],p: P
  return [];
 }
 export function jointCount(tiles:Tile[],c:Connection):number {
- return c.type==='none'?0:tiles.reduce((n,t)=>n+c.count*(Number(!!t.edges?.right)+Number(!!t.edges?.back)),0);
+ return c.type==='none'?0:tiles.reduce((n,t)=>n+c.count*(Number(!!t.edges?.right&&!t.openEdges?.right)+Number(!!t.edges?.back&&!t.openEdges?.back)),0);
 }
-export function moduleFootprint(tile:Tile,s:Settings,c:Connection=defaultConnection){
- const extension=c.type==='none'?0:s.gap+c.depth;
- return {width:tile.width+(tile.edges?.right?extension:0),length:tile.length+(tile.edges?.back?extension:0)};
+export function openSeamCount(tiles:Tile[]):number {
+ return tiles.reduce((n,t)=>n+Number(!!t.openEdges?.right)+Number(!!t.openEdges?.back),0);
+}
+export function moduleFootprint(tile:Tile,s:Settings,c:Connection=defaultConnection,openDepth=0){
+ const closedExt=c.type==='none'?0:s.gap+c.depth,openExt=s.gap+(openDepth>0?openDepth:6);
+ const rightExt=tile.openEdges?.right?openExt:tile.edges?.right?closedExt:0;
+ const backExt=tile.openEdges?.back?openExt:tile.edges?.back?closedExt:0;
+ return {width:tile.width+rightExt,length:tile.length+backExt};
 }
 const rect=(x0:number,y0:number,x1:number,y1:number):Polygon=>[[[x0,y0],[x1,y0],[x1,y1],[x0,y1]]];
 function openRing(ring:Ring):Ring {
@@ -86,6 +93,61 @@ function openRing(ring:Ring):Ring {
 function intervals(size:number,lo:number,hi:number,wall:number,centers:number[]):[number,number][] {
  return Array.from({length:centers.length+1},(_,i)=>[i===0?lo:centers[i-1]+wall/2,i===centers.length?size-hi:centers[i]-wall/2]);
 }
+/**
+ * 45° tip bevel cut off the two outer corners of a male tab (dovetail or tongue), mm.
+ * Eliminates acute-corner FDM bulging and clears the finite nozzle radius inside female corners.
+ */
+export function jointTipChamfer(width: number, depth: number): number {
+ return Math.min(0.8, depth * 0.22, width * 0.12);
+}
+
+/** 2D (u, v) polygon for a male joint tab with chamfered outer tips, centered at v = center. */
+export function maleJointPolygon(
+ center: number,
+ neck: number,
+ head: number,
+ depth: number,
+ gap: number,
+ eps: number,
+): Point[] {
+ const slope = (head - neck) / (2 * depth);
+ const ch = jointTipChamfer(head, depth);
+ const u0 = gap + depth - ch;
+ const vFlank = neck / 2 + slope * (depth - ch);
+ const vEnd = Math.max(0.4, vFlank - ch);
+ return [
+  [-eps, center - neck / 2],
+  [gap, center - neck / 2],
+  [u0, center - vFlank],
+  [gap + depth, center - vEnd],
+  [gap + depth, center + vEnd],
+  [u0, center + vFlank],
+  [gap, center + neck / 2],
+  [-eps, center + neck / 2],
+ ];
+}
+
+/** 2D (u, v) polygon for a female joint receiver socket. */
+export function femaleJointPolygon(
+ center: number,
+ neck: number,
+ head: number,
+ depth: number,
+ tolerance: number,
+ eps: number,
+): Point[] {
+ const slope = (head - neck) / (2 * depth);
+ const sideClr = tolerance * Math.sqrt(1 + slope * slope);
+ const tipHalf = neck / 2 + slope * (depth + tolerance) + sideClr;
+ const mouthAtEps = neck / 2 - slope * eps + sideClr;
+ return [
+  [-eps, center - mouthAtEps],
+  [depth + tolerance, center - tipHalf],
+  [depth + tolerance, center + tipHalf],
+  [-eps, center + mouthAtEps],
+ ];
+}
+
 /** Exact 2D boundary (sharp, before the edge finish) with solid tabs and recessed receivers, plus sealed bin interiors. */
 export function connectedContours(tile:Tile,s:Settings,c:Connection):{outer:Ring;holes:Ring[]} {
  const male:Polygon[]=[],female:Polygon[]=[],keepouts:Polygon[]=[];
@@ -101,11 +163,9 @@ export function connectedContours(tile:Tile,s:Settings,c:Connection):{outer:Ring
   for(let i=1;i<=c.count;i++){
    const center=span*i/(c.count+1);
    if(positive){
-    const shape:Ring=[[-epsilon,center-neck/2],[s.gap,center-neck/2],[s.gap+c.depth,center-c.width/2],[s.gap+c.depth,center+c.width/2],[s.gap,center+neck/2],[-epsilon,center+neck/2]].map(([u,v])=>map(u,v));
-    male.push([shape]);
+    male.push([maleJointPolygon(center,neck,c.width,c.depth,s.gap,epsilon).map(([u,v])=>map(u,v))]);
    }else{
-    const mouthHalf=neck/2-slope*epsilon+sideClearance;
-    female.push([[map(-epsilon,center-mouthHalf),map(c.depth+c.tolerance,center-tipHalf),map(c.depth+c.tolerance,center+tipHalf),map(-epsilon,center+mouthHalf)]]);
+    female.push([femaleJointPolygon(center,neck,c.width,c.depth,c.tolerance,epsilon).map(([u,v])=>map(u,v))]);
     // Leave the chosen wall thickness behind and beside every socket.
     keepouts.push(vertical?rect(-epsilon,center-tipHalf-s.wall,c.depth+c.tolerance+s.wall,center+tipHalf+s.wall):rect(center-tipHalf-s.wall,-epsilon,center+tipHalf+s.wall,c.depth+c.tolerance+s.wall));
    }

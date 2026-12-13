@@ -38,6 +38,7 @@ export type SliceRequest = {
  /** Extra `key = value` settings; keys must exist in the base profile; G-code/host/output keys are refused. */ advanced?: [string, string][] | Record<string, string>;
  /** The Slotly bed the plate was laid out on (bedFor(printer)); used to center the plate on the profile bed. */ bed?: { width: number; length: number; height?: number };
  name?: string;
+ version?: number;
 };
 export type SliceResponse = { jobId: string; filename: string; stats: SliceStats; warnings: string[]; log: string; offset: { x: number; y: number }; extents?: { minX: number; minY: number; maxX: number; maxY: number; maxZ: number }; profile: { id: string; bed?: BedRect; maxHeight: number }; durationMs: number };
 export type OpenRequest = { plate: string; plateIndex?: number; profileId?: string; bed?: { width: number; length: number } };
@@ -49,7 +50,7 @@ export type BridgeOptions = {
 };
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-const DEFAULT_PROFILE = 'ender3pro-klipper-calibrated';
+const DEFAULT_PROFILE = 'ender3pro-klipper-fast-draft';
 const MAX_BODY = 96 * 1024 * 1024;
 const JOB_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
@@ -232,7 +233,7 @@ export function createSlicerBridge(options: BridgeOptions = {}) {
   // The CLI renders no previews: embed Slotly's own plate drawing so Moonraker/Mainsail and the job strip show the plate.
   if (parts.length) { gcode = injectThumbnails(gcode, [32, 300].map(n => ({ width: n, height: n, png: encodePng(n, n, plateThumbnail(n, parts, bed), b => deflateSync(b)) }))); await writeFile(output, gcode); }
   for (const line of log.split('\n')) if (/warning/i.test(line) && !warnings.includes(line.trim())) warnings.push(line.trim());
-  const filename = gcodeFilename(plateIndex, values, req.name);
+  const filename = gcodeFilename(plateIndex, values, req.name, req.version);
   await rm(input, { force: true }); await rm(config, { force: true });
   await remember({ id, dir, gcode: output, filename, created: Date.now() });
   return { jobId: id, filename, stats, warnings, log: [...notes, log.trim()].filter(Boolean).join('\n').slice(-20_000), offset: { x: offset.x, y: offset.y }, extents, profile: { id: profile.info.id, bed, maxHeight: profile.info.maxHeight }, durationMs: Date.now() - started };
@@ -349,6 +350,7 @@ function checkRequest(req: Partial<SliceRequest>) {
  if (!req || typeof req !== 'object' || Array.isArray(req)) throw httpError(400, 'Send a JSON object.');
  if (req.plateIndex !== undefined && !(Number.isInteger(req.plateIndex) && req.plateIndex >= 0 && req.plateIndex < 10000)) throw httpError(400, 'plateIndex must be a whole number from 0.');
  if (req.name !== undefined && (typeof req.name !== 'string' || req.name.length > 80)) throw httpError(400, 'name must be text of at most 80 characters.');
+ if (req.version !== undefined && !(Number.isInteger(req.version) && req.version > 0 && req.version < 100000)) throw httpError(400, 'version must be a positive whole number.');
  for (const k of ['profileId', 'filamentId'] as const) if (req[k] != null && (typeof req[k] !== 'string' || req[k]!.length > 200)) throw httpError(400, `${k} must be text.`);
  const bed = req.bed;
  if (bed !== undefined && (typeof bed !== 'object' || bed === null || ![bed.width, bed.length].every(n => typeof n === 'number' && n > 0 && n <= 5000) || (bed.height !== undefined && !(typeof bed.height === 'number' && bed.height > 0 && bed.height <= 5000)))) throw httpError(400, 'bed must give width and length in millimeters.');

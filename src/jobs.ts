@@ -9,6 +9,7 @@ import { resolveFinish } from './finish';
 import type { Connection } from './connections';
 import type { Printer } from './printers';
 import type { PrintPlate } from './printing';
+import type { OpenSeamJoint } from './levels';
 import type { SliceStats } from '../server/profiles';
 
 export type { SliceStats };
@@ -24,6 +25,8 @@ export type PlateJob = {
  designHash: string;
  configHash: string;
  status: Exclude<SliceStatus, 'idle' | 'stale'>;
+ /** Monotonic slice version (v1, v2, …) for this plate or fit test. */
+ version?: number;
  jobId?: string;
  stats?: SliceStats;
  filename?: string;
@@ -32,9 +35,9 @@ export type PlateJob = {
  updatedAt: number;
  /** Set by Manufacturing after an upload: path relative to the gcodes root. */ uploaded?: { path: string; at: number; printerUrl: string };
 };
-export type JobsState = { config: SliceConfig; jobs: Record<number, PlateJob> };
+export type JobsState = { config: SliceConfig; jobs: Record<number, PlateJob>; testJob?: PlateJob; versions?: Record<string, number> };
 /** What a design hash covers. */
-export type DesignInput = { settings: Settings; connection: Connection; printer: Printer };
+export type DesignInput = { settings: Settings; connection: Connection; printer: Printer; openJoint?: OpenSeamJoint };
 
 export const DEFAULT_SLICE_CONFIG: SliceConfig = { profileId: null, filamentId: null, overrides: {}, advanced: [] };
 const KEY = 'slotly-slicing-v1';
@@ -61,11 +64,18 @@ export function hashString(str: string, seed = 0): string {
  * (placement, rotation, tile size, compartment layout and joint edges). Other plates' edits do not stale it.
  */
 export function designHash(design: DesignInput, plate: PrintPlate): string {
- const { settings, connection, printer } = design;
+ const { settings, connection, printer, openJoint } = design;
  // The finish in effect (older designs without one get the defaults, which change their geometry).
  return hashString(stableStringify({
-  settings: { ...settings, finish: resolveFinish(settings) }, connection, printer: { id: printer.id, width: printer.width, length: printer.length, height: printer.height },
-  parts: plate.parts.map(({ tile, ...p }) => ({ ...p, tile: tile && { index: tile.index, row: tile.row, column: tile.column, width: tile.width, length: tile.length, layout: tile.layout, edges: tile.edges } })),
+  settings: { ...settings, finish: resolveFinish(settings) }, connection, openJoint, printer: { id: printer.id, width: printer.width, length: printer.length, height: printer.height },
+  parts: plate.parts.map(({ tile, rod, customSettings, customConnection, customOpenJoint, ...p }) => ({
+   ...p,
+   customSettings: customSettings && { height: customSettings.height, wall: customSettings.wall, base: customSettings.base, gap: customSettings.gap },
+   customConnection,
+   customOpenJoint,
+   tile: tile && { index: tile.index, level: tile.level, height: tile.height, row: tile.row, column: tile.column, width: tile.width, length: tile.length, layout: tile.layout, edges: tile.edges, openEdges: tile.openEdges, wallLocks: tile.wallLocks, sockets: tile.sockets, testCoupon: tile.testCoupon, testMarks: tile.testMarks },
+   rod: rod && { length: rod.length, diameter: rod.diameter },
+  })),
  }));
 }
 export const plateHashes = (design: DesignInput, plates: PrintPlate[]) => plates.map(p => designHash(design, p));
@@ -105,7 +115,12 @@ function load(): JobsState {
   const jobs: Record<number, PlateJob> = {};
   // In-flight work does not survive a reload.
   for (const [k, j] of Object.entries(raw.jobs || {})) if (j && typeof j === 'object' && (j.status === 'done' || j.status === 'error')) jobs[Number(k)] = j;
-  return { config, jobs };
+  const rawTest = raw.testJob;
+  const testJob = rawTest && typeof rawTest === 'object' && (rawTest.status === 'done' || rawTest.status === 'error') ? rawTest : undefined;
+  const versions = raw.versions && typeof raw.versions === 'object' && !Array.isArray(raw.versions)
+   ? Object.fromEntries(Object.entries(raw.versions).filter(([, v]) => typeof v === 'number' && Number.isInteger(v) && v > 0))
+   : undefined;
+  return { config, jobs, testJob, ...(versions && Object.keys(versions).length ? { versions } : {}) };
  } catch { return { config: DEFAULT_SLICE_CONFIG, jobs: {} }; }
 }
 let state: JobsState = load();
@@ -128,6 +143,20 @@ export const jobsStore = {
   commit({ ...state, jobs: { ...state.jobs, [plateIndex]: job } });
  },
  clearJob(plateIndex: number) { const jobs = { ...state.jobs }; delete jobs[plateIndex]; commit({ ...state, jobs }); },
+ /** Create or patch the joint fit-test plate's slice job (tracked independently of organizer plates). */
+ setTestJob(patch: Partial<PlateJob>) {
+  const prev = state.testJob;
+  const testJob = { ...(prev || { plateIndex: 0, designHash: '', configHash: '', status: 'queued' }), ...patch, plateIndex: 0, updatedAt: Date.now() } as PlateJob;
+  commit({ ...state, testJob });
+ },
+ clearTestJob() { if (!state.testJob) return; const { testJob: _drop, ...rest } = state; commit(rest); },
+ /** Increment and persist the slice version counter for a plate key ('test' or plate index). */
+ nextVersion(key: string): number {
+  const cur = state.versions?.[key] ?? 0;
+  const next = cur + 1;
+  commit({ ...state, versions: { ...(state.versions || {}), [key]: next } });
+  return next;
+ },
  /** Drop results for plates that no longer exist (plate count shrank). */
  prune(plateCount: number) { if (Object.keys(state.jobs).some(k => Number(k) >= plateCount)) commit({ ...state, jobs: Object.fromEntries(Object.entries(state.jobs).filter(([k]) => Number(k) < plateCount)) }); },
  clearAll() { commit({ ...state, jobs: {} }); },

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { ago, appendSample, basename, bytes, consoleScript, dirname, duration, emptySeries, filament, printProgress, reorderQueue, seriesFromStore, trimSeries } from './format';
+import { ago, appendSample, basename, bytes, consoleScript, dirname, duration, emptySeries, filament, fileVersion, printProgress, reorderQueue, seriesFromStore, trimSeries } from './format';
 import type { QueuedJob } from './moonraker';
 
 test('formatting helpers', () => {
@@ -9,6 +9,9 @@ test('formatting helpers', () => {
  assert.equal(bytes(512), '512 B'); assert.equal(bytes(2048), '2 KB'); assert.equal(bytes(3.5 * 1024 ** 2), '3.5 MB'); assert.equal(bytes(0), '—');
  assert.equal(filament(114.42), '114 g'); assert.equal(filament(3.68), '3.7 g'); assert.equal(filament(undefined, 1234.5), '1.23 m'); assert.equal(filament(), '—');
  assert.equal(basename('slotly/plate.gcode'), 'plate.gcode'); assert.equal(dirname('slotly/plate.gcode'), 'slotly'); assert.equal(dirname('plate.gcode'), '');
+ assert.equal(fileVersion('slotly/slotly-joint-test-plate-01_v2_0.28mm_PLA_ENDER3PRO.gcode'), 'v2');
+ assert.equal(fileVersion('CE3PRO_sandisk_extreme_pro_v3.gcode'), 'v3');
+ assert.equal(fileVersion('slotly-plate-01_0.28mm_PLA.gcode'), null);
  const now = Date.UTC(2026, 10, 28, 12); assert.equal(ago(now / 1000 - 30, now), 'now'); assert.equal(ago(now / 1000 - 300, now), '5m ago'); assert.equal(ago(now / 1000 - 7200, now), '2h ago');
  assert.equal(consoleScript('  G28 \n\n M114 '), 'G28\nM114'); assert.equal(consoleScript('   \n'), null);
 });
