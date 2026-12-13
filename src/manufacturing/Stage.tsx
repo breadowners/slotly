@@ -10,7 +10,7 @@ import { useJobs } from '../jobs';
 import { plateThumb } from './thumbs';
 import { usePrinter } from './printer';
 import { feeds, useFeeds } from './feeds';
-import { basename, clockAt, dirname, duration, filament, isActive, printProgress, PRINT_STATE_LABEL, temp } from './format';
+import { basename, clockAt, dirname, duration, filament, fileVersion, isActive, printProgress, PRINT_STATE_LABEL, temp } from './format';
 import { useConfirm } from './dialogs';
 import { cancelPrint, pausePrint, resumePrint } from './actions';
 import type { FileMetadata, Webcam } from './moonraker';
@@ -83,12 +83,17 @@ function useJob() {
  useEffect(() => { if (file && p.conn === 'connected') feeds.ensureMeta(file); }, [file, p.conn, f.epoch]);
  const meta: FileMetadata | null | undefined = file ? f.meta[file] : undefined;
  const pr = printProgress(p.status, meta);
- // A Slotly plate uploaded from this design shows its plate drawing (ink on paper, as everywhere else); other files their G-code thumbnail.
+ // A Slotly plate (or fit test) uploaded from this design shows its plate drawing (ink on paper, as everywhere else); other files their G-code thumbnail.
  const app = useAppState(), jobs = useJobs();
- const plateIndex = file ? Object.values(jobs.jobs).find(j => j.uploaded?.path === file && j.uploaded.printerUrl === p.url)?.plateIndex : undefined;
+ const isTestFile = !!file && jobs.testJob?.uploaded?.path === file && jobs.testJob.uploaded.printerUrl === p.url;
+ const plateJob = file ? Object.values(jobs.jobs).find(j => j.uploaded?.path === file && j.uploaded.printerUrl === p.url) : undefined;
+ const plateIndex = plateJob?.plateIndex;
  const plate = plateIndex !== undefined ? app.plates[plateIndex] : undefined;
- const thumb = useMemo(() => plate ? plateThumb(plate, app.plateHashes[plate.index], app.design, app.theme) : thumbnailUrl(p.url, file, meta), [meta, file, p.url, plate, app.plateHashes, app.design, app.theme]);
- return { p, ps, file, meta, pr, thumb, state: ps?.state };
+ const version = (isTestFile ? (jobs.testJob?.version ? `v${jobs.testJob.version}` : null) : plateJob?.version ? `v${plateJob.version}` : null) ?? fileVersion(file);
+ const thumb = useMemo(() => isTestFile && app.jointTest.plate
+  ? plateThumb(app.jointTest.plate, app.jointTest.hash, app.design, app.theme)
+  : plate ? plateThumb(plate, app.plateHashes[plate.index], app.design, app.theme) : thumbnailUrl(p.url, file, meta), [meta, file, p.url, plate, isTestFile, app.jointTest.plate, app.jointTest.hash, app.plateHashes, app.design, app.theme]);
+ return { p, ps, file, meta, pr, thumb, state: ps?.state, version };
 }
 /** Largest G-code thumbnail (Moonraker stores them next to the file, in .thumbs/). */
 export function thumbnailUrl(base: string, file: string, meta: FileMetadata | null | undefined): string | null {
@@ -99,11 +104,12 @@ export function thumbnailUrl(base: string, file: string, meta: FileMetadata | nu
 }
 
 function JobOverlay() {
- const { file, pr, state } = useJob();
+ const { file, pr, state, version } = useJob();
  if (!file || !state || state === 'standby') return null;
  const eta = pr.remaining !== null && isActive(state) ? Date.now() + pr.remaining * 1000 : null;
  return <div className="cam-overlay" aria-hidden="true">
   <span className="cam-chip strong">{basename(file)}</span>
+  {version && <span className="cam-chip"><b>{version}</b></span>}
   <span className="cam-chip"><b>{Math.floor(pr.progress * 100)}%</b></span>
   {pr.totalLayers ? <span className="cam-chip cam-extra">Layer {pr.currentLayer ?? 0}/{pr.totalLayers}</span> : null}
   <span className="cam-chip cam-extra">{duration(pr.elapsed)} elapsed</span>
@@ -112,7 +118,7 @@ function JobOverlay() {
 }
 
 export default function Stage({ children }: { children?: React.ReactNode }) {
- const f = useFeeds(), { p, ps, file, meta, pr, thumb, state } = useJob(), { confirm } = useConfirm();
+ const f = useFeeds(), { p, ps, file, meta, pr, thumb, state, version } = useJob(), { confirm } = useConfirm();
  const [camIndex, setCamIndex] = useState(0);
  const cams = f.webcams ?? [], cam = cams[Math.min(camIndex, cams.length - 1)];
  const ready = p.conn === 'connected' && p.klippy === 'ready', loaded = isActive(state);
@@ -148,7 +154,7 @@ export default function Stage({ children }: { children?: React.ReactNode }) {
    <div className="job-main">
     <div className="mfg-thumb">{thumb ? <img src={thumb} alt="" /> : <span className="micro">{file ? 'G-code' : 'No job'}</span>}</div>
     <div className="job-text">
-     <span className="micro">{state ? PRINT_STATE_LABEL[state] : 'No printer'}{meta?.slicer ? ` · ${meta.slicer}` : ''}</span>
+     <span className="micro">{state ? PRINT_STATE_LABEL[state] : 'No printer'}{version ? ` · ${version}` : ''}{meta?.slicer ? ` · ${meta.slicer}` : ''}</span>
      <strong className="job-file" title={file || undefined}>{file ? basename(file) : ready ? 'Nothing printing' : p.conn === 'connected' ? 'Klipper is not ready' : 'Not connected'}</strong>
      <span className="job-meta">
       {file ? <>

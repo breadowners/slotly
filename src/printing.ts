@@ -1,24 +1,61 @@
 import * as THREE from 'three';
 import { zipSync, strToU8 } from 'fflate';
 import { dividerFractions, tileGeometry, type Layout, type Settings, type Tile } from './geometry';
-import { moduleFootprint, jointCount, type Connection } from './connections';
+import { moduleFootprint, jointCount, openSeamCount, type Connection } from './connections';
 import { BED_MARGIN, PART_GAP, defaultPrinter, type Printer } from './printers';
 import { finishName, finishParams, resolveFinish } from './finish';
+import { defaultOpenJoint, defaultRodConfig, rodGeometry, rodPrintHeight, type OpenSeamJoint, type RodConfig, type RodPart } from './levels';
 
 export type Bed = { width: number; length: number; height: number; margin: number; gap: number };
 export const bedFor = (p: Printer): Bed => ({ width: p.width, length: p.length, height: p.height, margin: BED_MARGIN, gap: PART_GAP });
 /** The default printer's bed (Ender 3 Pro). */
 export const PRINT_BED = bedFor(defaultPrinter);
 export const printPackName = (p: Printer) => `slotly-${p.name.toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-|-$/g,'')}-print-plates.zip`;
-export type PrintPart = { id: string; label: string; kind: 'module'; width: number; length: number; height: number; tile?: Tile };
+export type PrintPart = {
+ id: string; label: string; kind: 'module' | 'rod'; width: number; length: number; height: number; tile?: Tile; rod?: RodPart;
+ /** Optional per-part geometry overrides (used by multi-tolerance joint fit test plates). */
+ customSettings?: Settings; customConnection?: Connection; customOpenJoint?: OpenSeamJoint;
+ /** Optional short label rendered on SVG bed maps (e.g. "KEY", ".20"). */
+ tag?: string;
+};
 export type Placement = PrintPart & { x: number; y: number; rotated: boolean; placedWidth: number; placedLength: number };
 export type PrintPlate = { index: number; parts: Placement[] };
 type Rect = { x: number; y: number; width: number; length: number };
 type WorkingPlate = PrintPlate & { free: Rect[] };
 const EPS = 1e-7;
 
-export function printParts(tiles: Tile[], s: Settings, c: Connection): PrintPart[] {
- return tiles.map(tile => ({ id: `module-${tile.index+1}`, label: `Module ${String(tile.index+1).padStart(2,'0')}`, kind: 'module', ...moduleFootprint(tile,s,c), height: s.height, tile }));
+export function printParts(
+ tiles: Tile[],
+ s: Settings,
+ c: Connection,
+ openJoint: OpenSeamJoint = defaultOpenJoint,
+ rods: RodPart[] = [],
+ printRods = true,
+): PrintPart[] {
+ const multi = tiles.some(t => (t.level ?? 0) > 0);
+ const mods: PrintPart[] = tiles.map(tile => {
+  const lv = tile.level ?? 0, n = String(tile.index + 1).padStart(2, '0');
+  return {
+   id: multi ? `l${lv + 1}-module-${tile.index + 1}` : `module-${tile.index + 1}`,
+   label: multi ? `L${lv + 1} · Module ${n}` : `Module ${n}`,
+   kind: 'module',
+   ...moduleFootprint(tile, s, c, openJoint.floorDepth),
+   height: tile.height ?? s.height,
+   tile,
+  };
+ });
+ const rodParts: PrintPart[] = printRods
+  ? rods.map(rod => ({
+   id: rod.id,
+   label: rod.label,
+   kind: 'rod',
+   width: rod.length,
+   length: rod.diameter,
+   height: rodPrintHeight(rod.diameter),
+   rod,
+  }))
+  : [];
+ return [...mods, ...rodParts];
 }
 
 function intersects(a: Rect,b: Rect): boolean { return a.x < b.x+b.width-EPS && a.x+a.width > b.x+EPS && a.y < b.y+b.length-EPS && a.y+a.length > b.y+EPS; }
@@ -62,20 +99,26 @@ export function packPlates(parts: PrintPart[],bed: Bed=PRINT_BED): PrintPlate[] 
  }
  return plates.map(({index,parts})=>({index,parts}));
 }
-export function planPlates(tiles: Tile[],s: Settings,c: Connection,printer: Printer=defaultPrinter): PrintPlate[]{ return packPlates(printParts(tiles,s,c),bedFor(printer)); }
+export function planPlates(tiles: Tile[],s: Settings,c: Connection,printer: Printer=defaultPrinter,openJoint: OpenSeamJoint=defaultOpenJoint,rods: RodPart[]=[],printRods=true): PrintPlate[]{ return packPlates(printParts(tiles,s,c,openJoint,rods,printRods),bedFor(printer)); }
 function escapeXML(s:string):string{return s.replace(/[<>&"']/g,x=>({'<':'&lt;','>':'&gt;','&':'&amp;','"':'&quot;',"'":'&apos;'}[x]!));}
 function format(n:number):string { return Number(n.toFixed(6)).toString(); }
-export function placedGeometry(part:Placement,s:Settings,c:Connection):THREE.BufferGeometry{
+export function placedGeometry(part:Placement,s:Settings,c:Connection,openJoint:OpenSeamJoint=defaultOpenJoint):THREE.BufferGeometry{
+ if(part.kind==='rod'){
+  if(!part.rod)throw new Error('A printable rod needs its rod specification.');
+  const g=rodGeometry(part.rod,'flat');
+  if(part.rotated){g.rotateZ(Math.PI/2);g.translate(part.length,0,0);}
+  g.translate(part.x,part.y,0);return g;
+ }
  if(!part.tile)throw new Error('A printable module needs its tray geometry.');
- const g=tileGeometry(part.tile,s,c);
+ const g=tileGeometry(part.tile,part.customSettings??s,part.customConnection??c,part.customOpenJoint??openJoint);
  if(part.rotated){g.rotateZ(Math.PI/2);g.translate(part.length,0,0);}
  g.translate(part.x,part.y,0);return g;
 }
 
 /** Core 3MF with independent named objects. Coordinates are baked to preserve nesting. */
-export function plate3MF(plate:PrintPlate,s:Settings,c:Connection,printer:Printer=defaultPrinter):Uint8Array{
+export function plate3MF(plate:PrintPlate,s:Settings,c:Connection,printer:Printer=defaultPrinter,openJoint:OpenSeamJoint=defaultOpenJoint):Uint8Array{
  const objects=plate.parts.map((part,index)=>{
-  const g=placedGeometry(part,s,c),p=g.getAttribute('position'),vertices:string[]=[],triangles:string[]=[],vertexMap=new Map<string,number>();
+  const g=placedGeometry(part,s,c,openJoint),p=g.getAttribute('position'),vertices:string[]=[],triangles:string[]=[],vertexMap=new Map<string,number>();
   for(let i=0;i<p.count;i+=3){const ids:number[]=[];
    for(let j=0;j<3;j++){
     const xyz=[p.getX(i+j),p.getY(i+j),p.getZ(i+j)].map(format),key=xyz.join(' ');let id=vertexMap.get(key);
@@ -93,8 +136,8 @@ export function plate3MF(plate:PrintPlate,s:Settings,c:Connection,printer:Printe
  });
 }
 /** A combined STL preserves the same arrangement for slicers without 3MF support. */
-export function plateSTL(plate:PrintPlate,s:Settings,c:Connection):Uint8Array{
- const geometries=plate.parts.map(part=>placedGeometry(part,s,c));
+export function plateSTL(plate:PrintPlate,s:Settings,c:Connection,openJoint:OpenSeamJoint=defaultOpenJoint):Uint8Array{
+ const geometries=plate.parts.map(part=>placedGeometry(part,s,c,openJoint));
  const count=geometries.reduce((n,g)=>n+g.getAttribute('position').count/3,0),bytes=new Uint8Array(84+50*count),view=new DataView(bytes.buffer);
  new TextEncoder().encodeInto(`Slotly | arranged plate ${plate.index+1} | millimeters`,bytes.subarray(0,80));view.setUint32(80,count,true);
  let facet=0;const a=new THREE.Vector3(),b=new THREE.Vector3(),d=new THREE.Vector3(),n=new THREE.Vector3();
@@ -138,10 +181,13 @@ function outline(t:number[],length:number):string{
  }
  return d;
 }
-export function plateSVG(plate:PrintPlate,s:Settings,c:Connection,caption=true,printer:Printer=defaultPrinter,palette:PlatePalette=PLATE_LIGHT,thumb=false):string{
+export function plateSVG(plate:PrintPlate,s:Settings,c:Connection,caption=true,printer:Printer=defaultPrinter,palette:PlatePalette=PLATE_LIGHT,thumb=false,openJoint:OpenSeamJoint=defaultOpenJoint):string{
  const bed=bedFor(printer),fontScale=Math.max(1,Math.max(bed.width,bed.length)/220),finish=finishParams(s);
+ const multi=plate.parts.some(p=>(p.tile?.level??0)>0);
  const drawings=plate.parts.map(part=>{
-  const geometry=placedGeometry(part,s,c),positions=geometry.getAttribute('position');
+  const partFinish=part.customSettings?finishParams(part.customSettings):finish;
+  const partBase=(part.customSettings??s).base;
+  const geometry=placedGeometry(part,s,c,openJoint),positions=geometry.getAttribute('position');
   const floors:number[]=[],walls:number[]=[],slopes:number[]=[];
   let labelX=part.x+part.placedWidth/2,labelY=bed.length-part.y-part.placedLength/2,largestFloor=0;
   for(let i=0;i<positions.count;i+=3){
@@ -151,21 +197,27 @@ export function plateSVG(plate:PrintPlate,s:Settings,c:Connection,caption=true,p
    // Vertical faces disappear in a true top view; bottom faces face away.
    const area=(bx-ax)*(cy-ay)-(by-ay)*(cx-ax);
    if(area<=1e-6)continue;
+   if(part.kind==='rod'){
+    walls.push(ax,ay,bx,by,cx,cy);
+    continue;
+   }
    // Wall tops include their edge break (rim); compartment floors include the floor fillet; other upward-facing
    // slopes (the inside of a flared wall) are their own surface.
    const zMin=Math.min(az,bz,cz),zMax=Math.max(az,bz,cz);
-   if(zMin>=part.height-finish.rim-1e-4)walls.push(ax,ay,bx,by,cx,cy);
-   else if(zMax>s.base+finish.floor+1e-4){slopes.push(ax,ay,bx,by,cx,cy);continue;}
+   if(zMin>=part.height-partFinish.rim-1e-4)walls.push(ax,ay,bx,by,cx,cy);
+   else if(zMax>partBase+partFinish.floor+1e-4){slopes.push(ax,ay,bx,by,cx,cy);continue;}
    else{
     floors.push(ax,ay,bx,by,cx,cy);
     if(area>largestFloor){largestFloor=area;labelX=(ax+bx+cx)/3;labelY=bed.length-(ay+by+cy)/3;}
    }
   }
   geometry.dispose();
-  const description=part.tile?`${part.label}: ${part.tile.layout.columns} columns, ${part.tile.layout.rows} rows${dividerNote(part.tile.layout)}${s.flare?`, ${s.flare}° wall flare`:''}`:part.label;
+  const description=part.tag?`${part.label}`:part.tile?`${part.label}: ${part.tile.layout.columns} columns, ${part.tile.layout.rows} rows${dividerNote(part.tile.layout)}${s.flare?`, ${s.flare}° wall flare`:''}`:part.rod?`${part.label}: Ø${part.rod.diameter} × ${Number(part.rod.length.toFixed(1))} mm support rod`:part.label;
   const stroke=thumb?` stroke="${palette.walls}" stroke-width="1.1" stroke-linejoin="round" vector-effect="non-scaling-stroke"`:` stroke="${palette.walls}" stroke-width="0.35" stroke-linejoin="round"`;
-  const label=thumb?'':`<text x="${format(labelX)}" y="${format(labelY)}" font-size="${format(Math.min(Math.max(bed.width,bed.length)*0.075,Math.min(part.placedWidth,part.placedLength)*0.4))}" font-weight="600" font-family="'Martian Mono',ui-monospace,Menlo,monospace" text-anchor="middle" dominant-baseline="middle" fill="${palette.label}" stroke="${palette.floor}" stroke-width="${format(Math.max(bed.width,bed.length)*0.012)}" paint-order="stroke">${String(part.tile!.index+1).padStart(2,'0')}</text>`;
-  return `<g data-part-id="${escapeXML(part.id)}"><title>${escapeXML(description)}</title><path data-surface="floor" d="${outline(floors,bed.length)}" fill="${palette.floor}"/>${slopes.length?`<path data-surface="slope" d="${outline(slopes,bed.length)}" fill="${thumb?palette.slope:'url(#slope)'}"/>`:''}<path data-surface="walls" d="${outline(walls,bed.length)}" fill="${palette.walls}"${stroke}/>${label}</g>`;
+  const tagText=part.tag??(part.rod?`R${String(part.rod.index+1).padStart(2,'0')}`:multi?`L${(part.tile!.level??0)+1}·${String(part.tile!.index+1).padStart(2,'0')}`:String(part.tile!.index+1).padStart(2,'0'));
+  const fontSize=part.tag?Math.min(Math.max(bed.width,bed.length)*0.032,Math.min(part.placedWidth,part.placedLength)*0.32):part.rod?Math.min(Math.max(bed.width,bed.length)*0.035,Math.min(part.placedWidth,part.placedLength)*0.75):Math.min(Math.max(bed.width,bed.length)*0.075,Math.min(part.placedWidth,part.placedLength)*0.4);
+  const label=thumb?'':`<text x="${format(labelX)}" y="${format(labelY)}" font-size="${format(fontSize)}" font-weight="600" font-family="'Martian Mono',ui-monospace,Menlo,monospace" text-anchor="middle" dominant-baseline="middle" fill="${part.rod?palette.floor:palette.label}" stroke="${part.rod?palette.walls:palette.floor}" stroke-width="${format(Math.max(bed.width,bed.length)*(part.rod?0.006:0.012))}" paint-order="stroke">${tagText}</text>`;
+  return `<g data-part-id="${escapeXML(part.id)}"><title>${escapeXML(description)}</title>${floors.length?`<path data-surface="floor" d="${outline(floors,bed.length)}" fill="${palette.floor}"/>`:''}${slopes.length?`<path data-surface="slope" d="${outline(slopes,bed.length)}" fill="${thumb?palette.slope:'url(#slope)'}"/>`:''}<path data-surface="walls" d="${outline(walls,bed.length)}" fill="${palette.walls}"${stroke}/>${label}</g>`;
  }).join('');
  const hatch=`<defs><pattern id="slope" patternUnits="userSpaceOnUse" width="2.5" height="2.5" patternTransform="rotate(45)"><rect width="2.5" height="2.5" fill="${palette.slope}"/><path d="M0 0V2.5" stroke="${palette.hatch}" stroke-width="0.3"/></pattern></defs>`;
  if(thumb){
@@ -181,15 +233,29 @@ export function finishText(s:Settings,tiles:Tile[],c:Connection):string{
  const f=resolveFinish(s),n=(v:number)=>Number(v.toFixed(2));
  return `Edge finish: ${finishName(s,tiles,c).toUpperCase()}. Outer corners R${n(f.corner)}, compartment corners R${n(f.pocket)}, floor fillet R${n(f.floor)}, top edges ${f.rim==='none'||!f.rimSize?'sharp':f.rim==='chamfer'?`${n(f.rimSize)} mm x 45 deg chamfer`:`R${n(f.rimSize)} fillet`}, foot ${f.foot?`${n(f.foot)} mm x 45 deg chamfer`:'sharp'} (mm).`;
 }
-export function printPack(plates:PrintPlate[],tiles:Tile[],s:Settings,c:Connection,project:unknown,printer:Printer=defaultPrinter):Uint8Array{
+export function printPack(
+ plates:PrintPlate[],
+ tiles:Tile[],
+ s:Settings,
+ c:Connection,
+ project:unknown,
+ printer:Printer=defaultPrinter,
+ openJoint:OpenSeamJoint=defaultOpenJoint,
+ rods:RodPart[]=[],
+ rodConfig:RodConfig=defaultRodConfig,
+):Uint8Array{
  const files:Record<string,Uint8Array>={},bed=bedFor(printer);
  for(const plate of plates){const name=`plate-${String(plate.index+1).padStart(2,'0')}`;
-  files[`plates/${name}.3mf`]=plate3MF(plate,s,c,printer);
-  files[`optional-plate-stls/${name}.stl`]=plateSTL(plate,s,c);
-  files[`layouts/${name}.svg`]=strToU8(plateSVG(plate,s,c,true,printer));
+  files[`plates/${name}.3mf`]=plate3MF(plate,s,c,printer,openJoint);
+  files[`optional-plate-stls/${name}.stl`]=plateSTL(plate,s,c,openJoint);
+  files[`layouts/${name}.svg`]=strToU8(plateSVG(plate,s,c,true,printer,PLATE_LIGHT,false,openJoint));
  }
+ const openCount=openSeamCount(tiles);
+ const levelCount=Math.max(1,...tiles.map(t=>(t.level??0)+1));
+ const rodSummary=rods.length?`\nMULTI-LEVEL STACKING (${levelCount} levels)\nSupport rods: ${rods.length} rods, Ø${rodConfig.diameter} mm, ${rodConfig.printRods?'included on the print plates (printed flat on a 45° chord for strength, no supports)':'not printed — cut off-the-shelf dowels/rods to length'}.\n${[...new Set(rods.map(r=>`L${r.levelBelow+1}→L${r.levelAbove+1}: ${rods.filter(x=>x.levelBelow===r.levelBelow).length} × Ø${r.diameter} × ${Number(r.length.toFixed(1))} mm`))].join('\n')}\nInsert rods into the lower level's corner sockets, then lower the upper level's bottom sockets onto the rod tops.\n`:'';
+ const openSummary=openCount?`\nMERGED BIGGER SPACES (${openCount} open ${openCount===1?'seam':'seams'})\nOpen seams use integrated floor dovetails (${openJoint.floorCount} per seam, ${openJoint.floorWidth} mm wide × ${openJoint.floorDepth} mm deep, ${openJoint.tolerance} mm clearance)${openJoint.wallLock?' plus flush stepped half-lap wall joints':''}. Lower each neighboring piece vertically to lock the floor dovetails and align the split walls cleanly.\n`:'';
  files['project.slotly.json']=strToU8(JSON.stringify(project,null,2));
- files['plate-manifest.json']=strToU8(JSON.stringify({printer:printer.name,printerId:printer.id,units:'millimeters',bed,plateCount:plates.length,moduleCount:tiles.length,connection:c,jointCount:jointCount(tiles,c),plates:plates.map(p=>({plate:p.index+1,file:`plates/plate-${String(p.index+1).padStart(2,'0')}.3mf`,parts:p.parts.map(({tile,...part})=>({...part,moduleIndex:tile?tile.index+1:undefined}))}))},null,2));
- files['START-HERE.txt']=strToU8(`SLOTLY — Automatically arranged print plates\n\n${plates.length} ${plates.length===1?'plate':'plates'} for your ${printer.name}. All measurements are millimeters.\n\n1. Open ONE file from plates/ in PrusaSlicer. Its complete modules, including integrated joints, are already arranged.\n2. Select your ${printer.name} printer profile and the filament/print settings you use.\n3. Slice and print. Repeat for the remaining plate files. No manual nesting is needed.\n\n3MF files contain positioned individual objects, not machine-specific G-code or slicer presets.\nKeep their existing arrangement. Do not open all plates together on one bed.\nEach complete tray is printed in one piece, with no gluing required.\n\nPRINT BED AND CLEARANCES\nPrinter: ${printer.name}. Build volume: ${bed.width} x ${bed.length} x ${bed.height} mm.\nEdge margin: ${bed.margin} mm. Minimum distance between parts: ${bed.gap} mm.\nPrint layers normally (all objects together); do not enable sequential object-by-object printing.\nA brim up to 2 mm leaves room between parts. Check brim, skirt, purge line, and your physical bed clips before printing.\n\nWHAT IS IN THIS PACK\nplates/: Recommended 3MF files, one already-arranged print plate per file.\noptional-plate-stls/: The same arrangements as combined STL files, as an alternative.\nUse either a plate's 3MF or its STL, not both: both contain the same parts.\nlayouts/: Visual bed maps showing each plate's modules, compartments, and joints.\nplate-manifest.json: Every part, plate assignment, position, rotation, and footprint.\nproject.slotly.json: Reopen the editable design in Slotly.\n\nPLATE CONTENTS\n${plates.map(p=>`Plate ${p.index+1}: ${p.parts.filter(x=>x.kind==='module').map(x=>x.label).join(', ')}`).join('\n')}\n\nDRAWER\nInside: ${s.width} x ${s.length} x ${s.drawerHeight} mm.\nOrganizer height including base: ${s.height} mm. Walls: ${s.wall} mm. Base: ${s.base} mm.\n${finishText(s,tiles,c)}\nEdge clearance: ${s.clearance} mm per side. Module gap in the drawer: ${s.gap} mm.\n${c.type==='none'?'Connections: none. Place the finished trays side by side.':`Connections: ${c.type==='dovetail'?'vertical slide-fit dovetails':'straight tongue-and-slot joints'} printed directly into the trays. No separate connector pieces. Lower a neighboring tray vertically so its receivers slide over the tabs. Work from the front-left corner across each row, then continue with the next row; assemble outside the drawer if needed. Dovetails resist sideways separation; straight tongues provide alignment and can pull apart sideways. Joint width: ${c.width} mm; depth: ${c.depth} mm; clearance: ${c.tolerance} mm; ${c.count} per shared edge. Receiver pockets keep a solid inner wall. Print a pair of modules first to check fit for your printer. These are Slotly joints, not replicas of the Printables Catch-All connectors.`}\n\nDisplay color does not affect geometry. Select your actual filament in PrusaSlicer.\nUse PrusaSlicer for actual material use and print time.\n`);
+ files['plate-manifest.json']=strToU8(JSON.stringify({printer:printer.name,printerId:printer.id,units:'millimeters',bed,plateCount:plates.length,levelCount,moduleCount:tiles.length,rodCount:rods.length,printRods:rodConfig.printRods,connection:c,jointCount:jointCount(tiles,c),openSeamCount:openCount,openJoint:openCount?openJoint:undefined,rodConfig:rods.length?rodConfig:undefined,plates:plates.map(p=>({plate:p.index+1,file:`plates/plate-${String(p.index+1).padStart(2,'0')}.3mf`,parts:p.parts.map(({tile,rod,...part})=>({...part,level:tile?(tile.level??0)+1:undefined,moduleIndex:tile?tile.index+1:undefined,rodLength:rod?.length,rodDiameter:rod?.diameter}))}))},null,2));
+ files['START-HERE.txt']=strToU8(`SLOTLY — Automatically arranged print plates\n\n${plates.length} ${plates.length===1?'plate':'plates'} for your ${printer.name}. All measurements are millimeters.\n\n1. Open ONE file from plates/ in PrusaSlicer. Its complete modules, including integrated joints, are already arranged.\n2. Select your ${printer.name} printer profile and the filament/print settings you use.\n3. Slice and print. Repeat for the remaining plate files. No manual nesting is needed.\n\n3MF files contain positioned individual objects, not machine-specific G-code or slicer presets.\nKeep their existing arrangement. Do not open all plates together on one bed.\nEach complete tray is printed in one piece, with no gluing required.\n\nPRINT BED AND CLEARANCES\nPrinter: ${printer.name}. Build volume: ${bed.width} x ${bed.length} x ${bed.height} mm.\nEdge margin: ${bed.margin} mm. Minimum distance between parts: ${bed.gap} mm.\nPrint layers normally (all objects together); do not enable sequential object-by-object printing.\nA brim up to 2 mm leaves room between parts. Check brim, skirt, purge line, and your physical bed clips before printing.\n\nWHAT IS IN THIS PACK\nplates/: Recommended 3MF files, one already-arranged print plate per file.\noptional-plate-stls/: The same arrangements as combined STL files, as an alternative.\nUse either a plate's 3MF or its STL, not both: both contain the same parts.\nlayouts/: Visual bed maps showing each plate's modules, compartments, and joints.\nplate-manifest.json: Every part, plate assignment, position, rotation, and footprint.\nproject.slotly.json: Reopen the editable design in Slotly.\n\nPLATE CONTENTS\n${plates.map(p=>`Plate ${p.index+1}: ${p.parts.map(x=>x.label).join(', ')}`).join('\n')}\n\nDRAWER\nInside: ${s.width} x ${s.length} x ${s.drawerHeight} mm.\nOrganizer height including base: ${s.height} mm. Walls: ${s.wall} mm. Base: ${s.base} mm.\n${finishText(s,tiles,c)}\nEdge clearance: ${s.clearance} mm per side. Module gap in the drawer: ${s.gap} mm.\n${c.type==='none'?'Connections: none. Place the finished trays side by side.':`Connections: ${c.type==='dovetail'?'vertical slide-fit dovetails':'straight tongue-and-slot joints'} printed directly into the trays. No separate connector pieces. Lower a neighboring tray vertically so its receivers slide over the tabs. Work from the front-left corner across each row, then continue with the next row; assemble outside the drawer if needed. Dovetails resist sideways separation; straight tongues provide alignment and can pull apart sideways. Joint width: ${c.width} mm; depth: ${c.depth} mm; clearance: ${c.tolerance} mm; ${c.count} per shared edge. Receiver pockets keep a solid inner wall. Print a pair of modules first to check fit for your printer. These are Slotly joints, not replicas of the Printables Catch-All connectors.`}${openSummary}${rodSummary}\n\nDisplay color does not affect geometry. Select your actual filament in PrusaSlicer.\nUse PrusaSlicer for actual material use and print time.\n`);
  return zipSync(files);
 }

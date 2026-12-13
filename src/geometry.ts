@@ -1,7 +1,9 @@
 import * as THREE from 'three';
-import { connectionErrors, gridErrors, moduleGrid, type Connection } from './connections';
+import { axisLimits, connectionErrors, gridErrors, moduleGrid, type Connection } from './connections';
 import { finishErrors, isSharp, resolveFinish, trayGeometry, type Finish } from './finish';
 import { BED_MARGIN, defaultPrinter, maxTileFor, printerErrors, type Printer } from './printers';
+import { attachRods, connectedSpaces, defaultOpenJoint, defaultRodConfig, multiLevelErrors, resolveLevels, seamKey, type LevelData, type MergedSpace, type OpenSeam, type OpenSeamJoint, type RodConfig, type RodPart, type RodSocket, type UpperLevel } from './levels';
+import { zStackTrayGeometry } from './zstack';
 
 export type Settings = {
   width: number; length: number; drawerHeight: number; height: number;
@@ -9,12 +11,36 @@ export type Settings = {
   /** Outward lean of the drawer-facing (perimeter) walls, degrees from vertical. The top edge stays put; the base steps in by height·tan(flare). Absent = 0. */
   flare?: number;
   columnWidths?: number[]; rowLengths?: number[];
+  /** User-defined column/row space sizes (may exceed the printer bed — auto-subdivided into printable tiles with open-seam floor dovetails + wall-end locks). */
+  zoneWidths?: number[]; zoneLengths?: number[];
+  /** Custom sub-tile split fractions inside auto-tiled zones, keyed by `${axis}:${zoneIndex}` (sorted fractions in (0,1)). Absent = auto (centered). */
+  jointSplits?: Record<string, number[]>;
   /** Edge finish (corners, fillets, edge breaks; see finish.ts). Absent fields take the STANDARD defaults fitted to the design (resolveFinish). */
   finish?: Finish;
 };
 /** xs/ys: sorted divider centers as fractions (0..1) of the module width/length (columns−1 / rows−1 values); absent = even spacing. `split` is the legacy 2-column percentage. */
 export type Layout = { columns: number; rows: number; split?: number; xs?: number[]; ys?: number[] };
-export type Tile = { id: string; index: number; row: number; column: number; x: number; y: number; width: number; length: number; layout: Layout; edges?: {left:boolean;right:boolean;front:boolean;back:boolean} };
+export type Tile = {
+  id: string; index: number; row: number; column: number; x: number; y: number; width: number; length: number; layout: Layout;
+  edges?: { left: boolean; right: boolean; front: boolean; back: boolean };
+  /** 0-based level index (absent = 0). */ level?: number;
+  /** Base Z elevation in drawer coordinates, mm (absent = 0). */ z?: number;
+  /** Tray height of this level, mm (absent = settings.height). */ height?: number;
+  /** Shared edges whose dividing wall is removed to form a merged bigger space. */
+  openEdges?: { left: boolean; right: boolean; front: boolean; back: boolean };
+  /** Subset of openEdges automatically inserted because a user zone exceeded the printer bed. */
+  autoOpenEdges?: { left: boolean; right: boolean; front: boolean; back: boolean };
+  /** User zone indices (before printer-bed auto-tiling). */
+  zoneRow?: number; zoneCol?: number;
+  /** For each open edge, whether [lo, hi] perpendicular ends both carry walls (receive vertical wall-end locks). */
+  wallLocks?: { left?: [boolean, boolean]; right?: [boolean, boolean]; front?: [boolean, boolean]; back?: [boolean, boolean] };
+  /** Integrated vertical corner rod sockets for multi-level stacking. */
+  sockets?: RodSocket[];
+  /** Test-print coupon flag: routes through zStackTrayGeometry for sharp functional faces. */
+  testCoupon?: boolean;
+  /** Number of tactile index pips (1..N) added to the free right edge of a tolerance test coupon. */
+  testMarks?: number;
+};
 export type Axis = 'x' | 'y';
 export type Side = 'left' | 'right' | 'front' | 'back';
 export const defaults: Settings = { width: 480, length: 400, drawerHeight: 80, height: 45, wall: 1.6, base: 1.2, clearance: 2, gap: 0.6, maxTile: 210, flare: 0 };
@@ -44,19 +70,258 @@ export function validate(s: Settings, printer: Printer = defaultPrinter): string
   for(const [values,total] of [[s.columnWidths,s.width],[s.rowLengths,s.length]] as const){
     if(values!==undefined&&(!Array.isArray(values)||values.some(v=>!Number.isFinite(v)||v<20||v>Math.min(s.maxTile,tileLimit)+1e-9)||Math.abs(values.reduce((a,b)=>a+b,0)+(values.length-1)*s.gap+2*s.clearance-total)>0.01)) errors.push(`Custom module sizes must fill the drawer and stay within your ${printer.name}'s print limit.`);
   }
+  for(const [values,total] of [[s.zoneWidths,s.width],[s.zoneLengths,s.length]] as const){
+    if(values!==undefined&&(!Array.isArray(values)||values.length===0||values.some(v=>!Number.isFinite(v)||v<20)||Math.abs(values.reduce((a,b)=>a+b,0)+(values.length-1)*s.gap+2*s.clearance-total)>0.02)) errors.push('Custom space sizes must fill the drawer and be at least 20 mm each.');
+  }
   return errors.length ? errors : gridErrors(s, undefined, printer);
 }
 const mmText = (n: number) => Number(n.toFixed(1)).toString();
-export function makeTiles(s: Settings, layouts: Record<string, Layout> = {}, connection?:Connection, printer: Printer = defaultPrinter): Tile[] {
+export function makeTiles(s: Settings, layouts: Record<string, Layout> = {}, connection?:Connection, printer: Printer = defaultPrinter, openSeams: OpenSeam[] = [], openJoint: OpenSeamJoint = defaultOpenJoint): Tile[] {
+  const hasOpen = openSeams.length > 0;
   if (validate(s, printer).length || connection && connectionErrors(s,connection,[],printer).length) return [];
-  const {columns: cols, rows, width: tw, length: tl} = moduleGrid(s, connection, printer);
+  const {columns: cols, rows, width: tw, length: tl} = moduleGrid(s, connection, printer, hasOpen ? openJoint.floorDepth : 0);
   const widths=s.columnWidths?.length===cols?s.columnWidths:Array(cols).fill(tw) as number[];
   const lengths=s.rowLengths?.length===rows?s.rowLengths:Array(rows).fill(tl) as number[];
-  return Array.from({length: rows * cols}, (_, i) => {
+  const openSet = hasOpen ? new Set(openSeams) : null;
+  const tiles: Tile[] = Array.from({length: rows * cols}, (_, i) => {
     const row = Math.floor(i / cols), column = i % cols, id = `${row}-${column}`;
     const layout = layouts[id] ? normalizeLayout(layouts[id]) : { columns: i === 1 || i === 5 ? 2 : 1, rows: i === 2 ? 1 : i === 4 ? 3 : 2, split: 50 };
-    return { id, index: i, row, column, edges:{left:column>0,right:column<cols-1,front:row>0,back:row<rows-1}, width: widths[column], length: lengths[row], x: s.clearance + widths.slice(0,column).reduce((a,b)=>a+b,0) + column*s.gap, y: s.clearance + lengths.slice(0,row).reduce((a,b)=>a+b,0) + row*s.gap, layout };
+    const edges = { left: column > 0, right: column < cols - 1, front: row > 0, back: row < rows - 1 };
+    const openEdges = openSet ? {
+      left: edges.left && openSet.has(seamKey('x', row, column - 1)),
+      right: edges.right && openSet.has(seamKey('x', row, column)),
+      front: edges.front && openSet.has(seamKey('y', row - 1, column)),
+      back: edges.back && openSet.has(seamKey('y', row, column)),
+    } : undefined;
+    const anyOpen = openEdges && (openEdges.left || openEdges.right || openEdges.front || openEdges.back);
+    return {
+      id, index: i, row, column, edges,
+      width: widths[column], length: lengths[row],
+      x: s.clearance + widths.slice(0,column).reduce((a,b)=>a+b,0) + column*s.gap,
+      y: s.clearance + lengths.slice(0,row).reduce((a,b)=>a+b,0) + row*s.gap,
+      layout,
+      ...(anyOpen ? { openEdges } : {}),
+    };
   });
+  if (hasOpen) attachWallLocks(tiles);
+  return tiles;
+}
+
+/** Populate wallLocks on tiles with openEdges: a wall-end lock is placed where BOTH tiles meeting an open seam have a wall on that perpendicular side. */
+function attachWallLocks(tiles: Tile[]) {
+  const byRC = new Map(tiles.map(t => [`${t.row}-${t.column}`, t]));
+  for (const t of tiles) {
+    const o = t.openEdges;
+    if (!o) continue;
+    const locks: NonNullable<Tile['wallLocks']> = {};
+    const check = (side: Side, dr: number, dc: number, lo: Side, hi: Side) => {
+      if (!o[side]) return;
+      const n = byRC.get(`${t.row + dr}-${t.column + dc}`);
+      if (!n) return;
+      const no = n.openEdges;
+      locks[side] = [!o[lo] && !no?.[lo], !o[hi] && !no?.[hi]];
+    };
+    check('left', 0, -1, 'front', 'back');
+    check('right', 0, 1, 'front', 'back');
+    check('front', -1, 0, 'left', 'right');
+    check('back', 1, 0, 'left', 'right');
+    t.wallLocks = locks;
+  }
+}
+
+export type MultiLevelBuild = {
+  levels: LevelData[];
+  levelTiles: Tile[][];
+  allTiles: Tile[];
+  rods: RodPart[];
+  spaces: MergedSpace[][];
+  errors: string[];
+};
+
+export type AutoJointSeam = {
+  axis: Axis;
+  zoneIndex: number;
+  splitIndex: number;
+  tileIndex: number;
+  position: number;
+  pieces: number[];
+  zoneStart: number;
+  custom: boolean;
+};
+
+export type ResolvedZones = {
+  zonesX: number[]; zonesY: number[];
+  widths: number[]; lengths: number[];
+  zoneOfCol: number[]; zoneOfRow: number[];
+  piecesX: number[]; piecesY: number[];
+  autoOpenCols: Set<number>; autoOpenRows: Set<number>;
+  jointSeams: AutoJointSeam[];
+  hasAutoSplit: boolean;
+  hasCustomJointSplits: boolean;
+};
+
+/**
+ * Resolve user zones (`zoneWidths`/`zoneLengths`, or the default balanced grid) into printable
+ * tile columns & rows. Any zone larger than the printer bed is automatically subdivided into
+ * printable tiles joined by open-seam floor dovetails + vertical wall-end locks.
+ * Optional `settings.jointSplits` lets the user drag an auto-tiled joint seam within bed/manufacturing limits.
+ */
+export function resolveZones(
+  s: Settings,
+  connection: Connection = { type: 'none', width: 12, depth: 4, tolerance: 0.2, count: 2 },
+  printer: Printer = defaultPrinter,
+  openJoint: OpenSeamJoint = defaultOpenJoint,
+  hasManualOpen = false,
+): ResolvedZones {
+  const g = moduleGrid(s, connection, printer, hasManualOpen ? openJoint.floorDepth : 0);
+  const rawLim = axisLimits(s, printer, connection);
+  const closedExt = connection.type !== 'none' ? connection.depth + s.gap : 0;
+  const openExt = openJoint.floorDepth + s.gap;
+  const minPiece = Math.max(20, openJoint.floorDepth + openJoint.tolerance + s.wall + 4);
+  const jointSeams: AutoJointSeam[] = [];
+  let hasCustomJointSplits = false;
+
+  const subdivide = (axis: Axis, zones: number[], limAxis: number) => {
+    const sizes: number[] = [], zoneOf: number[] = [], pieces: number[] = [], autoOpen = new Set<number>();
+    const tileCap = Math.max(20, limAxis - Math.max(closedExt, openExt));
+    let cursor = s.clearance;
+    zones.forEach((w, zi) => {
+      const zoneStart = cursor;
+      const maxSingle = limAxis - (zi < zones.length - 1 ? closedExt : 0);
+      if (w <= maxSingle + 1e-7) {
+        sizes.push(w); zoneOf.push(zi); pieces.push(1);
+      } else {
+        const k = Math.max(2, Math.ceil((w + s.gap) / (tileCap + s.gap)));
+        const usable = w - (k - 1) * s.gap;
+        const customRaw = s.jointSplits?.[`${axis}:${zi}`];
+        let subs: number[] = Array(k).fill(usable / k);
+        let custom = false;
+        if (fractionsValid(customRaw, k - 1)) {
+          const bounds = [0, ...customRaw, 1];
+          const cand = bounds.slice(1).map((v, j) => (v - bounds[j]) * usable);
+          const ok = cand.every((cw, j) => {
+            const rightExt = j < k - 1 ? openExt : zi < zones.length - 1 ? closedExt : 0;
+            return cw >= minPiece - 1e-6 && cw <= limAxis - rightExt + 1e-6;
+          });
+          if (ok) { subs = cand; custom = true; hasCustomJointSplits = true; }
+        }
+        const firstTileIdx = sizes.length;
+        let posCursor = zoneStart;
+        for (let j = 0; j < k; j++) {
+          sizes.push(subs[j]); zoneOf.push(zi);
+          if (j < k - 1) {
+            autoOpen.add(firstTileIdx + j);
+            jointSeams.push({ axis, zoneIndex: zi, splitIndex: j, tileIndex: firstTileIdx + j, position: posCursor + subs[j] + s.gap / 2, pieces: subs, zoneStart, custom });
+          }
+          posCursor += subs[j] + s.gap;
+        }
+        pieces.push(k);
+      }
+      cursor += w + s.gap;
+    });
+    return { sizes, zoneOf, pieces, autoOpen };
+  };
+
+  const zonesX = s.zoneWidths?.length ? s.zoneWidths : s.columnWidths?.length === g.columns ? s.columnWidths : Array(g.columns).fill(g.width) as number[];
+  const zonesY = s.zoneLengths?.length ? s.zoneLengths : s.rowLengths?.length === g.rows ? s.rowLengths : Array(g.rows).fill(g.length) as number[];
+  const rx = subdivide('x', zonesX, rawLim.x), ry = subdivide('y', zonesY, rawLim.y);
+  return {
+    zonesX, zonesY,
+    widths: rx.sizes, lengths: ry.sizes,
+    zoneOfCol: rx.zoneOf, zoneOfRow: ry.zoneOf,
+    piecesX: rx.pieces, piecesY: ry.pieces,
+    autoOpenCols: rx.autoOpen, autoOpenRows: ry.autoOpen,
+    jointSeams,
+    hasAutoSplit: rx.autoOpen.size > 0 || ry.autoOpen.size > 0,
+    hasCustomJointSplits,
+  };
+}
+
+/** Build tiles, merged spaces, rods/sockets and validation errors across all levels (1 or more). */
+export function buildLevels(
+  s: Settings,
+  layouts: Record<string, Layout>,
+  connection: Connection,
+  printer: Printer = defaultPrinter,
+  openSeams: OpenSeam[] = [],
+  openJoint: OpenSeamJoint = defaultOpenJoint,
+  upperLevels: UpperLevel[] = [],
+  rodConfig: RodConfig = defaultRodConfig,
+): MultiLevelBuild {
+  const levels = resolveLevels(s, layouts, openSeams, upperLevels);
+  const baseErrors = validate(s, printer);
+  const anyManualOpen = levels.some(lv => lv.openSeams.length > 0);
+  if (baseErrors.length || connectionErrors(s, connection, [], printer).length) {
+    return { levels, levelTiles: levels.map(() => []), allTiles: [], rods: [], spaces: levels.map(() => []), errors: [...baseErrors, ...connectionErrors(s, connection, [], printer)] };
+  }
+  const rz = resolveZones(s, connection, printer, openJoint, anyManualOpen);
+  const widths = rz.widths, lengths = rz.lengths, cols = widths.length, rows = lengths.length;
+
+  const levelTiles: Tile[][] = levels.map((lv, levelIdx) => {
+    const openSet = lv.openSeams.length ? new Set(lv.openSeams) : null;
+    const active = (r: number, c: number) => r >= 0 && r < rows && c >= 0 && c < cols && !lv.excluded.has(`${r}-${c}`);
+    const list: Tile[] = [];
+    for (let i = 0; i < rows * cols; i++) {
+      const row = Math.floor(i / cols), column = i % cols, cellId = `${row}-${column}`;
+      if (!active(row, column)) continue;
+      const zr = rz.zoneOfRow[row], zc = rz.zoneOfCol[column];
+      const splitX = rz.piecesX[zc] > 1, splitY = rz.piecesY[zr] > 1;
+      const rawLayout = lv.layouts[cellId]
+        ? normalizeLayout(lv.layouts[cellId])
+        : (splitX || splitY)
+          ? {
+            columns: splitX ? 1 : (lv.layouts[`${zr}-${zc}`]?.columns ?? 1),
+            rows: splitY ? 1 : (lv.layouts[`${zr}-${zc}`]?.rows ?? (levelIdx === 0 ? 2 : 1)),
+            split: 50,
+          }
+          : levelIdx === 0
+            ? { columns: i === 1 || i === 5 ? 2 : 1, rows: i === 2 ? 1 : i === 4 ? 3 : 2, split: 50 }
+            : { columns: 1, rows: 1, split: 50 };
+      const edges = {
+        left: active(row, column - 1),
+        right: active(row, column + 1),
+        front: active(row - 1, column),
+        back: active(row + 1, column),
+      };
+      const autoOpenEdges = {
+        left: edges.left && rz.autoOpenCols.has(column - 1),
+        right: edges.right && rz.autoOpenCols.has(column),
+        front: edges.front && rz.autoOpenRows.has(row - 1),
+        back: edges.back && rz.autoOpenRows.has(row),
+      };
+      const anyAuto = autoOpenEdges.left || autoOpenEdges.right || autoOpenEdges.front || autoOpenEdges.back;
+      const openEdges = (openSet || anyAuto) ? {
+        left: edges.left && (autoOpenEdges.left || !!openSet?.has(seamKey('x', row, column - 1))),
+        right: edges.right && (autoOpenEdges.right || !!openSet?.has(seamKey('x', row, column))),
+        front: edges.front && (autoOpenEdges.front || !!openSet?.has(seamKey('y', row - 1, column))),
+        back: edges.back && (autoOpenEdges.back || !!openSet?.has(seamKey('y', row, column))),
+      } : undefined;
+      const anyTileOpen = openEdges && (openEdges.left || openEdges.right || openEdges.front || openEdges.back);
+      list.push({
+        id: cellId,
+        index: list.length,
+        row, column, edges,
+        zoneRow: zr, zoneCol: zc,
+        level: levelIdx,
+        z: lv.baseZ,
+        height: lv.height,
+        width: widths[column], length: lengths[row],
+        x: s.clearance + widths.slice(0, column).reduce((a, b) => a + b, 0) + column * s.gap,
+        y: s.clearance + lengths.slice(0, row).reduce((a, b) => a + b, 0) + row * s.gap,
+        layout: rawLayout,
+        ...(anyTileOpen ? { openEdges } : {}),
+        ...(anyAuto ? { autoOpenEdges } : {}),
+      });
+    }
+    if (openSet || rz.hasAutoSplit) attachWallLocks(list);
+    return list;
+  });
+
+  const rods = attachRods(levelTiles, levels, s, rodConfig);
+  const spaces = levelTiles.map(lt => connectedSpaces(lt, printer));
+  const errors = multiLevelErrors(s, levels, levelTiles, rods, rodConfig, connection, openJoint, printer);
+  const allTiles = levelTiles.flat();
+  return { levels, levelTiles, allTiles, rods, spaces, errors };
 }
 
 // ── Divider positions ──
@@ -156,9 +421,13 @@ export function layoutIssue(tile: Tile, s: Settings): string | undefined {
 }
 export const layoutFits = (tile: Tile, s: Settings): boolean => !layoutIssue(tile, s);
 
-/** One closed solid (contour loft): floor, walls, compartments, integral joints, flare and edge finish. */
-export function tileGeometry(tile: Tile, s: Settings, connection?:Connection): THREE.BufferGeometry {
-  return trayGeometry(tile, s, connection);
+export const hasOpenEdges = (tile: Tile) => !!(tile.openEdges && (tile.openEdges.left || tile.openEdges.right || tile.openEdges.front || tile.openEdges.back));
+export const hasSockets = (tile: Tile) => !!(tile.sockets && tile.sockets.length > 0);
+/** One closed solid: floor, walls, compartments, integral joints (or open-seam floor dovetails + wall-end locks + rod sockets), flare and edge finish. */
+export function tileGeometry(tile: Tile, s: Settings, connection?: Connection, openJoint: OpenSeamJoint = defaultOpenJoint): THREE.BufferGeometry {
+  const ts = tile.height !== undefined && tile.height !== s.height ? { ...s, height: tile.height } : s;
+  if (tile.testCoupon || (tile.testMarks ?? 0) > 0 || hasOpenEdges(tile) || hasSockets(tile)) return zStackTrayGeometry(tile, ts, connection, openJoint);
+  return trayGeometry(tile, ts, connection);
 }
 /** Signed volume of a closed triangle mesh, mm³. */
 export function meshVolume(g:THREE.BufferGeometry):number {
@@ -166,14 +435,15 @@ export function meshVolume(g:THREE.BufferGeometry):number {
   for(let i=0;i<p.count;i+=3){a.fromBufferAttribute(p,i);b.fromBufferAttribute(p,i+1);c.fromBufferAttribute(p,i+2);volume+=a.dot(b.cross(c))/6;}
   return volume;
 }
-export function tileVolume(tile:Tile,s:Settings,connection?:Connection):number {
-  if(connection&&connection.type!=='none'||isFlared(flareOf(tile,s))||!isSharp(resolveFinish(s))){const g=tileGeometry(tile,s,connection),volume=meshVolume(g);g.dispose();return volume;}
-  const innerW=tile.width-2*s.wall,innerL=tile.length-2*s.wall;
-  const openArea=(innerW-(tile.layout.columns-1)*s.wall)*(innerL-(tile.layout.rows-1)*s.wall);
-  return tile.width*tile.length*s.height-openArea*(s.height-s.base);
+export function tileVolume(tile:Tile,s:Settings,connection?:Connection,openJoint:OpenSeamJoint=defaultOpenJoint):number {
+  const ts = tile.height !== undefined && tile.height !== s.height ? { ...s, height: tile.height } : s;
+  if(tile.testCoupon||(tile.testMarks??0)>0||hasOpenEdges(tile)||hasSockets(tile)||connection&&connection.type!=='none'||isFlared(flareOf(tile,ts))||!isSharp(resolveFinish(ts))){const g=tileGeometry(tile,ts,connection,openJoint),volume=meshVolume(g);g.dispose();return volume;}
+  const innerW=tile.width-2*ts.wall,innerL=tile.length-2*ts.wall;
+  const openArea=(innerW-(tile.layout.columns-1)*ts.wall)*(innerL-(tile.layout.rows-1)*ts.wall);
+  return tile.width*tile.length*ts.height-openArea*(ts.height-ts.base);
 }
-export function binarySTL(tile:Tile,s:Settings,connection?:Connection):Uint8Array {
-  const g=tileGeometry(tile,s,connection),p=g.getAttribute('position'),count=p.count/3;
+export function binarySTL(tile:Tile,s:Settings,connection?:Connection,openJoint:OpenSeamJoint=defaultOpenJoint):Uint8Array {
+  const g=tileGeometry(tile,s,connection,openJoint),p=g.getAttribute('position'),count=p.count/3;
   const bytes=new Uint8Array(84+50*count),v=new DataView(bytes.buffer);
   new TextEncoder().encodeInto(`Slotly | tile ${tile.index+1} | millimeters`,bytes.subarray(0,80));
   v.setUint32(80,count,true);

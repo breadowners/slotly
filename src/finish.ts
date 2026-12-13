@@ -521,7 +521,7 @@ export function trayGeometry(tile: Tile, s: Settings, c: Connection = defaultCon
  return geometry;
 }
 /** Triangle soup written straight into a growing Float32Array (a dense module has over a million triangles). */
-class Soup {
+export class Soup {
  private a = new Float32Array(9 * 4096); private n = 0;
  tri(ax: number, ay: number, az: number, bx: number, by: number, bz: number, cx: number, cy: number, cz: number) {
   if (this.n + 9 > this.a.length) { const b = new Float32Array(this.a.length * 2); b.set(this.a); this.a = b; }
@@ -624,7 +624,7 @@ function planTop(B: Pt[], holes: Pt[][], xs: number[], ys: number[]): { insert: 
  * must sum to the region's area. Earcut is retried in rotated frames (it can mis-bridge on exactly aligned thin lands);
  * exactly collinear vertices it skips (sharp, aligned compartments) are restored so cap and wall edges match.
  */
-function cap(pos: Soup, contour: Pt[], holes: Pt[][], z: number, up: boolean) {
+export function cap(pos: Soup, contour: Pt[], holes: Pt[][], z: number, up: boolean) {
  // A floor the fillets closed to a line (or a point) has no area: the fillet faces meet there, nothing to cap.
  if (contour.length < 3 && !holes.length) return;
  const rings = [contour, ...holes], vertices = rings.flat(), starts: number[] = [];

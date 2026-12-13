@@ -129,9 +129,11 @@ test('bridge config: profile + filament preset + overrides', async () => {
   const status = await bridge.status();
   assert.equal(status.available, false); assert.match(status.error || '', /did not start/);
   assert.deepEqual(status.filaments.map(f => [f.id, f.type, f.defaults.temperature]), [['Hot PLA', undefined, '230']]);
-  assert.equal(status.profiles[0].id, 'ender3pro-klipper-calibrated'); assert.equal(status.profiles[0].defaults.layer_height, '0.28');
+  assert.equal(status.profiles[0].id, 'ender3pro-klipper-fast-draft'); assert.equal(status.profiles[0].defaults.layer_height, '0.28');
+  assert.equal(status.profiles[0].defaults.skirts, '1'); assert.equal(status.profiles[0].defaults.support_material, '0');
+  assert.ok(status.profiles.some(p => p.id === 'ender3pro-klipper-calibrated'), 'Calibrated baseline profile remains available');
   const allowed = status.profiles[0].settings;
-  assert.equal(allowed.infill_speed, base.values.get('infill_speed')); assert.ok(Object.keys(allowed).length > 100, String(Object.keys(allowed).length)); assert.ok(!('extrusion_axis' in allowed) && !('extruder_offset' in allowed));
+  assert.equal(allowed.infill_speed, '120'); assert.equal(allowed.retract_length, '6'); assert.equal(allowed.retract_lift, '0'); assert.equal(allowed.avoid_crossing_perimeters, '1'); assert.ok(Object.keys(allowed).length > 100, String(Object.keys(allowed).length)); assert.ok(!('extrusion_axis' in allowed) && !('extruder_offset' in allowed));
   for (const k of ['start_gcode', 'end_gcode', 'post_process', 'layer_height', 'bed_shape', 'output_filename_format', 'printhost_apikey']) assert.ok(!(k in allowed), `${k} is not offered as an advanced setting`);
   const { values, notes } = await bridge.buildConfig({ filamentId: 'Hot PLA', overrides: { temperature: 225, fill_density: 20 }, advanced: [['infill_speed', '70']] });
   assert.equal(values.get('temperature'), '225', 'Overrides win over the filament preset');

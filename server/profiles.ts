@@ -340,11 +340,12 @@ export function injectThumbnails(gcode: string, pngs: { width: number; height: n
 }
 
 const slug = (s: string) => s.replace(/[^A-Za-z0-9.]+/g, '').toUpperCase() || 'PRINTER';
-/** e.g. `slotly-plate-01_0.28mm_PLA_ENDER3PRO.gcode` */
-export function gcodeFilename(plateIndex: number, profile: Ini, prefix = 'slotly'): string {
+/** e.g. `slotly-plate-01_0.28mm_PLA_ENDER3PRO.gcode` or `slotly-plate-01_v2_0.28mm_PLA_ENDER3PRO.gcode` */
+export function gcodeFilename(plateIndex: number, profile: Ini, prefix = 'slotly', version?: number): string {
  const safePrefix = prefix.toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/^-+|-+$/g, '') || 'slotly';
  const layer = fmtNum(Number(profile.get('layer_height')) || 0), type = (profile.get('filament_type') || 'FIL').split(/[;,]/)[0].replace(/"/g, '');
- return `${safePrefix}-plate-${String(plateIndex + 1).padStart(2, '0')}_${layer}mm_${slug(type)}_${slug(profile.get('printer_model') || 'printer')}.gcode`;
+ const ver = Number.isInteger(version) && version! > 0 ? `_v${version}` : '';
+ return `${safePrefix}-plate-${String(plateIndex + 1).padStart(2, '0')}${ver}_${layer}mm_${slug(type)}_${slug(profile.get('printer_model') || 'printer')}.gcode`;
 }
 
 /** Values the Slicing tab shows as "profile defaults" next to each override. */

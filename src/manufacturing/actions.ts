@@ -44,18 +44,20 @@ export async function preparePlate(job: PlateJob): Promise<PreparedPlate> {
 }
 
 /** Upload a sliced plate to gcodes/slotly and remember where it went. Returns the path relative to gcodes. */
-export async function uploadPlate(job: PlateJob, prepared?: PreparedPlate, onProgress?: (f: number) => void): Promise<string> {
+export async function uploadPlate(job: PlateJob, prepared?: PreparedPlate, onProgress?: (f: number) => void, isTest = false): Promise<string> {
  const c = liveClient();
  const blob = prepared?.blob ?? (await preparePlate(job)).blob;
- const filename = job.filename || `slotly-plate-${String(job.plateIndex + 1).padStart(2, '0')}.gcode`;
+ const filename = job.filename || (isTest ? 'slotly-joint-test.gcode' : `slotly-plate-${String(job.plateIndex + 1).padStart(2, '0')}.gcode`);
  const r = await logged(`upload ${SLOTLY_DIR}/${filename}`, () => c.upload(blob, filename, { path: SLOTLY_DIR, onProgress }));
- jobsStore.setJob(job.plateIndex, { uploaded: { path: r.item.path, at: Date.now(), printerUrl: c.baseUrl } });
+ const uploaded = { path: r.item.path, at: Date.now(), printerUrl: c.baseUrl };
+ if (isTest) jobsStore.setTestJob({ uploaded });
+ else jobsStore.setJob(job.plateIndex, { uploaded });
  return r.item.path;
 }
 /** Upload, then start the print (only after the print confirmation). */
-export async function uploadAndPrint(job: PlateJob, prepared?: PreparedPlate, onProgress?: (f: number) => void): Promise<string> {
+export async function uploadAndPrint(job: PlateJob, prepared?: PreparedPlate, onProgress?: (f: number) => void, isTest = false): Promise<string> {
  idleClient();
- const path = await uploadPlate(job, prepared, onProgress);
+ const path = await uploadPlate(job, prepared, onProgress, isTest);
  await startPrint(path);
  return path;
 }
@@ -76,8 +78,9 @@ export async function deleteFile(path: string) {
  const c = liveClient();
  await logged(`delete ${path}`, () => c.deleteFile(`gcodes/${path}`));
  // Forget the upload marker of any plate that pointed at this file.
- const { jobs } = jobsStore.getState();
+ const { jobs, testJob } = jobsStore.getState();
  for (const j of Object.values(jobs)) if (j.uploaded?.path === path && j.uploaded.printerUrl === c.baseUrl) jobsStore.setJob(j.plateIndex, { uploaded: undefined });
+ if (testJob?.uploaded?.path === path && testJob.uploaded.printerUrl === c.baseUrl) jobsStore.setTestJob({ uploaded: undefined });
 }
 export async function queueFiles(paths: string[]) { const c = liveClient(); return logged(`queue ${paths.length} job${paths.length === 1 ? '' : 's'}`, () => c.queueJobs(paths)); }
 /** Re-post the queue in a new order (Moonraker only supports "jump to front"). */

@@ -6,6 +6,7 @@
 import type { Settings } from '../geometry';
 import type { Connection } from '../connections';
 import type { Printer } from '../printers';
+import type { OpenSeamJoint } from '../levels';
 import { bedFor, plate3MF, type PrintPlate } from '../printing';
 import { configHash, jobsStore, type SliceConfig } from '../jobs';
 import type { SliceResponse, SlicerStatus, ProfileInfo, FilamentInfo } from '../../server/slicer-bridge';
@@ -52,13 +53,13 @@ export function toBase64(bytes: Uint8Array): string {
  return btoa(s);
 }
 
-export type PlateDesign = { settings: Settings; connection: Connection; printer: Printer };
+export type PlateDesign = { settings: Settings; connection: Connection; printer: Printer; openJoint?: OpenSeamJoint };
 /** Slice one plate: builds its 3MF client-side (plate3MF) and runs PrusaSlicer with the given config. */
-export function slicePlate(plate: PrintPlate, design: PlateDesign, config: SliceConfig, opts: { name?: string; signal?: AbortSignal } = {}): Promise<SliceResponse> {
+export function slicePlate(plate: PrintPlate, design: PlateDesign, config: SliceConfig, opts: { name?: string; version?: number; signal?: AbortSignal } = {}): Promise<SliceResponse> {
  const body = {
-  plate: toBase64(plate3MF(plate, design.settings, design.connection, design.printer)), plateIndex: plate.index,
+  plate: toBase64(plate3MF(plate, design.settings, design.connection, design.printer, design.openJoint)), plateIndex: plate.index,
   profileId: config.profileId ?? undefined, filamentId: config.filamentId, overrides: config.overrides, advanced: config.advanced.filter(([k]) => k.trim()),
-  bed: bedFor(design.printer), name: opts.name,
+  bed: bedFor(design.printer), name: opts.name, version: opts.version,
  };
  return request<SliceResponse>('/slice', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal: opts.signal });
 }
@@ -100,7 +101,7 @@ export async function fetchGcodeBlob(jobId: string, signal?: AbortSignal): Promi
 
 /** Open a plate in the PrusaSlicer desktop app (centered on the selected profile's bed). */
 export function openInPrusaSlicer(plate: PrintPlate, design: PlateDesign, profileId?: string | null) {
- const body = { plate: toBase64(plate3MF(plate, design.settings, design.connection, design.printer)), plateIndex: plate.index, profileId: profileId ?? undefined, bed: bedFor(design.printer) };
+ const body = { plate: toBase64(plate3MF(plate, design.settings, design.connection, design.printer, design.openJoint)), plateIndex: plate.index, profileId: profileId ?? undefined, bed: bedFor(design.printer) };
  return request<{ ok: true; file: string }>('/open', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
 }
 

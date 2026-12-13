@@ -1,28 +1,37 @@
-/** Design workspace: drawer, modules, joints and printer. Edits the shared design in appState. */
+/** Design workspace: calm defaults with toggle-driven progressive disclosure. */
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import Viewport from '../Viewport';
-import { defaults, makeTiles, layoutFits, binarySTL, tileVolume, withDivisions, dividerPositions, MAX_FLARE, type Settings, type Layout, type Tile } from '../geometry';
-import { axisLimits, defaultConnection, jointCount, connectionErrors, moduleGrid, JOINT_LIMITS, type Connection } from '../connections';
+import { defaults, makeTiles, layoutFits, binarySTL, tileVolume, withDivisions, dividerPositions, resolveZones, MAX_FLARE, type Settings, type Layout, type Tile } from '../geometry';
+import { defaultConnection, jointCount, openSeamCount, connectionErrors, moduleGrid, JOINT_LIMITS, type Connection } from '../connections';
 import { printPack, plateSVG, printPackName } from '../printing';
-import { PRINTERS, BED_MARGIN, PART_GAP, bedLimits, customPrinter, maxTileFor, printerErrors, printerLabel } from '../printers';
+import { PRINTERS, BED_MARGIN, PART_GAP, customPrinter, maxTileFor, printerErrors } from '../printers';
 import { parseProject } from '../project';
-import { planDivider, type DividerPlan } from '../drag';
-import { BuildVolume, DimField, DrawingDefs, Footprint, HeightBudget, MiniTile, NumField, PlateBars, Range, Stepper, TitleBlock, fmt, mm, pad } from '../ui';
+import { planDivider, planJointSeam, planSpaceDivider, type DividerPlan, type SpaceDividerPlan } from '../drag';
+import { DimField, MiniTile, NumField, Range, Stepper, fmt, mm, pad } from '../ui';
 import { COLORS, useAppState } from '../appState';
-import { FlareSection } from '../drawings';
 import FinishPanel from './FinishPanel';
-import { finishName, finishable, followFinish, resolveFinish } from '../finish';
+import { finishName, finishable, fittedPreset, followFinish, resolveFinish, type FinishPreset } from '../finish';
+import { defaultOpenJoint, defaultRodConfig, divideMergedSpace, OPEN_JOINT_LIMITS, ROD_LIMITS, seamKey, spaceDividerCoords, spaceDividerCount, totalStackHeight, type MergedSpace, type OpenSeamJoint, type RodConfig, type RodPlacement } from '../levels';
 import { StatusbarSlot, TopbarSlot, useViewActive } from '../shell';
 
-const JOINTS = [{ type: 'none', title: 'None', description: 'Freestanding trays. Drop in, rearrange freely.' }, { type: 'dovetail', title: 'Slide-fit dovetail', description: 'Flared tabs lock sideways. Join from above.' }, { type: 'tongue', title: 'Tongue & slot', description: 'Straight tabs align trays. Pull apart sideways.' }] as const;
-const plural = (n: number, word: string) => `${fmt(n)} ${word}${n === 1 ? '' : 's'}`;
-const PRESETS: Layout[] = [{ columns: 1, rows: 1, split: 50 }, { columns: 1, rows: 2, split: 50 }, { columns: 2, rows: 2, split: 50 }, { columns: 1, rows: 3, split: 50 }, { columns: 2, rows: 3, split: 50 }];
-export const INSPIRATION = 'https://www.printables.com/model/376225-catch-all-trays-desk-organizer';
-export function download(data: Uint8Array | string, name: string, type: string) { const blob = new Blob([typeof data === 'string' ? data : new Uint8Array(data)], { type }); const url = URL.createObjectURL(blob); const a = document.createElement('a'); a.href = url; a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(url), 1000); }
-/**
- * Divider position field. A value inside the physical range commits as you type; while typing past it the draft is
- * kept, and on blur / Enter the closest valid position is committed (the same limit as a drag, reported the same way).
- */
+const ROUNDED_PRESETS: { id: FinishPreset; label: string }[] = [{ id: 'machined', label: 'Crisp' }, { id: 'standard', label: 'Standard' }, { id: 'soft', label: 'Soft' }];
+const ROD_PLACEMENTS: { id: RodPlacement; label: string }[] = [{ id: 'corners', label: 'Corners' }, { id: 'perimeter', label: 'Edges' }, { id: 'all', label: 'All' }];
+const PRESETS: { columns: number; rows: number; split: number; title: string }[] = [
+ { columns: 1, rows: 1, split: 50, title: 'Open (no dividers)' },
+ { columns: 2, rows: 1, split: 50, title: '1 vertical divider (2 columns)' },
+ { columns: 3, rows: 1, split: 50, title: '2 vertical dividers (3 columns)' },
+ { columns: 1, rows: 2, split: 50, title: '1 horizontal divider (2 rows)' },
+ { columns: 1, rows: 3, split: 50, title: '2 horizontal dividers (3 rows)' },
+ { columns: 2, rows: 2, split: 50, title: 'Grid (1 vertical + 1 horizontal)' },
+];
+
+export function download(data: Uint8Array | string, name: string, type: string) {
+ const blob = new Blob([typeof data === 'string' ? data : new Uint8Array(data)], { type });
+ const url = URL.createObjectURL(blob);
+ const a = document.createElement('a'); a.href = url; a.download = name; a.click();
+ setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
 function DividerField({ label, value, size, plan, onCommit, onLimit }: { label: string; value: number; size: number; plan: (mm: number) => DividerPlan; onCommit: (l: Layout) => void; onLimit: (message: string) => void }) {
  const [draft, setDraft] = useState<number | null>(null), box = useRef<HTMLDivElement>(null);
  const commit = (n: number) => { const p = plan(n); onCommit(p.layout); if (p.limit) onLimit(p.limit.message); setDraft(null); };
@@ -30,30 +39,107 @@ function DividerField({ label, value, size, plan, onCommit, onLimit }: { label: 
   if (!Number.isFinite(n)) { setDraft(n); return; }
   const p = plan(n);
   if (!p.limit && Math.abs(p.fraction * size - n) < 1e-6) { onCommit(p.layout); setDraft(null); }
-  else if (box.current?.contains(document.activeElement)) setDraft(n); // still typing
-  else commit(n); // label scrub: clamp now
+  else if (box.current?.contains(document.activeElement)) setDraft(n);
+  else commit(n);
  };
  return <div ref={box} onBlur={() => { if (draft !== null && Number.isFinite(draft)) commit(draft); else setDraft(null); }} onKeyDown={e => { if (e.key === 'Enter') (e.target as HTMLElement).blur?.(); }}>
-  <NumField label={label} value={draft ?? Number(value.toFixed(2))} min={0} step={0.5} hint="Divider center from the module's outer face; drag it in the 3D view too" onChange={change} />
+  <NumField label={label} value={draft ?? Number(value.toFixed(2))} min={0} step={0.5} onChange={change} />
  </div>;
 }
-const Section = ({ title, aside, children }: { title: string; aside?: React.ReactNode; children: React.ReactNode }) => <section className="section"><header className="section-head"><h3 className="micro">{title}</h3>{aside}</header>{children}</section>;
+
+function SpaceDividerField({ label, value, origin, plan, onCommit, onLimit }: { label: string; value: number; origin: number; plan: (pos: number) => SpaceDividerPlan; onCommit: (patch: Record<string, Layout>) => void; onLimit: (message: string) => void }) {
+ const [draft, setDraft] = useState<number | null>(null), box = useRef<HTMLDivElement>(null);
+ const commit = (n: number) => { const p = plan(origin + n); onCommit(p.layouts); if (p.limit) onLimit(p.limit.message); setDraft(null); };
+ const change = (n: number) => {
+  if (!Number.isFinite(n)) { setDraft(n); return; }
+  const p = plan(origin + n);
+  if (!p.limit && Math.abs((p.position - origin) - n) < 0.05) { onCommit(p.layouts); setDraft(null); }
+  else if (box.current?.contains(document.activeElement)) setDraft(n);
+  else commit(n);
+ };
+ return <div ref={box} onBlur={() => { if (draft !== null && Number.isFinite(draft)) commit(draft); else setDraft(null); }} onKeyDown={e => { if (e.key === 'Enter') (e.target as HTMLElement).blur?.(); }}>
+  <NumField label={label} value={draft ?? Number(value.toFixed(2))} min={0} step={0.5} onChange={change} />
+ </div>;
+}
+
+const Group = ({ title, aside, children }: { title: string; aside?: React.ReactNode; children: React.ReactNode }) => (
+ <section className="panel-group">
+  <header className="group-head"><h3>{title}</h3>{aside}</header>
+  {children}
+ </section>
+);
+
+/** Clean toggle row: shows child detail controls only while checked. */
+function ToggleOption({ label, meta, checked, disabled, onChange, children }: { label: string; meta?: string; checked: boolean; disabled?: boolean; onChange: (next: boolean) => void; children?: React.ReactNode }) {
+ return <div className="opt-block" data-open={checked || undefined}>
+  <label className="opt-row">
+   <span className="opt-text"><span>{label}</span>{meta && <small className="mono">{meta}</small>}</span>
+   <input type="checkbox" className="switch" checked={checked} disabled={disabled} onChange={e => onChange(e.target.checked)} />
+  </label>
+  {checked && children && <div className="opt-body">{children}</div>}
+ </div>;
+}
 
 export default function DesignView() {
- const { printer, settings, layouts, connection, color, setSettings, setLayouts, setConnection, setColor, choosePrinter, loadProject, tiles, errors: allErrors, invalid, plates, plateFill, project, theme, notify, undo, redo, projectName } = useAppState();
- const active = useViewActive(), [flash, setFlash] = useState(''), [scale, setScale] = useState('NTS');
- const [selected, setSelected] = useState('0-0'), [tab, setTab] = useState<'geometry' | 'joints' | 'printer'>('geometry');
+ const {
+  printer, settings, layouts, connection, color, openSeams, openJoint, upperLevels, rodConfig, activeLevel, setActiveLevel,
+  setSettings, setLayouts, setConnection, setOpenSeams, setOpenJoint, setUpperLevels, setRodConfig, setColor,
+  setLevelLayout, setLevelLayoutsAll, toggleLevelSeam, addLevel, removeLevel, updateUpperLevel, toggleUpperModule,
+  choosePrinter, loadProject, tiles, levelTiles, levels, rods, spaces, errors: allErrors, invalid, plates, plateFill, project, theme, notify, undo, redo, projectName, setJointTestOpen,
+ } = useAppState();
+ const active = useViewActive(), [flash, setFlash] = useState('');
+ const [selectedIds, setSelectedIds] = useState<string[]>(['0-0']);
  const [exportOpen, setExportOpen] = useState(false), [helpOpen, setHelpOpen] = useState(false), [exportScope, setExportScope] = useState('all');
- const input = useRef<HTMLInputElement>(null), list = useRef<HTMLDivElement>(null);
+ const input = useRef<HTMLInputElement>(null);
+
  const tileLimit = maxTileFor(printer);
- const current = tiles.find(t => t.id === selected) || tiles[0];
- const previewState = useRef({ settings: defaults, tiles: makeTiles(defaults), connection: defaultConnection });
- if (!invalid) previewState.current = { settings, tiles, connection };
- const compartments = tiles.reduce((n, t) => n + t.layout.rows * t.layout.columns, 0), volume = useMemo(() => invalid ? 0 : tiles.reduce((n, t) => n + tileVolume(t, settings, connection), 0) / 1000, [tiles, settings, connection, invalid]);
+ const activeTiles = levelTiles[activeLevel] || levelTiles[0] || [];
+ const activeSpaces = spaces[activeLevel] || [];
+ const activeLv = levels[activeLevel] || levels[0];
+ const activeSettings: Settings = activeLevel > 0 && activeLv ? { ...settings, height: activeLv.height } : settings;
+ // Selection always follows the wall-bounded cell (entire merged space if merged, else single tile).
+ const unitIdsFor = (id: string): string[] => {
+  const sp = activeSpaces.find(s => s.tileIds.includes(id));
+  return sp ? sp.tileIds : [id];
+ };
+ const selectedTiles = useMemo(() => {
+  const expanded = new Set<string>();
+  for (const id of selectedIds) {
+   if (!activeTiles.some(t => t.id === id)) continue;
+   for (const uid of unitIdsFor(id)) expanded.add(uid);
+  }
+  const found = activeTiles.filter(t => expanded.has(t.id));
+  if (found.length) return found;
+  if (!activeTiles.length) return [];
+  const firstUnit = new Set(unitIdsFor(activeTiles[0].id));
+  return activeTiles.filter(t => firstUnit.has(t.id));
+ }, [activeTiles, activeSpaces, selectedIds]);
+ const selectedSet = useMemo(() => new Set(selectedTiles.map(t => t.id)), [selectedTiles]);
+ const current = selectedTiles[0] || activeTiles[0];
+ const selectTile = (id: string, additive = false) => {
+  const unit = unitIdsFor(id);
+  if (!additive) { setSelectedIds(unit); return; }
+  setSelectedIds(prev => {
+   const cur = new Set<string>();
+   for (const x of prev) if (activeTiles.some(t => t.id === x)) for (const u of unitIdsFor(x)) cur.add(u);
+   if (!cur.size && current) for (const u of unitIdsFor(current.id)) cur.add(u);
+   const hasUnit = unit.every(u => cur.has(u));
+   if (hasUnit) {
+    if (cur.size <= unit.length) return [...cur];
+    for (const u of unit) cur.delete(u);
+    return [...cur];
+   }
+   for (const u of unit) cur.add(u);
+   return [...cur];
+  });
+ };
+ const previewState = useRef({ settings: defaults, tiles: makeTiles(defaults), connection: defaultConnection, openJoint: defaultOpenJoint, rods, levels });
+ if (!invalid) previewState.current = { settings, tiles, connection, openJoint, rods, levels };
+
+ const volume = useMemo(() => invalid ? 0 : tiles.reduce((n, t) => n + tileVolume(t, settings, connection, openJoint), 0) / 1000, [tiles, settings, connection, openJoint, invalid]);
+
  useEffect(() => { if (!exportOpen && !helpOpen) return; const listener = (e: KeyboardEvent) => { if (e.key === 'Escape') { setExportOpen(false); setHelpOpen(false); } }; window.addEventListener('keydown', listener); return () => window.removeEventListener('keydown', listener); }, [exportOpen, helpOpen]);
- // A drag released past a limit shows its reason in the status bar for a few seconds (the toast says it too).
  useEffect(() => { if (!flash) return; const timer = setTimeout(() => setFlash(''), 6000); return () => clearTimeout(timer); }, [flash]);
- // ⌘Z / Ctrl+Z undo, ⇧⌘Z / Ctrl+Y redo, while Design is the visible workspace. Text fields keep their own undo.
  useEffect(() => {
   if (!active || exportOpen || helpOpen) return;
   const onKey = (e: KeyboardEvent) => {
@@ -64,199 +150,781 @@ export default function DesignView() {
   };
   window.addEventListener('keydown', onKey); return () => window.removeEventListener('keydown', onKey);
  }, [active, exportOpen, helpOpen, undo, redo]);
- // Keep the selected row visible when a tray is picked in the 3D view (desktop panels scroll independently).
- // Scroll the list itself (scrollIntoView would also move the browser's sequential-focus start point to the row,
- // so the first Tab after load would skip the top bar and inspector).
- useEffect(() => {
-  const box = list.current, row = box?.querySelector<HTMLElement>('[aria-pressed="true"]');
-  if (!box || !row || box.scrollHeight <= box.clientHeight) return;
-  const top = row.getBoundingClientRect().top - box.getBoundingClientRect().top + box.scrollTop, bottom = top + row.offsetHeight;
-  if (top < box.scrollTop) box.scrollTop = top; else if (bottom > box.scrollTop + box.clientHeight) box.scrollTop = bottom - box.clientHeight;
- }, [current?.id]);
- // A preset finish (or a full-round top) follows wall, base and height edits; the last finishable design is the
- // reference while a field is mid-edit (empty or out of range).
+
  const finishRef = useRef(settings); if (finishable(settings)) finishRef.current = settings;
  const update = (key: keyof Settings, value: number) => setSettings(s => {
-  const next = { ...s, [key]: value, ...(['width', 'length', 'maxTile', 'gap', 'clearance'].includes(key) ? { columnWidths: undefined, rowLengths: undefined } : {}) };
+  const next = { ...s, [key]: value, ...(['width', 'length', 'maxTile', 'gap', 'clearance'].includes(key) ? { columnWidths: undefined, rowLengths: undefined, zoneWidths: undefined, zoneLengths: undefined, jointSplits: undefined } : {}) };
   return key === 'wall' || key === 'base' || key === 'height' ? { ...next, finish: followFinish(finishable(s) ? s : { ...finishRef.current, finish: s.finish }, next, tiles, connection) } : next;
  });
  const updateConnection = (value: Partial<Connection>) => { setConnection(c => ({ ...c, ...value })); if (value.type !== undefined || value.depth !== undefined) setSettings(s => ({ ...s, columnWidths: undefined, rowLengths: undefined })); };
- const grid = moduleGrid(settings, connection, printer), limits = axisLimits(settings, printer, connection), bed = bedLimits(printer);
- const bodyLimit = (axis: 'width' | 'length') => axis === 'width' ? grid.maxWidth : grid.maxLength;
- const setLayout = (next: Layout) => { if (current) setLayouts(l => ({ ...l, [current.id]: next })); };
- /** Every count whose compartments keep the minimum opening; the bound is physical, not a fixed cap. */
- const divisionOptions = (key: 'columns' | 'rows') => current ? Array.from({ length: Math.max(current.layout[key], Math.floor((key === 'columns' ? current.width : current.length) / (2 * settings.wall + 2)) + 1) }, (_, i) => i + 1).filter(n => n === current.layout[key] || layoutFits({ ...current, layout: withDivisions(current.layout, key === 'columns' ? 'x' : 'y', n) }, settings)) : [1];
- const customDividers = !!current && (current.layout.xs !== undefined || current.layout.ys !== undefined || current.layout.split !== undefined && current.layout.split !== 50 && current.layout.columns === 2);
- const flare = settings.flare ?? 0, flareInset = settings.height * Math.tan(Math.min(MAX_FLARE, Math.max(0, flare)) * Math.PI / 180);
- /** Joints per edge: every count that passes the edge-room and corner checks for the current modules. */
+ const updateOpenJoint = (value: Partial<OpenSeamJoint>) => { setOpenJoint(j => ({ ...j, ...value })); if (value.floorDepth !== undefined) setSettings(s => ({ ...s, columnWidths: undefined, rowLengths: undefined })); };
+ const updateRod = (value: Partial<RodConfig>) => setRodConfig(r => ({ ...r, ...value }));
+
+ const anyManualOpen = openSeams.length > 0 || upperLevels.some(u => u.openSeams.length > 0);
+ const rz = useMemo(() => resolveZones(settings, connection, printer, openJoint, anyManualOpen), [settings, connection, printer, openJoint, anyManualOpen]);
+ const anyOpenSeams = anyManualOpen || rz.hasAutoSplit;
+ const grid = moduleGrid(settings, connection, printer, anyOpenSeams ? openJoint.floorDepth : 0);
+ const baseTiles = levelTiles[0] || [];
+ const colsCount = baseTiles.filter(t => t.row === 0).length || grid.columns;
+ const rowsCount = baseTiles.filter(t => t.column === 0).length || grid.rows;
+ // Partition the selection into merged wall-bounded cells and standalone tiles.
+ const selectedGroups = useMemo(() => {
+  const spaceList: MergedSpace[] = [], seenSpace = new Set<string>(), standalone: Tile[] = [];
+  for (const t of selectedTiles) {
+   const sp = activeSpaces.find(s => s.tileIds.includes(t.id));
+   if (sp) { if (!seenSpace.has(sp.id)) { seenSpace.add(sp.id); spaceList.push(sp); } }
+   else standalone.push(t);
+  }
+  return { spaces: spaceList, standalone };
+ }, [activeSpaces, selectedTiles]);
+ const selectedUnitCount = selectedGroups.spaces.length + selectedGroups.standalone.length;
+ const multiSelect = selectedUnitCount > 1;
+ const totalUnitCount = activeSpaces.length + activeTiles.filter(t => !activeSpaces.some(sp => sp.tileIds.includes(t.id))).length;
+ const activeSpace = selectedGroups.spaces.length === 1 && selectedGroups.standalone.length === 0 ? selectedGroups.spaces[0] : undefined;
+ const currentSpace = activeSpace || (current ? activeSpaces.find(sp => sp.tileIds.includes(current.id)) : undefined);
+ const editCtx = useMemo(() => ({
+  settings: activeSettings, layouts: activeLv?.layouts || layouts, connection, printer, openJoint, openSeams, upperLevels, rodConfig,
+ }), [activeSettings, activeLv, layouts, connection, printer, openJoint, openSeams, upperLevels, rodConfig]);
+ const setLayout = (next: Layout) => {
+  if (!current) return;
+  if (!activeSpace) { setLevelLayout(activeLevel, current.id, next); return; }
+  const nextMap: Record<string, Layout> = { ...(activeLv?.layouts || {}), [current.id]: next };
+  const xChanged = JSON.stringify(next.xs) !== JSON.stringify(current.layout.xs);
+  const yChanged = JSON.stringify(next.ys) !== JSON.stringify(current.layout.ys);
+  for (const other of activeSpace.tiles) {
+   if (other.id === current.id) continue;
+   if (yChanged && Math.abs(other.y - current.y) < 1e-4 && Math.abs(other.length - current.length) < 1e-4 && other.layout.rows === next.rows && next.ys) {
+    nextMap[other.id] = { ...other.layout, ys: [...next.ys] };
+   }
+   if (xChanged && Math.abs(other.x - current.x) < 1e-4 && Math.abs(other.width - current.width) < 1e-4 && other.layout.columns === next.columns && next.xs) {
+    nextMap[other.id] = { ...other.layout, xs: [...next.xs] };
+   }
+  }
+  setLevelLayoutsAll(activeLevel, nextMap);
+ };
+ const applyToAllCells = () => {
+  const nx = activeSpace ? spaceDividerCount(activeSpace, 'x') : current ? current.layout.columns - 1 : 0;
+  const ny = activeSpace ? spaceDividerCount(activeSpace, 'y') : current ? current.layout.rows - 1 : 0;
+  const nextMap: Record<string, Layout> = { ...(activeLv?.layouts || {}) };
+  const mergedIds = new Set<string>();
+  for (const sp of activeSpaces) {
+   for (const tid of sp.tileIds) mergedIds.add(tid);
+   const p1 = divideMergedSpace(sp, 'x', nx, activeSettings, openJoint, nextMap, printer, connection);
+   const p2 = p1 && divideMergedSpace(sp, 'y', ny, activeSettings, openJoint, p1, printer, connection);
+   if (p2) Object.assign(nextMap, p2);
+  }
+  for (const t of activeTiles) {
+   if (mergedIds.has(t.id)) continue;
+   const next = withDivisions(withDivisions(t.layout, 'x', nx + 1), 'y', ny + 1);
+   if (layoutFits({ ...t, layout: next }, activeSettings)) nextMap[t.id] = next;
+  }
+  setLevelLayoutsAll(activeLevel, nextMap);
+  notify(`Applied to all cells on L${activeLevel + 1}.`);
+ };
+ const applyDividersToSelection = (axis: 'x' | 'y', count: number) => {
+  if (!selectedTiles.length) return;
+  const nextMap: Record<string, Layout> = { ...(activeLv?.layouts || {}) };
+  let applied = 0;
+  for (const sp of selectedGroups.spaces) {
+   const patch = divideMergedSpace(sp, axis, count, activeSettings, openJoint, nextMap, printer);
+   if (patch) { Object.assign(nextMap, patch); applied++; }
+  }
+  for (const t of selectedGroups.standalone) {
+   const next = withDivisions(t.layout, axis, count + 1);
+   if (layoutFits({ ...t, layout: next }, activeSettings)) { nextMap[t.id] = next; applied++; }
+  }
+  if (applied) setLevelLayoutsAll(activeLevel, nextMap);
+ };
+ const applyPresetToSelection = (columns: number, rows: number, split: number) => {
+  if (!selectedTiles.length) return;
+  const nextMap: Record<string, Layout> = { ...(activeLv?.layouts || {}) };
+  let applied = 0;
+  for (const sp of selectedGroups.spaces) {
+   const p1 = divideMergedSpace(sp, 'x', columns - 1, activeSettings, openJoint, nextMap, printer);
+   const p2 = p1 && divideMergedSpace(sp, 'y', rows - 1, activeSettings, openJoint, p1, printer);
+   if (p2) { Object.assign(nextMap, p2); applied++; }
+  }
+  for (const t of selectedGroups.standalone) {
+   const next = { columns, rows, split };
+   if (layoutFits({ ...t, layout: next }, activeSettings)) { nextMap[t.id] = next; applied++; }
+  }
+  if (applied) setLevelLayoutsAll(activeLevel, nextMap);
+ };
+ const spaceHasOffCenterJoint = (space: MergedSpace) => {
+  const cols = [...new Set(space.tiles.map(t => t.zoneCol ?? t.column))];
+  const rows = [...new Set(space.tiles.map(t => t.zoneRow ?? t.row))];
+  if (rz.jointSeams.some(js => js.custom && (js.axis === 'x' ? cols.includes(js.zoneIndex) : rows.includes(js.zoneIndex)))) return true;
+  if (cols.length > 1) {
+   const avg = cols.reduce((n, i) => n + (rz.zonesX[i] ?? 0), 0) / cols.length;
+   if (cols.some(i => Math.abs((rz.zonesX[i] ?? 0) - avg) > 0.05)) return true;
+  }
+  if (rows.length > 1) {
+   const avg = rows.reduce((n, i) => n + (rz.zonesY[i] ?? 0), 0) / rows.length;
+   if (rows.some(i => Math.abs((rz.zonesY[i] ?? 0) - avg) > 0.05)) return true;
+  }
+  return false;
+ };
+ const centerSpaceJoint = (space: MergedSpace) => {
+  const cols = [...new Set(space.tiles.map(t => t.zoneCol ?? t.column))];
+  const rows = [...new Set(space.tiles.map(t => t.zoneRow ?? t.row))];
+  setSettings(s => {
+   let nextSplits = s.jointSplits ? { ...s.jointSplits } : undefined;
+   if (nextSplits) {
+    for (const c of cols) delete nextSplits[`x:${c}`];
+    for (const r of rows) delete nextSplits[`y:${r}`];
+    if (!Object.keys(nextSplits).length) nextSplits = undefined;
+   }
+   let nextZonesX = s.zoneWidths, nextZonesY = s.zoneLengths;
+   if (cols.length > 1) {
+    const avg = cols.reduce((n, i) => n + (rz.zonesX[i] ?? 0), 0) / cols.length;
+    if (cols.some(i => Math.abs((rz.zonesX[i] ?? 0) - avg) > 0.05)) nextZonesX = rz.zonesX.map((v, i) => cols.includes(i) ? avg : v);
+   }
+   if (rows.length > 1) {
+    const avg = rows.reduce((n, i) => n + (rz.zonesY[i] ?? 0), 0) / rows.length;
+    if (rows.some(i => Math.abs((rz.zonesY[i] ?? 0) - avg) > 0.05)) nextZonesY = rz.zonesY.map((v, i) => rows.includes(i) ? avg : v);
+   }
+   return {
+    ...s,
+    jointSplits: nextSplits,
+    ...(nextZonesX !== s.zoneWidths ? { zoneWidths: nextZonesX, columnWidths: undefined } : {}),
+    ...(nextZonesY !== s.zoneLengths ? { zoneLengths: nextZonesY, rowLengths: undefined } : {}),
+   };
+  });
+  notify('Joint seam centered.');
+ };
+ const evenlyDivideSelection = () => {
+  const nextMap: Record<string, Layout> = { ...(activeLv?.layouts || {}) };
+  let applied = 0;
+  for (const sp of selectedGroups.spaces) {
+   const nx = spaceDividerCount(sp, 'x'), ny = spaceDividerCount(sp, 'y');
+   const p1 = divideMergedSpace(sp, 'x', nx, activeSettings, openJoint, nextMap, printer);
+   const p2 = p1 && divideMergedSpace(sp, 'y', ny, activeSettings, openJoint, p1, printer);
+   if (p2) { Object.assign(nextMap, p2); applied++; }
+  }
+  for (const t of selectedGroups.standalone) {
+   const next = withDivisions(withDivisions(t.layout, 'x', t.layout.columns), 'y', t.layout.rows);
+   if (layoutFits({ ...t, layout: next }, activeSettings)) { nextMap[t.id] = next; applied++; }
+  }
+  if (applied) setLevelLayoutsAll(activeLevel, nextMap);
+  // If multiple selected tiles span uneven columns/rows outside a single merged space, also equalize those selected zones
+  if (multiSelect && !activeSpace) {
+   const selCols = [...new Set(selectedTiles.map(t => t.zoneCol ?? t.column))];
+   const selRows = [...new Set(selectedTiles.map(t => t.zoneRow ?? t.row))];
+   let nextZonesX: number[] | undefined, nextZonesY: number[] | undefined;
+   if (selCols.length > 1) {
+    const avg = selCols.reduce((n, i) => n + (rz.zonesX[i] ?? 0), 0) / selCols.length;
+    if (selCols.some(i => Math.abs((rz.zonesX[i] ?? 0) - avg) > 0.05)) nextZonesX = rz.zonesX.map((v, i) => selCols.includes(i) ? avg : v);
+   }
+   if (selRows.length > 1) {
+    const avg = selRows.reduce((n, i) => n + (rz.zonesY[i] ?? 0), 0) / selRows.length;
+    if (selRows.some(i => Math.abs((rz.zonesY[i] ?? 0) - avg) > 0.05)) nextZonesY = rz.zonesY.map((v, i) => selRows.includes(i) ? avg : v);
+   }
+   if (nextZonesX || nextZonesY) {
+    setSettings(s => ({
+     ...s,
+     ...(nextZonesX ? { zoneWidths: nextZonesX, columnWidths: undefined } : {}),
+     ...(nextZonesY ? { zoneLengths: nextZonesY, rowLengths: undefined } : {}),
+    }));
+   }
+  }
+  notify(activeSpace ? 'Dividers evenly spaced across merged cell.' : multiSelect ? `Evenly divided ${selectedUnitCount} cells.` : 'Dividers evenly spaced.');
+ };
+ const resetEvenGrid = () => {
+  setSettings(s => ({ ...s, columnWidths: undefined, rowLengths: undefined, zoneWidths: undefined, zoneLengths: undefined, jointSplits: undefined }));
+  notify('Grid and joint seams evenly spaced.');
+ };
+ const selectionInternalSeams = useMemo(() => {
+  if (!multiSelect) return { closed: [] as string[], open: [] as string[] };
+  const closed: string[] = [], open: string[] = [];
+  for (const t of selectedTiles) {
+   if (t.edges?.right && selectedSet.has(`${t.row}-${t.column + 1}`) && !t.autoOpenEdges?.right) {
+    const k = seamKey('x', t.row, t.column);
+    if (t.openEdges?.right) open.push(k); else closed.push(k);
+   }
+   if (t.edges?.back && selectedSet.has(`${t.row + 1}-${t.column}`) && !t.autoOpenEdges?.back) {
+    const k = seamKey('y', t.row, t.column);
+    if (t.openEdges?.back) open.push(k); else closed.push(k);
+   }
+  }
+  return { closed, open };
+ }, [multiSelect, selectedTiles, selectedSet]);
+ const setSelectionSeams = (keys: string[], openState: boolean) => {
+  if (!keys.length) return;
+  if (openState && (settings.flare ?? 0) > 0) setSettings(s => ({ ...s, flare: 0 }));
+  const updateList = (list: string[]) => {
+   const set = new Set(list);
+   for (const k of keys) if (openState) set.add(k); else set.delete(k);
+   return [...set].sort();
+  };
+  if (activeLevel === 0) setOpenSeams(updateList);
+  else updateUpperLevel(activeLevel, { openSeams: updateList(activeLv?.openSeams || []) });
+ };
+
+ const toggleSeam = (seam: string) => {
+  if ((settings.flare ?? 0) > 0 && !activeLv?.openSeams.includes(seam)) {
+   setSettings(s => ({ ...s, flare: 0 }));
+   notify('Wall flare turned off for merged seam.');
+  }
+  toggleLevelSeam(activeLevel, seam);
+ };
+
+ const divisionOptions = (key: 'columns' | 'rows') => {
+  const axis = key === 'columns' ? 'x' : 'y';
+  if (!selectedTiles.length) return [1];
+  const dims = [
+   ...selectedGroups.spaces.map(sp => axis === 'x' ? sp.width : sp.length),
+   ...selectedGroups.standalone.map(t => axis === 'x' ? t.width : t.length),
+  ];
+  const curVals = [
+   ...selectedGroups.spaces.map(sp => spaceDividerCount(sp, axis)),
+   ...selectedGroups.standalone.map(t => t.layout[key] - 1),
+  ];
+  const maxDiv = Math.min(12, Math.max(...curVals, Math.floor(Math.max(...dims) / (2 * settings.wall + 2))));
+  const opts: number[] = [];
+  const activeCur = activeSpace ? spaceDividerCount(activeSpace, axis) : (current?.layout[key] ?? 1) - 1;
+  for (let d = 0; d <= maxDiv; d++) {
+   const fits = d === activeCur
+    || selectedGroups.spaces.some(sp => !!divideMergedSpace(sp, axis, d, activeSettings, openJoint, activeLv?.layouts, printer, connection))
+    || selectedGroups.standalone.some(t => layoutFits({ ...t, layout: withDivisions(t.layout, axis, d + 1) }, activeSettings));
+   if (fits) opts.push(d + 1);
+  }
+  return opts.length ? opts : [1];
+ };
+ const isCustomLayout = (t: Tile) => t.layout.xs !== undefined || t.layout.ys !== undefined || t.layout.split !== undefined && t.layout.split !== 50 && t.layout.columns === 2;
+ const isSpaceCustom = (sp: MergedSpace) => {
+  const nx = spaceDividerCount(sp, 'x'), ny = spaceDividerCount(sp, 'y');
+  if (!nx && !ny) return false;
+  const p1 = divideMergedSpace(sp, 'x', nx, activeSettings, openJoint, activeLv?.layouts, printer);
+  const exp = p1 && divideMergedSpace(sp, 'y', ny, activeSettings, openJoint, p1, printer);
+  if (!exp) return true;
+  return sp.tiles.some(t => {
+   const target = exp[t.id];
+   if (!target) return false;
+   const eTile: Tile = { ...t, layout: target };
+   for (const axis of ['x', 'y'] as const) {
+    const a = dividerPositions(t, axis), b = dividerPositions(eTile, axis);
+    if (a.length !== b.length || a.some((v, i) => Math.abs(v - b[i]) > 0.15)) return true;
+   }
+   return false;
+  });
+ };
+ const customDividers = useMemo(
+  () => selectedGroups.spaces.some(isSpaceCustom) || selectedGroups.standalone.some(isCustomLayout),
+  [selectedGroups, activeSettings, openJoint, activeLv, printer],
+ );
+ const hasUnevenGrid = !!(settings.zoneWidths || settings.zoneLengths || settings.columnWidths || settings.rowLengths || rz.hasCustomJointSplits);
+ const hasSelectionDividers = activeSpace
+  ? spaceDividerCount(activeSpace, 'x') > 0 || spaceDividerCount(activeSpace, 'y') > 0
+  : selectedTiles.some(t => t.layout.columns > 1 || t.layout.rows > 1);
+ const activeSpaceJoints = useMemo(() => {
+  if (!activeSpace) return [];
+  const cols = new Set(activeSpace.tiles.map(t => t.zoneCol ?? t.column));
+  const rows = new Set(activeSpace.tiles.map(t => t.zoneRow ?? t.row));
+  return rz.jointSeams.filter(js => js.axis === 'x' ? cols.has(js.zoneIndex) : rows.has(js.zoneIndex));
+ }, [activeSpace, rz.jointSeams]);
+ const flare = settings.flare ?? 0;
+
  const countOptions = useMemo(() => {
   if (connection.type === 'none' || !tiles.length) return [connection.count];
   const ok: number[] = [];
-  for (let n = 1; n <= 200 && !connectionErrors(settings, { ...connection, count: n }, tiles, printer).length; n++) ok.push(n);
+  for (let n = 1; n <= 200 && !connectionErrors(settings, { ...connection, count: n }, baseTiles, printer).length; n++) ok.push(n);
   return ok.includes(connection.count) ? ok : [...ok, connection.count].sort((a, b) => a - b);
- }, [settings, connection, tiles, printer]);
+ }, [settings, connection, tiles, baseTiles, printer]);
+
  const resizeModule = (axis: 'width' | 'length', value: number) => {
   if (!current) return;
-  const group = axis === 'width' ? tiles.filter(t => t.row === 0) : tiles.filter(t => t.column === 0);
-  const idx = axis === 'width' ? current.column : current.row;
-  const total = group.reduce((n, t) => n + t[axis], 0);
-  const sizes = group.map((_, i) => i === idx ? value : (total - value) / (group.length - 1));
-  if (sizes.some(n => !Number.isFinite(n) || n < 20 - 0.001 || n > bodyLimit(axis) + 0.001)) return;
-  setSettings(s => ({ ...s, [axis === 'width' ? 'columnWidths' : 'rowLengths']: sizes }));
+  const zones = axis === 'width' ? rz.zonesX : rz.zonesY;
+  const idx = axis === 'width' ? (current.zoneCol ?? current.column) : (current.zoneRow ?? current.row);
+  if (zones.length < 2) return;
+  const total = zones.reduce((n, v) => n + v, 0);
+  const sizes = zones.map((_, i) => i === idx ? value : (total - value) / (zones.length - 1));
+  if (sizes.some(n => !Number.isFinite(n) || n < 20 - 0.001)) return;
+  const zoneKey = axis === 'width' ? 'zoneWidths' : 'zoneLengths';
+  const colKey = axis === 'width' ? 'columnWidths' : 'rowLengths';
+  const nextRz = resolveZones({ ...settings, [zoneKey]: sizes, [colKey]: undefined }, connection, printer, openJoint, anyManualOpen);
+  setSettings(s => ({ ...s, [zoneKey]: sizes, [colKey]: undefined, ...(nextRz.hasAutoSplit && (s.flare ?? 0) > 0 ? { flare: 0 } : {}) }));
  };
  const sizeRange = (axis: 'width' | 'length') => {
-  const group = axis === 'width' ? tiles.filter(t => t.row === 0) : tiles.filter(t => t.column === 0);
-  const total = group.reduce((n, t) => n + t[axis], 0), count = group.length;
-  return { min: Math.ceil(Math.max(20, total - (count - 1) * bodyLimit(axis)) * 10) / 10, max: Math.floor(Math.min(bodyLimit(axis), total - (count - 1) * 20) * 10) / 10, count };
+  const zones = axis === 'width' ? rz.zonesX : rz.zonesY;
+  const idx = axis === 'width' ? (current?.zoneCol ?? 0) : (current?.zoneRow ?? 0);
+  const total = zones.reduce((n, v) => n + v, 0), count = zones.length;
+  const curVal = zones[idx] ?? (current?.[axis] ?? 20);
+  const pieces = (axis === 'width' ? rz.piecesX[idx] : rz.piecesY[idx]) ?? 1;
+  return { min: 20, max: Math.max(20, Math.floor((total - (count - 1) * 20) * 10) / 10), count, value: curVal, pieces };
  };
+
  const saveProject = () => { download(JSON.stringify(project, null, 2), `${projectName.trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'my-drawer'}.slotly.json`, 'application/json'); notify('Project saved.'); };
- const importProject = async (file: File) => { try { loadProject(parseProject(JSON.parse(await file.text()))); setSelected('0-0'); notify('Project opened.'); } catch { notify('Could not open this file. Choose a valid Slotly project.', 'error'); } };
- const startFresh = () => { setSettings(printerErrors(printer).length ? defaults : { ...defaults, maxTile: tileLimit }); setLayouts({}); setConnection(defaultConnection); setSelected('0-0'); notify('Default dimensions restored.'); };
+ const importProject = async (file: File) => { try { loadProject(parseProject(JSON.parse(await file.text()))); setSelectedIds(['0-0']); notify('Project opened.'); } catch { notify('Could not open this file. Choose a valid Slotly project.', 'error'); } };
+ const startFresh = () => {
+  setSettings(printerErrors(printer).length ? defaults : { ...defaults, maxTile: tileLimit });
+  setLayouts({}); setConnection(defaultConnection);
+  setOpenSeams([]); setOpenJoint(defaultOpenJoint);
+  setUpperLevels([]); setRodConfig(defaultRodConfig);
+  setActiveLevel(0); setSelectedIds(['0-0']);
+  notify('Reset to defaults.');
+ };
  const exportFiles = () => {
   if (allErrors.length || !current) return;
-  const name = (t: Tile) => `module-${pad(t.index + 1)}_${mm(t.width)}x${mm(t.length)}x${settings.height}mm.stl`;
-  if (exportScope === 'selected') download(binarySTL(current, settings, connection), name(current), 'model/stl');
-  else download(printPack(plates, tiles, settings, connection, project, printer), printPackName(printer), 'application/zip');
+  const lvTag = levels.length > 1 ? `L${activeLevel + 1}-` : '';
+  const name = (t: Tile) => `${lvTag}module-${pad(t.index + 1)}_${mm(t.width)}x${mm(t.length)}x${t.height ?? settings.height}mm.stl`;
+  if (exportScope === 'selected') download(binarySTL(current, settings, connection, openJoint), name(current), 'model/stl');
+  else download(printPack(plates, tiles, settings, connection, project, printer, openJoint, rods, rodConfig), printPackName(printer), 'application/zip');
   setExportOpen(false); notify(exportScope === 'all' ? `${plates.length} print ${plates.length === 1 ? 'plate' : 'plates'} downloaded.` : 'Module STL downloaded.');
  };
- const columns = tiles.filter(t => t.row === 0).length, joints = jointCount(tiles, connection);
- const heightMax = Number.isFinite(settings.drawerHeight) ? Math.min(settings.drawerHeight - 1, printer.height) : printer.height;
- /** Icon corner radius: the finish's corner to the icon's scale, at least 1.5 px so a rounded module reads as rounded. */
- const corner = resolveFinish(settings).corner, iconRadius = (w: number, l: number) => corner > 0 ? Math.min(8, Math.max(1.5, corner / Math.min(w, l) * 20)) : 0;
- const tallest = tiles.length ? tiles.reduce((a, t) => t.width * t.length > a.width * a.length ? t : a) : { width: limits.x, length: limits.y };
 
- const geometryTab = <>
-  <Section title="Drawer" aside={<span className="section-aside mono">inside</span>}>
-   <DimField label="Width" value={settings.width} min={20} max={2000} grow onChange={n => update('width', n)} />
-   <DimField label="Length" value={settings.length} min={20} max={2000} grow onChange={n => update('length', n)} />
-   <DimField label="Internal height" value={settings.drawerHeight} min={6} max={500} grow onChange={n => update('drawerHeight', n)} />
-  </Section>
-  <Section title="Organizer">
-   <DimField label="Organizer height" value={settings.height} min={5} max={heightMax} onChange={n => update('height', n)}><HeightBudget height={settings.height} drawer={settings.drawerHeight} printer={printer} /></DimField>
-   <NumField label="Wall thickness" value={settings.wall} min={0.8} step={0.2} onChange={n => update('wall', n)} />
-   <NumField label="Base thickness" value={settings.base} min={0.6} step={0.2} onChange={n => update('base', n)} />
-  </Section>
-  <Section title="Perimeter" aside={<span className="section-aside mono">{flare ? `${fmt(flare)}° flare` : 'vertical'}</span>}>
-   <DimField label="Flare angle" value={flare} min={0} max={MAX_FLARE} step={0.5} unit="°" onChange={n => update('flare', n)} />
-   <FlareSection settings={settings} />
-   <p className="readout-note">Every drawer-facing wall leans out by this angle. The top keeps its footprint; the base steps in {fmt(Number.isFinite(flareInset) ? flareInset : 0)} mm. Over {MAX_FLARE}° the overhang needs supports.</p>
-  </Section>
-  <Section title="Finish" aside={<span className="section-aside mono">{finishName(settings, previewState.current.tiles, connection)}</span>}>
-   <FinishPanel settings={settings} setSettings={setSettings} tiles={previewState.current.tiles} connection={connection} onLimit={setFlash} />
-  </Section>
-  <Section title="Fit">
-   <NumField label="Edge clearance" value={settings.clearance} min={0} step={0.2} onChange={n => update('clearance', n)} hint="Gap to the drawer wall on each side" />
-   <NumField label="Module gap" value={settings.gap} min={0} step={0.1} onChange={n => update('gap', n)} hint="Space between neighboring trays" />
-   <DimField label="Maximum tile size" value={settings.maxTile} min={20} max={tileLimit} step={1} onChange={n => update('maxTile', n)} />
-   <Footprint settings={settings} tiles={tiles} limits={limits} bed={bed} printer={printer} />
-  </Section>
-  <Section title="Material" aside={<span className="section-aside">{COLORS.find(c => c.hex === color)?.name}</span>}>
-   <div className="swatches" role="group" aria-label="Preview material">{COLORS.map(c => <button key={c.hex} title={`${c.name} · ${c.hex}`} aria-label={c.name} aria-pressed={color === c.hex} style={{ '--swatch': c.hex } as React.CSSProperties} onClick={() => setColor(c.hex)}><i /><span>{c.name}</span></button>)}</div>
-   <p className="readout-note">Display only. Select the real filament in the slicer.</p>
-  </Section>
- </>;
- const jointsTab = <>
-  <Section title="Connection" aside={connection.type !== 'none' ? <span className="section-aside mono">{joints} joints</span> : undefined}>
-   <div className="radio-list" role="radiogroup" aria-label="Connection type">{JOINTS.map(c => <button key={c.type} role="radio" aria-checked={connection.type === c.type} className="radio-row" onClick={() => updateConnection({ ...defaultConnection, type: c.type })}><span className="radio" /><span><strong>{c.title}</strong><small>{c.description}</small></span></button>)}</div>
-  </Section>
-  {connection.type !== 'none' ? <Section title="Joint">
-   <div className="joint-sketch"><svg viewBox="0 0 220 96" aria-label={connection.type === 'dovetail' ? 'Dovetail tab and matching recessed socket' : 'Straight tongue and matching slot'}><DrawingDefs id="joint" /><path className="js-socket" d={connection.type === 'dovetail' ? 'M110 18H190V78H110V62L134 70V26L110 34Z' : 'M110 18H190V78H110V64H134V32H110Z'} /><path className="js-tab" fill="url(#joint-hatch)" d={connection.type === 'dovetail' ? 'M30 18H100V36H110L130 30V66L110 60H100V78H30Z' : 'M30 18H100V36H130V60H100V78H30Z'} /><text x="64" y="91" textAnchor="middle">tab</text><text x="160" y="91" textAnchor="middle">socket</text></svg></div>
-   <NumField label="Joint width" value={connection.width} min={JOINT_LIMITS.width.min} step={0.5} onChange={n => updateConnection({ width: n })} />
-   <NumField label="Joint depth" value={connection.depth} min={JOINT_LIMITS.depth.min} step={0.2} onChange={n => updateConnection({ depth: n })} />
-   <div className="field"><label className="field-label static" htmlFor="joint-count">Joints per edge</label><select id="joint-count" className="select" aria-label="Joints per shared edge" value={connection.count} onChange={e => updateConnection({ count: +e.target.value })}>{countOptions.map(n => <option key={n} value={n}>{n}</option>)}</select></div>
-   <NumField label="Fit clearance" value={connection.tolerance} min={JOINT_LIMITS.tolerance.min} step={0.05} onChange={n => updateConnection({ tolerance: n })} hint="Gap between tab and socket" />
-   <ol className="notes"><li>Tabs and sockets print as part of each tray. Lower a neighbor vertically to join.</li><li>More clearance, looser fit. Print two modules first to check.</li><li>Original Slotly joints. Catch-All compatibility is not assumed.</li></ol>
-  </Section> : <p className="empty-note">Every module prints as one closed tray. Joints are optional.</p>}
- </>;
- const printerTab = <>
-  <Section title="Printer" aside={<span className="section-aside mono">{printerLabel(printer)}</span>}>
-   <div className="printer-list" role="radiogroup" aria-label="Printer">
-    {PRINTERS.map(p => <button key={p.id} role="radio" aria-checked={printer.id === p.id} className="printer-row" onClick={() => choosePrinter(p)}><span className="radio" /><span className="printer-name">{p.name}</span><span className="mono">{p.width}×{p.length}×{p.height}</span></button>)}
-    <button role="radio" aria-checked={printer.id === 'custom'} className="printer-row" onClick={() => printer.id !== 'custom' && choosePrinter(customPrinter(printer.width, printer.length, printer.height))}><span className="radio" /><span className="printer-name">Custom printer…</span><span className="mono">{printer.id === 'custom' ? `${fmt(printer.width)}×${fmt(printer.length)}×${fmt(printer.height)}` : 'W×L×H'}</span></button>
-   </div>
-   {printer.id === 'custom' && <div className="printer-custom">{(['width', 'length', 'height'] as const).map(k => <NumField key={k} label={`Build ${k}`} value={printer[k]} min={50} onChange={n => choosePrinter({ ...printer, [k]: n })} />)}</div>}
-  </Section>
-  <Section title="Build volume">
-   <BuildVolume printer={printer} height={settings.height} tile={tallest} />
-   <div className="kv"><span>Largest tile</span><span className="mono">{fmt(bed.short)} × {fmt(bed.long)}<i className="u">mm</i></span></div>
-   <div className="kv"><span>Organizer height</span><span className="mono">{fmt(settings.height)} / {fmt(printer.height)}<i className="u">mm Z</i></span></div>
-   <p className="readout-note">The printer is the only size limit. Any drawer is divided into modules that fit this bed.</p>
-  </Section>
- </>;
+ const joints = jointCount(tiles, connection), totalOpenSeams = openSeamCount(tiles);
+ const stackH = totalStackHeight(levels);
+ const heightMax = Number.isFinite(settings.drawerHeight) ? Math.min(settings.drawerHeight - 1, printer.height) : printer.height;
+ const corner = resolveFinish(settings).corner, iconRadius = (w: number, l: number) => corner > 0 ? Math.min(7, Math.max(1.5, corner / Math.min(w, l) * 20)) : 0;
+ const activeFinish = finishName(settings, previewState.current.tiles, connection);
+ const roundedOn = activeFinish !== 'sharp';
+ const jointsOn = connection.type !== 'none';
+ const flareOn = flare > 0;
+ const canFlare = levels.length === 1 && !anyOpenSeams;
+
+ const rodSummaryLine = useMemo(() => {
+  if (!rods.length) return '';
+  return [...new Set(rods.map(r => r.levelBelow))].map(lv => {
+   const rs = rods.filter(x => x.levelBelow === lv);
+   return `${rs.length} × Ø${fmt(rs[0].diameter)} × ${fmt(rs[0].length)} mm`;
+  }).join(' · ');
+ }, [rods]);
+
+ const handleSelect3D = (id: string, level?: number, additive = false) => {
+  if (level !== undefined && level !== activeLevel) {
+   setActiveLevel(level);
+   setSelectedIds([id]);
+   return;
+  }
+  selectTile(id, additive);
+ };
+
+ const setUpperCoverage = (mode: 'full' | 'back' | 'left') => {
+  if (activeLevel <= 0) return;
+  const prevIds = new Set((levelTiles[activeLevel - 1] || []).map(t => t.id));
+  const excl: string[] = [];
+  for (let r = 0; r < rowsCount; r++) for (let c = 0; c < colsCount; c++) {
+   const id = `${r}-${c}`;
+   if (!prevIds.has(id)) { excl.push(id); continue; }
+   if (mode === 'back' && r < Math.floor(rowsCount / 2)) excl.push(id);
+   if (mode === 'left' && c >= Math.ceil(colsCount / 2)) excl.push(id);
+  }
+  updateUpperLevel(activeLevel, { excluded: excl.length ? excl : undefined });
+ };
+
+ const activeTileByRC = useMemo(() => new Map(activeTiles.map(t => [`${t.row}-${t.column}`, t])), [activeTiles]);
+ const prevLevelIds = useMemo(() => new Set((activeLevel > 0 ? levelTiles[activeLevel - 1] || [] : []).map(t => t.id)), [activeLevel, levelTiles]);
+ const avgFill = plateFill.length ? Math.round((plateFill.reduce((a, b) => a + b, 0) / plateFill.length) * 100) : 0;
 
  return <>
   <TopbarSlot>
-   <span className="crumb mono" title={`Drawer inside dimensions: ${fmt(settings.width)} × ${fmt(settings.length)} × ${fmt(settings.drawerHeight)} mm`}><span>Drawer</span><i>/</i><b>{fmt(settings.width)} × {fmt(settings.length)} × {fmt(settings.drawerHeight)}<i className="u">mm</i></b></span>
    <nav className="topbar-actions" aria-label="Design actions">
-    <button className="btn ghost hide-sm" onClick={() => setHelpOpen(true)}>Guide</button>
-    <span className="divider" />
-    <button className="btn ghost" title="Open a saved project" onClick={() => input.current?.click()}>Open</button>
+    <button className="btn ghost" title="Quick guide" onClick={() => setHelpOpen(true)}>Guide</button>
+    <button className="btn ghost" title="Open project" onClick={() => input.current?.click()}>Open</button>
     <input type="file" ref={input} hidden accept=".json" onChange={e => { const f = e.target.files?.[0]; if (f) void importProject(f); e.target.value = ''; }} />
     <button className="btn secondary" title="Save project" onClick={saveProject} disabled={invalid}>Save</button>
-    <button className="btn primary" onClick={() => setExportOpen(true)} disabled={invalid}>Export <span className="arrow">→</span></button>
+    <button className="btn secondary" title="Print compact tolerance test coupons for your joints" onClick={() => setJointTestOpen(true)}>Test joints</button>
+    <button className="btn primary" onClick={() => setExportOpen(true)} disabled={invalid}>Export</button>
    </nav>
   </TopbarSlot>
 
+  {/* ── Left panel: Essential dimensions + toggle-driven options (collapsed by default) ── */}
   <aside className="inspector" aria-label="Design settings">
-   <div className="tabs" role="tablist" aria-label="Settings">{([['geometry', 'Geometry'], ['joints', 'Joints'], ['printer', 'Printer']] as const).map(([id, name]) => <button key={id} role="tab" aria-selected={tab === id} className="tab" onClick={() => setTab(id)}>{name}{id === 'joints' && connection.type !== 'none' && <i className="tab-dot" />}</button>)}</div>
-   <div className="panel-scroll" role="tabpanel">{tab === 'geometry' ? geometryTab : tab === 'joints' ? jointsTab : printerTab}</div>
-   <footer className="inspector-foot"><button className="btn ghost small" onClick={startFresh}>Start fresh</button><a className="link-muted" href={INSPIRATION} target="_blank" rel="noreferrer">Inspiration ↗</a><button className="btn ghost small show-sm" onClick={() => setHelpOpen(true)}>Guide</button></footer>
+   <div className="panel-scroll">
+    <Group title="Drawer">
+     <DimField label="Width" value={settings.width} min={20} max={2000} grow onChange={n => update('width', n)} />
+     <DimField label="Length" value={settings.length} min={20} max={2000} grow onChange={n => update('length', n)} />
+     <DimField label="Depth" value={settings.drawerHeight} min={6} max={500} grow onChange={n => update('drawerHeight', n)} />
+     <div className="field">
+      <label className="field-label static" htmlFor="printer-select">Printer</label>
+      <select id="printer-select" className="select wide" value={printer.id} onChange={e => {
+       const id = e.target.value;
+       if (id === 'custom') choosePrinter(customPrinter(printer.width, printer.length, printer.height));
+       else { const p = PRINTERS.find(x => x.id === id); if (p) choosePrinter(p); }
+      }}>
+       {PRINTERS.map(p => <option key={p.id} value={p.id}>{p.name} ({p.width}×{p.length})</option>)}
+       <option value="custom">Custom…</option>
+      </select>
+     </div>
+     {printer.id === 'custom' && <div className="sub-box">
+      {(['width', 'length', 'height'] as const).map(k => <NumField key={k} label={`Bed ${k}`} value={printer[k]} min={50} onChange={n => choosePrinter({ ...printer, [k]: n })} />)}
+     </div>}
+    </Group>
+
+    <Group title={levels.length > 1 ? 'Layers' : 'Height'} aside={<span className="group-aside mono">{fmt(stackH)} / {fmt(settings.drawerHeight - 1)} mm</span>}>
+     {levels.length === 1 ? (
+      <DimField label="Tray height" value={settings.height} min={5} max={heightMax} step={1} onChange={n => update('height', n)} />
+     ) : (
+      <div className="level-stack-list">
+       {levels.map((lv, i) => <div key={lv.id} className={`level-card${activeLevel === i ? ' active' : ''}`}>
+        <div className="level-card-head">
+         <button type="button" className="level-pick" onClick={() => setActiveLevel(i)}>
+          <span className="mono level-badge">L{i + 1}</span>
+          <span>{i === 0 ? 'Base' : `Layer ${i + 1}`}</span>
+          <span className="mono dim">{fmt(lv.height)} mm</span>
+         </button>
+         {i > 0 && <button type="button" className="icon-btn small" title={`Delete Layer ${i + 1}`} aria-label={`Delete Layer ${i + 1}`} onClick={() => { removeLevel(i); notify(`Layer ${i + 1} removed.`); }}>×</button>}
+        </div>
+        {activeLevel === i && <div className="level-card-body">
+         {i === 0
+          ? <DimField label="Tray height" value={settings.height} min={5} max={heightMax} step={1} onChange={n => update('height', n)} />
+          : <>
+           <DimField label="Tray height" value={lv.height} min={5} max={printer.height} step={1} onChange={n => updateUpperLevel(i, { height: n })} />
+           <DimField label="Rod gap" value={lv.lift} min={0} max={Math.max(100, settings.drawerHeight)} step={1} onChange={n => updateUpperLevel(i, { lift: n })} />
+          </>}
+        </div>}
+       </div>)}
+      </div>
+     )}
+     <button type="button" className="btn secondary block" onClick={addLevel}>+ Add stacked layer</button>
+
+     {levels.length > 1 && <details className="mini-details">
+      <summary><span>Support rods</span><span className="mono dim">{rodSummaryLine}</span></summary>
+      <div className="mini-details-body">
+       <div className="field">
+        <span className="field-label static">Placement</span>
+        <div className="seg-control" role="group" aria-label="Rod placement">
+         {ROD_PLACEMENTS.map(p => <button key={p.id} type="button" aria-pressed={rodConfig.placement === p.id} onClick={() => updateRod({ placement: p.id })}>{p.label}</button>)}
+        </div>
+       </div>
+       <NumField label="Diameter" value={rodConfig.diameter} min={ROD_LIMITS.diameter.min} step={0.5} onChange={n => updateRod({ diameter: n })} />
+       <NumField label="Socket depth" value={rodConfig.socketDepth} min={ROD_LIMITS.socketDepth.min} step={1} onChange={n => updateRod({ socketDepth: n })} />
+       <NumField label="Clearance" value={rodConfig.tolerance} min={ROD_LIMITS.tolerance.min} step={0.05} onChange={n => updateRod({ tolerance: n })} />
+       <label className="check-row">
+        <input type="checkbox" checked={rodConfig.printRods} onChange={e => updateRod({ printRods: e.target.checked })} />
+        <span>Print rods on plates</span>
+       </label>
+       <button type="button" className="btn secondary small jt-inline-btn" onClick={() => setJointTestOpen(true)}>Test rod fit…</button>
+      </div>
+     </details>}
+    </Group>
+
+    <Group title="Options">
+     <ToggleOption
+      label="Connect trays"
+      meta={jointsOn ? connection.type : undefined}
+      checked={jointsOn}
+      onChange={on => updateConnection({ ...defaultConnection, type: on ? 'dovetail' : 'none' })}
+     >
+      <div className="seg-control full" role="group" aria-label="Joint style">
+       <button type="button" aria-pressed={connection.type === 'dovetail'} onClick={() => updateConnection({ type: 'dovetail' })}>Dovetail</button>
+       <button type="button" aria-pressed={connection.type === 'tongue'} onClick={() => updateConnection({ type: 'tongue' })}>Tongue</button>
+      </div>
+      <details className="mini-details">
+       <summary><span>Joint dimensions</span><span className="mono dim">{connection.width}×{connection.depth} mm</span></summary>
+       <div className="mini-details-body">
+        <NumField label="Width" value={connection.width} min={JOINT_LIMITS.width.min} step={0.5} onChange={n => updateConnection({ width: n })} />
+        <NumField label="Depth" value={connection.depth} min={JOINT_LIMITS.depth.min} step={0.2} onChange={n => updateConnection({ depth: n })} />
+        <div className="field"><label className="field-label static" htmlFor="joint-count">Per edge</label><select id="joint-count" className="select" value={connection.count} onChange={e => updateConnection({ count: +e.target.value })}>{countOptions.map(n => <option key={n} value={n}>{n}</option>)}</select></div>
+        <NumField label="Clearance" value={connection.tolerance} min={JOINT_LIMITS.tolerance.min} step={0.05} onChange={n => updateConnection({ tolerance: n })} />
+        <button type="button" className="btn secondary small jt-inline-btn" onClick={() => setJointTestOpen(true)}>Test joint fit…</button>
+       </div>
+      </details>
+     </ToggleOption>
+
+     <ToggleOption
+      label="Rounded edges"
+      meta={roundedOn ? activeFinish : undefined}
+      checked={roundedOn}
+      onChange={on => setSettings(s => ({ ...s, finish: fittedPreset(on ? 'standard' : 'sharp', s, previewState.current.tiles, connection) }))}
+     >
+      <div className="seg-control full" role="group" aria-label="Edge finish preset">
+       {ROUNDED_PRESETS.map(f => <button key={f.id} type="button" aria-pressed={activeFinish === f.id} onClick={() => setSettings(s => ({ ...s, finish: fittedPreset(f.id, s, previewState.current.tiles, connection) }))}>{f.label}</button>)}
+      </div>
+      <details className="mini-details">
+       <summary><span>Custom radii</span></summary>
+       <div className="mini-details-body">
+        <FinishPanel settings={settings} setSettings={setSettings} tiles={previewState.current.tiles} connection={connection} onLimit={setFlash} />
+       </div>
+      </details>
+     </ToggleOption>
+
+     <ToggleOption
+      label="Wall flare"
+      meta={flareOn ? `${fmt(flare)}°` : !canFlare ? '1 layer only' : undefined}
+      checked={flareOn}
+      disabled={!canFlare && !flareOn}
+      onChange={on => update('flare', on ? 10 : 0)}
+     >
+      <DimField label="Angle" value={flare} min={0} max={MAX_FLARE} step={0.5} unit="°" onChange={n => update('flare', n)} />
+     </ToggleOption>
+
+     {anyOpenSeams && <details className="mini-details">
+      <summary><span>Merged seam joints</span><span className="mono dim">{totalOpenSeams} open</span></summary>
+      <div className="mini-details-body">
+       <NumField label="Tooth width" value={openJoint.floorWidth} min={OPEN_JOINT_LIMITS.floorWidth.min} step={1} onChange={n => updateOpenJoint({ floorWidth: n })} />
+       <NumField label="Tooth depth" value={openJoint.floorDepth} min={OPEN_JOINT_LIMITS.floorDepth.min} step={0.5} onChange={n => updateOpenJoint({ floorDepth: n })} />
+       <div className="field"><label className="field-label static" htmlFor="open-joint-count">Teeth</label><select id="open-joint-count" className="select" value={openJoint.floorCount} onChange={e => updateOpenJoint({ floorCount: +e.target.value })}>{[1, 2, 3, 4, 5, 6].map(n => <option key={n} value={n}>{n}</option>)}</select></div>
+       <NumField label="Clearance" value={openJoint.tolerance} min={OPEN_JOINT_LIMITS.tolerance.min} step={0.05} onChange={n => updateOpenJoint({ tolerance: n })} />
+       <label className="check-row"><input type="checkbox" checked={openJoint.wallLock} onChange={e => updateOpenJoint({ wallLock: e.target.checked })} /><span>Wall lap joint</span></label>
+       <button type="button" className="btn secondary small jt-inline-btn" onClick={() => setJointTestOpen(true)}>Test seam fit…</button>
+      </div>
+     </details>}
+    </Group>
+
+    <details className="adv-details">
+     <summary><span>Advanced</span><span className="mono dim">walls · fit · color</span></summary>
+     <div className="adv-body">
+      <div className="adv-sub">
+       <div className="field">
+        <span className="field-label static">Preview</span>
+        <div className="swatch-dots" role="group" aria-label="Preview color">
+         {COLORS.map(c => <button key={c.hex} type="button" title={c.name} aria-label={c.name} aria-pressed={color === c.hex} style={{ '--swatch': c.hex } as React.CSSProperties} onClick={() => setColor(c.hex)} />)}
+        </div>
+       </div>
+       <NumField label="Wall" value={settings.wall} min={0.8} step={0.2} onChange={n => update('wall', n)} />
+       <NumField label="Base" value={settings.base} min={0.6} step={0.2} onChange={n => update('base', n)} />
+       <NumField label="Edge clearance" value={settings.clearance} min={0} step={0.2} onChange={n => update('clearance', n)} />
+       <NumField label="Module gap" value={settings.gap} min={0} step={0.1} onChange={n => update('gap', n)} />
+       <DimField label="Max tile" value={settings.maxTile} min={20} max={tileLimit} step={1} onChange={n => update('maxTile', n)} />
+      </div>
+     </div>
+    </details>
+   </div>
+   <footer className="inspector-foot">
+    <button className="btn ghost small" onClick={startFresh}>Reset</button>
+    <span className="foot-sig">Mengxi He</span>
+   </footer>
   </aside>
 
+  {/* ── Center 3D Stage ── */}
   <main className="stage">
-   <Viewport settings={previewState.current.settings} tiles={previewState.current.tiles} selected={current?.id || selected} onSelect={setSelected} color={color} connection={previewState.current.connection} theme={theme} printer={printer} editable={!invalid} onLimit={setFlash} onScale={setScale}>
-    <TitleBlock sheet={1} cells={[{ label: 'Scale', value: scale, title: scale === 'NTS' ? 'Not to scale (perspective). Top view shows the true scale.' : 'Scale at the drawing plane, 96 px per inch' }, { label: 'Units', value: 'mm', hide: 'sm' }]} footer={{ label: 'Printer', value: printer.name, hide: 'sm' }} />
-   </Viewport>
-   {invalid && <div className="issue" role="alert"><span className="tag">Err</span><div><strong>{allErrors[0]}</strong>{allErrors.length > 1 && <span className="mono"> +{allErrors.length - 1} more</span>}<small>Preview shows the last valid design.</small></div></div>}
+   <Viewport settings={previewState.current.settings} tiles={previewState.current.tiles} selected={current?.id || '0-0'} selectedIds={selectedTiles.map(t => t.id)} onSelect={handleSelect3D} color={color} connection={previewState.current.connection} openJoint={previewState.current.openJoint} rods={previewState.current.rods} levels={previewState.current.levels} activeLevel={activeLevel} theme={theme} printer={printer} editable={!invalid} onLimit={setFlash} />
+   {invalid && <div className="issue" role="alert"><span className="tag">Issue</span><div><strong>{allErrors[0]}</strong>{allErrors.length > 1 && <span className="mono"> +{allErrors.length - 1} more</span>}</div></div>}
   </main>
 
-  <aside className="modules" aria-label="Modules">
-   <header className="panel-head"><h2>Modules</h2><span className="mono count">{tiles.length}</span></header>
-   <div className="plates-strip">
-    <PlateBars fills={plateFill} />
-    <div className="plates-meta"><span className="micro">Print plates · bed fill</span><span className="mono">{plates.length ? <>{plates.length} <i>{plates.length === 1 ? 'plate' : 'plates'}</i> · {Math.round(plateFill.reduce((a, b) => a + b, 0) / plateFill.length * 100)}% <i>avg</i></> : '—'}</span></div>
+  {/* ── Right panel: Visual Space Grid (click seams to merge!) & Selected Tile(s) ── */}
+  <aside className="modules" aria-label="Spaces and tiles">
+   <div className="level-strip" role="group" aria-label="Levels">
+    {levels.map((lv, i) => i === 0
+     ? <button key={lv.id} type="button" className="level-pill mono" aria-pressed={activeLevel === 0} onClick={() => setActiveLevel(0)}>L1</button>
+     : <span key={lv.id} className="level-pill-group" data-active={activeLevel === i || undefined}>
+      <button type="button" className="level-pill mono" aria-pressed={activeLevel === i} onClick={() => setActiveLevel(i)}>L{i + 1}</button>
+      <button type="button" className="level-del mono" title={`Delete Level ${i + 1}`} aria-label={`Delete Level ${i + 1}`} onClick={() => { removeLevel(i); notify(`Layer ${i + 1} removed.`); }}>×</button>
+     </span>)}
+    <button type="button" className="level-pill add mono" title="Add another stacked layer with rods" onClick={addLevel}>+ L{levels.length + 1}</button>
    </div>
-   <div className="module-list" ref={list}>{tiles.map(t => <button key={t.id} aria-pressed={current?.id === t.id} className="module-row" onClick={() => setSelected(t.id)}><span className="mono idx">{pad(t.index + 1)}</span><MiniTile layout={t.layout} selected={current?.id === t.id} radius={iconRadius(t.width, t.length)} /><span className="mono dims">{mm(t.width)} × {mm(t.length)}</span><span className="mono cells" title="Compartments">{t.layout.columns * t.layout.rows}</span></button>)}{!tiles.length && <p className="empty-note">No modules. Resolve the issue to continue.</p>}</div>
-   {current && <div className="editor">
-    <header className="section-head"><h3 className="micro">Module {pad(current.index + 1)}</h3><span className="section-aside mono">{mm(current.width)} × {mm(current.length)} × {fmt(settings.height)}</span></header>
-    {(['width', 'length'] as const).map(axis => { const range = sizeRange(axis), label = axis === 'width' ? 'Column width' : 'Row length'; return <div className="slider-row" key={axis}><div className="kv"><span>{label}</span><span className="mono">{mm(current[axis])}<i className="u">mm</i></span></div>{range.count > 1 ? <Range label={axis === 'width' ? 'Module column width' : 'Module row length'} min={range.min} max={range.max} value={current[axis]} onChange={n => resizeModule(axis, n)} /> : <small className="dim">Fills the drawer {axis}</small>}</div>; })}
-    {columns > 1 || tiles.length > 1 ? <p className="readout-note">Neighbors resize to keep the fit.</p> : null}
-    <div className="sub-head micro">Compartments</div>
-    <div className="layout-presets">{PRESETS.map((l, i) => { const fits = layoutFits({ ...current, layout: l }, settings); return <button key={i} aria-label={`${l.columns} columns, ${l.rows} rows`} title={`${l.columns * l.rows} compartment${l.columns * l.rows > 1 ? 's' : ''}`} aria-pressed={current.layout.columns === l.columns && current.layout.rows === l.rows} disabled={!fits} onClick={() => setLayout({ ...l })}><MiniTile layout={l} radius={iconRadius(current.width, current.length)} /></button>; })}</div>
-    <div className="steppers"><div><span>Columns</span><Stepper label="Compartment columns" value={current.layout.columns} options={divisionOptions('columns')} onChange={n => current && setLayout(withDivisions(current.layout, 'x', n))} /></div><div><span>Rows</span><Stepper label="Compartment rows" value={current.layout.rows} options={divisionOptions('rows')} onChange={n => current && setLayout(withDivisions(current.layout, 'y', n))} /></div></div>
-    {(['x', 'y'] as const).map(axis => { const pos = dividerPositions(current, axis), size = axis === 'x' ? current.width : current.length; return pos.length ? <div className="divider-list" key={axis}>
-     <div className="kv"><span>{axis === 'x' ? 'Column dividers' : 'Row dividers'}</span><span className="mono dim">from {axis === 'x' ? 'left' : 'front'} edge</span></div>
-     {pos.map((p, i) => <DividerField key={`${current.id}-${i}`} label={`${axis === 'x' ? 'X' : 'Y'}${i + 1}`} value={p} size={size} plan={n => planDivider({ settings, layouts, connection, printer }, current, axis, i, n / size)} onCommit={setLayout} onLimit={setFlash} />)}
-    </div> : null; })}
-    {current.layout.columns * current.layout.rows > 1 && <button className="btn secondary block" disabled={!customDividers} onClick={() => setLayout(withDivisions(withDivisions(current.layout, 'x', current.layout.columns), 'y', current.layout.rows))}>Even spacing</button>}
-    <button className="btn secondary block" onClick={() => { setLayouts(Object.fromEntries(tiles.map(t => [t.id, { ...current.layout }]))); notify('Layout applied to every module.'); }}>Apply to all modules</button>
-   </div>}
+
+   <div className="panel-scroll">
+    <Group title="Grid" aside={<div className="cov-actions">
+     {hasUnevenGrid && <button type="button" className="text-btn accent" title="Reset all columns and rows to equal widths" onClick={resetEvenGrid}>Equal grid</button>}
+     {totalUnitCount > 1 && (multiSelect
+      ? <button type="button" className="text-btn" onClick={() => setSelectedIds(current ? unitIdsFor(current.id) : ['0-0'])}>1 cell</button>
+      : <button type="button" className="text-btn" title="Select all cells on this layer" onClick={() => setSelectedIds(activeTiles.map(t => t.id))}>Select all</button>)}
+     {activeLevel > 0 && <>
+      <button type="button" className="text-btn" onClick={() => setUpperCoverage('full')}>Full</button>
+      {rowsCount > 1 && <button type="button" className="text-btn" onClick={() => setUpperCoverage('back')}>Back</button>}
+      {colsCount > 1 && <button type="button" className="text-btn" onClick={() => setUpperCoverage('left')}>Left</button>}
+     </>}
+    </div>}>
+     {rowsCount > 0 && colsCount > 0 && <div className="space-grid" style={{ gridTemplateColumns: Array.from({ length: colsCount * 2 - 1 }, (_, i) => i % 2 === 0 ? 'minmax(0, 1fr)' : '12px').join(' ') }}>
+      {Array.from({ length: rowsCount * 2 - 1 }, (_, gi) => {
+       const isSeamRow = gi % 2 === 1;
+       const r = rowsCount - 1 - Math.floor(gi / 2);
+       return Array.from({ length: colsCount * 2 - 1 }, (_, gj) => {
+        const isSeamCol = gj % 2 === 1;
+        const c = Math.floor(gj / 2);
+        if (isSeamRow && isSeamCol) return <span key={`${gi}-${gj}`} className="sg-corner" />;
+        if (!isSeamRow && !isSeamCol) {
+         const id = `${r}-${c}`, t = activeTileByRC.get(id);
+         const supported = activeLevel === 0 || prevLevelIds.has(id);
+         if (!t) {
+          return <button key={id} type="button" className="sg-cell empty" disabled={!supported} title={supported ? 'Add tile back to this layer' : 'Excluded on layer below'} onClick={() => toggleUpperModule(activeLevel, id)}>+</button>;
+         }
+         const isSel = selectedSet.has(t.id);
+         return <button key={id} type="button" className="sg-cell" aria-pressed={isSel} data-open-r={t.openEdges?.right || undefined} data-open-l={t.openEdges?.left || undefined} data-open-t={t.openEdges?.back || undefined} data-open-b={t.openEdges?.front || undefined} title="Click to select · Shift-click to select multiple" onClick={e => selectTile(t.id, e.shiftKey || e.metaKey || e.ctrlKey)}>
+          <MiniTile layout={t.layout} selected={isSel} radius={iconRadius(t.width, t.length)} />
+          <span className="mono sg-dim">{Math.round(t.width)}×{Math.round(t.length)}</span>
+         </button>;
+        }
+        if (!isSeamRow && isSeamCol) {
+         const leftT = activeTileByRC.get(`${r}-${c}`), rightT = activeTileByRC.get(`${r}-${c + 1}`);
+         if (!leftT || !rightT) return <span key={`${gi}-${gj}`} className="sg-seam disabled" />;
+         const k = seamKey('x', r, c), isAuto = !!leftT.autoOpenEdges?.right, isOpen = isAuto || activeLv?.openSeams.includes(k);
+         return <button key={k} type="button" className={`sg-seam v${isAuto ? ' auto' : ''}`} aria-pressed={isOpen} disabled={isAuto} title={isAuto ? 'Auto-tiled with floor dovetails to fit your printer bed' : isOpen ? 'Close wall' : 'Merge into bigger space'} onClick={() => toggleSeam(k)}><i /></button>;
+        }
+        const topT = activeTileByRC.get(`${r}-${c}`), botT = activeTileByRC.get(`${r - 1}-${c}`);
+        if (!topT || !botT) return <span key={`${gi}-${gj}`} className="sg-seam disabled" />;
+        const k = seamKey('y', r - 1, c), isAuto = !!botT.autoOpenEdges?.back, isOpen = isAuto || activeLv?.openSeams.includes(k);
+        return <button key={k} type="button" className={`sg-seam h${isAuto ? ' auto' : ''}`} aria-pressed={isOpen} disabled={isAuto} title={isAuto ? 'Auto-tiled with floor dovetails to fit your printer bed' : isOpen ? 'Close wall' : 'Merge into bigger space'} onClick={() => toggleSeam(k)}><i /></button>;
+       });
+      })}
+     </div>}
+     <p className="hint-line">Shift-click tiles to select multiple · click seams to merge · drag handles in 3D.</p>
+     {currentSpace && <div className="space-callout">
+      <span className="tag">{rz.hasAutoSplit ? 'Tiled' : 'Merged'}</span>
+      <span className="mono">{fmt(currentSpace.width)} × {fmt(currentSpace.length)} mm · {currentSpace.tiles.length} pcs</span>
+      <button type="button" className="text-btn accent" disabled={!spaceHasOffCenterJoint(currentSpace)} title={spaceHasOffCenterJoint(currentSpace) ? 'Snap joint seam back to the middle' : 'Joint seam is centered'} onClick={() => centerSpaceJoint(currentSpace)}>Auto</button>
+     </div>}
+    </Group>
+
+    {current && <Group
+     title={activeSpace
+      ? `${levels.length > 1 ? `L${activeLevel + 1} · ` : ''}Merged cell (${activeSpace.tiles.length} pcs)`
+      : multiSelect
+       ? `${selectedUnitCount} cells selected`
+       : `${levels.length > 1 ? `L${activeLevel + 1} · ` : ''}Cell ${pad(current.index + 1)}`}
+     aside={multiSelect
+      ? (selectionInternalSeams.closed.length
+       ? <button type="button" className="text-btn accent" onClick={() => setSelectionSeams(selectionInternalSeams.closed, true)}>Merge selected</button>
+       : selectionInternalSeams.open.length
+        ? <button type="button" className="text-btn" onClick={() => setSelectionSeams(selectionInternalSeams.open, false)}>Split selected</button>
+        : undefined)
+      : activeLevel > 0
+       ? <button type="button" className="text-btn danger" onClick={() => toggleUpperModule(activeLevel, current.id)}>Hide</button>
+       : <span className="group-aside mono">{mm(activeSpace ? activeSpace.width : current.width)}×{mm(activeSpace ? activeSpace.length : current.length)}</span>}
+    >
+     {!multiSelect && (() => {
+      // Show wall connections around the ENTIRE wall-bounded cell (merging/splitting with adjacent cells)
+      const cellTiles = activeSpace ? activeSpace.tiles : [current];
+      const cellSet = new Set(cellTiles.map(t => t.id));
+      const sideSeams = (side: 'left' | 'right' | 'front' | 'back') => {
+       const keys: string[] = [];
+       for (const t of cellTiles) {
+        if (!t.edges?.[side]) continue;
+        const nbId = side === 'left' ? `${t.row}-${t.column - 1}` : side === 'right' ? `${t.row}-${t.column + 1}` : side === 'front' ? `${t.row - 1}-${t.column}` : `${t.row + 1}-${t.column}`;
+        if (cellSet.has(nbId)) continue;
+        const k = side === 'left' ? seamKey('x', t.row, t.column - 1) : side === 'right' ? seamKey('x', t.row, t.column) : side === 'front' ? seamKey('y', t.row - 1, t.column) : seamKey('y', t.row, t.column);
+        if (!keys.includes(k)) keys.push(k);
+       }
+       return keys;
+      };
+      const manualInternal = activeSpace
+       ? activeSpace.tiles.flatMap(t => [
+        ...(t.openEdges?.right && !t.autoOpenEdges?.right && cellSet.has(`${t.row}-${t.column + 1}`) ? [seamKey('x', t.row, t.column)] : []),
+        ...(t.openEdges?.back && !t.autoOpenEdges?.back && cellSet.has(`${t.row + 1}-${t.column}`) ? [seamKey('y', t.row, t.column)] : []),
+       ])
+       : [];
+      const sides = ([['left', '← Left'], ['right', 'Right →'], ['front', '↓ Front'], ['back', 'Back ↑']] as const)
+       .map(([side, label]) => ({ side, label, keys: sideSeams(side) }))
+       .filter(x => x.keys.length > 0);
+      if (!sides.length && !manualInternal.length) return null;
+      return <div className="merge-bar">
+       <span className="micro">Connect to neighbor (bigger cell)</span>
+       <div className="seam-toggles" role="group" aria-label="Merge neighboring cells">
+        {sides.map(({ side, label, keys }) => (
+         <button key={side} type="button" className="seam-btn" title="Remove wall between cells & add floor dovetails" onClick={() => setSelectionSeams(keys, true)}>{label}</button>
+        ))}
+        {manualInternal.length > 0 && (
+         <button type="button" className="seam-btn" aria-pressed="true" title="Restore walls inside this merged cell" onClick={() => setSelectionSeams(manualInternal, false)}>Split cell</button>
+        )}
+       </div>
+      </div>;
+     })()}
+
+     <div className="layout-presets">{PRESETS.map((l, i) => {
+      const fits = selectedGroups.spaces.some(sp => {
+       const p1 = divideMergedSpace(sp, 'x', l.columns - 1, activeSettings, openJoint, activeLv?.layouts, printer);
+       return !!(p1 && divideMergedSpace(sp, 'y', l.rows - 1, activeSettings, openJoint, p1, printer));
+      }) || selectedGroups.standalone.some(t => layoutFits({ ...t, layout: l }, activeSettings));
+      const allMatch = selectedGroups.spaces.every(sp => spaceDividerCount(sp, 'x') === l.columns - 1 && spaceDividerCount(sp, 'y') === l.rows - 1)
+       && selectedGroups.standalone.every(t => t.layout.columns === l.columns && t.layout.rows === l.rows);
+      return <button key={i} aria-label={l.title} title={l.title} aria-pressed={allMatch} disabled={!fits} onClick={() => applyPresetToSelection(l.columns, l.rows, l.split)}><MiniTile layout={l} radius={iconRadius(activeSpace ? activeSpace.width : current.width, activeSpace ? activeSpace.length : current.length)} /></button>;
+     })}</div>
+     <div className="divider-steppers">
+      <div className="field">
+       <span className="field-label static">Vertical dividers</span>
+       <Stepper label="Vertical dividers" value={activeSpace ? spaceDividerCount(activeSpace, 'x') : current.layout.columns - 1} options={divisionOptions('columns').map(n => n - 1)} onChange={n => applyDividersToSelection('x', n)} />
+      </div>
+      <div className="field">
+       <span className="field-label static">Horizontal dividers</span>
+       <Stepper label="Horizontal dividers" value={activeSpace ? spaceDividerCount(activeSpace, 'y') : current.layout.rows - 1} options={divisionOptions('rows').map(n => n - 1)} onChange={n => applyDividersToSelection('y', n)} />
+      </div>
+     </div>
+
+     {(hasSelectionDividers || multiSelect || hasUnevenGrid) && <div className="even-actions">
+      {(hasSelectionDividers || multiSelect) && <button type="button" className="btn secondary small" disabled={!customDividers && !multiSelect} title={activeSpace ? 'Space dividers evenly across the entire merged cell' : 'Space dividers (and selected cell sizes) evenly'} onClick={evenlyDivideSelection}>Evenly divide{multiSelect ? ` (${selectedUnitCount})` : ''}</button>}
+      {hasUnevenGrid && !multiSelect && <button type="button" className="btn ghost small" title="Reset all columns, rows and joint seams to equal sizes" onClick={resetEvenGrid}>Equal grid</button>}
+     </div>}
+
+     {!multiSelect && (rz.zonesX.length > 1 || rz.zonesY.length > 1 || activeSpaceJoints.length > 0 || (activeSpace ? spaceDividerCount(activeSpace, 'x') + spaceDividerCount(activeSpace, 'y') > 0 : dividerPositions(current, 'x').length > 0 || dividerPositions(current, 'y').length > 0)) && <details className="mini-details">
+      <summary><span>Resize & dividers</span>{(customDividers || rz.hasAutoSplit || rz.hasCustomJointSplits) && <span className="dot-accent" />}</summary>
+      <div className="mini-details-body">
+       {(['width', 'length'] as const).map(axis => {
+        const range = sizeRange(axis);
+        if (range.count <= 1) return null;
+        return <div className="slider-row" key={axis}>
+         <div className="kv"><span>{axis === 'width' ? 'Space width' : 'Space length'}</span><span className="mono">{mm(range.value)}<i className="u">mm</i>{range.pieces > 1 ? ` · ${range.pieces} pcs` : ''}</span></div>
+         <Range label={axis === 'width' ? 'Space column width' : 'Space row length'} min={range.min} max={range.max} value={range.value} onChange={n => resizeModule(axis, n)} />
+        </div>;
+       })}
+       {activeSpaceJoints.map(js => {
+        const a = js.pieces[js.splitIndex], b = js.pieces[js.splitIndex + 1];
+        const minPlan = planJointSeam(editCtx, js.axis, js.zoneIndex, js.splitIndex, js.pieces, -1e4);
+        const maxPlan = planJointSeam(editCtx, js.axis, js.zoneIndex, js.splitIndex, js.pieces, 1e4);
+        const minA = Math.min(a, minPlan.sizes[js.splitIndex]), maxA = Math.max(a, maxPlan.sizes[js.splitIndex]);
+        return <div className="slider-row" key={`js-${js.axis}-${js.zoneIndex}-${js.splitIndex}`}>
+         <div className="kv">
+          <span>Joint seam ({js.axis.toUpperCase()})</span>
+          <span className="mono">{mm(a)} + {mm(b)}<i className="u">mm</i></span>
+         </div>
+         <Range label={`Joint seam ${js.axis.toUpperCase()}`} min={Number(minA.toFixed(1))} max={Number(maxA.toFixed(1))} step={0.5} value={Number(a.toFixed(1))} onChange={v => {
+          const plan = planJointSeam(editCtx, js.axis, js.zoneIndex, js.splitIndex, js.pieces, v - a);
+          setSettings(s => ({ ...s, jointSplits: { ...(s.jointSplits || {}), [`${js.axis}:${js.zoneIndex}`]: plan.fractions } }));
+          if (plan.limit) setFlash(plan.limit.message);
+         }} />
+        </div>;
+       })}
+       {activeSpace ? (['x', 'y'] as const).map(axis => {
+        const isX = axis === 'x';
+        const u0 = Math.min(...activeSpace.tiles.map(t => isX ? t.x : t.y));
+        const coords = spaceDividerCoords(activeSpace, axis);
+        return coords.length ? <div className="divider-list" key={axis}>
+         {coords.map((c, i) => <SpaceDividerField key={`${activeLevel}-${activeSpace.id}-${axis}-${i}`} label={`${isX ? 'X' : 'Y'}${i + 1}`} value={c - u0} origin={u0} plan={pos => planSpaceDivider(editCtx, activeSpace, axis, i, pos)} onCommit={patch => setLevelLayoutsAll(activeLevel, { ...(activeLv?.layouts || {}), ...patch })} onLimit={setFlash} />)}
+        </div> : null;
+       }) : (['x', 'y'] as const).map(axis => {
+        const pos = dividerPositions(current, axis), size = axis === 'x' ? current.width : current.length;
+        return pos.length ? <div className="divider-list" key={axis}>
+         {pos.map((p, i) => <DividerField key={`${activeLevel}-${current.id}-${i}`} label={`${axis === 'x' ? 'X' : 'Y'}${i + 1}`} value={p} size={size} plan={n => planDivider(editCtx, current, axis, i, n / size)} onCommit={setLayout} onLimit={setFlash} />)}
+        </div> : null;
+       })}
+      </div>
+     </details>}
+
+     {!multiSelect && <button className="btn ghost small block" onClick={applyToAllCells}>Apply layout to all cells</button>}
+    </Group>}
+   </div>
+
+   <footer className="modules-foot">
+    <div className="plates-compact">
+     <span className="mono"><b>{plates.length || '—'}</b> {plates.length === 1 ? 'plate' : 'plates'}{plates.length ? ` · ${avgFill}%` : ''}</span>
+     <span className="mono dim">{fmt(Math.round(volume))} cm³</span>
+    </div>
+    <button className="btn primary small" onClick={() => setExportOpen(true)} disabled={invalid}>Export</button>
+   </footer>
   </aside>
 
   <StatusbarSlot>
-   {flash ? <span className="status-main status-flash" role="alert" title={flash}><i className="status-dot error" />{flash}</span> : <span className="status-main" title={allErrors[0]}><i className={`status-dot${invalid ? ' warn' : ''}`} />{invalid ? allErrors[0] : `Fits drawer · Fits ${printer.name}`}</span>}
-   <span className="seg" title={plural(tiles.length, 'module')}>Mod <b>{tiles.length}</b></span><span className="seg" title={plural(compartments, 'compartment')}>Cmp <b>{compartments}</b></span><span className="seg" title="Material volume">Vol <b>{fmt(Math.round(volume))} cm³</b></span><span className="seg" title={plural(plates.length, 'print plate')}>Plt <b>{plates.length}</b></span>
-   <button className="seg seg-btn" onClick={() => setTab('printer')} title="Printer settings">{printer.name} <b>{printerLabel(printer)}</b></button>
+   {flash
+    ? <span className="status-main status-flash" role="alert">{flash}</span>
+    : <span className="status-main"><i className={`status-dot${invalid ? ' warn' : ''}`} />{invalid ? allErrors[0] : `${tiles.length} tiles · ${plates.length} ${plates.length === 1 ? 'plate' : 'plates'}${levels.length > 1 ? ` · ${levels.length} layers` : ''}${rods.length ? ` · ${rods.length} rods` : ''}`}</span>}
+   <span className="seg mono">{printer.name}</span>
   </StatusbarSlot>
 
   {exportOpen && <div className="modal-backdrop" onClick={() => setExportOpen(false)}><section className="modal export-modal" role="dialog" aria-modal="true" aria-labelledby="export-title" onClick={e => e.stopPropagation()}>
-   <header className="modal-head"><div><span className="micro">Export · {printer.name}</span><h2 id="export-title">Export for printing</h2></div><button className="icon-btn" aria-label="Close export" onClick={() => setExportOpen(false)}>×</button></header>
+   <header className="modal-head"><div><span className="micro">{printer.name}</span><h2 id="export-title">Export for printing</h2></div><button className="icon-btn" aria-label="Close export" onClick={() => setExportOpen(false)}>×</button></header>
    <div className="modal-body">
     <div className="radio-list" role="radiogroup" aria-label="Export scope">
-     <button role="radio" aria-checked={exportScope === 'all'} className="radio-row" onClick={() => setExportScope('all')}><span className="radio" /><span><strong>Whole drawer</strong><small className="mono">{plates.length} {plates.length === 1 ? 'plate' : 'plates'} · 3MF + STL</small></span><span className="row-tag">ZIP</span></button>
-     <button role="radio" aria-checked={exportScope === 'selected'} className="radio-row" onClick={() => setExportScope('selected')}><span className="radio" /><span><strong>Module {pad((current?.index || 0) + 1)}</strong><small className="mono">One tray</small></span><span className="row-tag">STL</span></button>
+     <button role="radio" aria-checked={exportScope === 'all'} className="radio-row" onClick={() => setExportScope('all')}><span className="radio" /><span><strong>Whole organizer</strong><small className="mono">{plates.length} {plates.length === 1 ? 'plate' : 'plates'}{levels.length > 1 ? ` · ${levels.length} layers` : ''}{rods.length && rodConfig.printRods ? ` · ${rods.length} rods` : ''} · 3MF + STL</small></span><span className="row-tag">ZIP</span></button>
+     <button role="radio" aria-checked={exportScope === 'selected'} className="radio-row" onClick={() => setExportScope('selected')}><span className="radio" /><span><strong>{levels.length > 1 ? `L${activeLevel + 1} · ` : ''}Tile {pad((current?.index || 0) + 1)}</strong><small className="mono">Single tray</small></span><span className="row-tag">STL</span></button>
+     <button type="button" className="radio-row" onClick={() => { setExportOpen(false); setJointTestOpen(true); }}><span className="radio" /><span><strong>Joint fit test plate</strong><small className="mono">Fast tolerance gauge coupons before full print</small></span><span className="row-tag">TEST →</span></button>
     </div>
-    {exportScope === 'all' && <div className="plate-section"><div className="readout-head"><span className="micro">Plates · top view</span><span className="mono">{printer.width} × {printer.length} mm bed</span></div>
-     <div className="plate-grid">{plates.map((plate, i) => <figure className="plate" key={plate.index}><img src={`data:image/svg+xml;charset=utf-8,${encodeURIComponent(plateSVG(plate, settings, connection, false, printer))}`} alt={`Plate ${plate.index + 1}: actual walls and compartments of ${plate.parts.filter(p => p.kind === 'module').length} modules, including their integrated joints`} /><figcaption className="mono"><span>P{pad(plate.index + 1)}</span><span>{plate.parts.length} {plate.parts.length === 1 ? 'part' : 'parts'} · {Math.round(plateFill[i] * 100)}%</span></figcaption></figure>)}</div>
-     <p className="readout-note mono">{BED_MARGIN} mm bed margin · {PART_GAP} mm part spacing{connection.type !== 'none' ? ` · ${joints} integrated joints` : ''} · {finishName(settings, tiles, connection).toUpperCase()} finish</p></div>}
-    <div className="info-line"><span className="tag">Note</span><span>{exportScope === 'all' ? <>Open each 3MF on its own in your slicer. Parts are already arranged. Select your {printer.name} profile and filament, then slice.</> : <>Open the STL in your slicer. The tray is already base-down. Use your {printer.name} profile.</>}</span></div>
+    {exportScope === 'all' && <div className="plate-section"><div className="readout-head"><span className="micro">Print plates</span><span className="mono">{printer.width} × {printer.length} mm bed</span></div>
+     <div className="plate-grid">{plates.map((plate, i) => <figure className="plate" key={plate.index}><img src={`data:image/svg+xml;charset=utf-8,${encodeURIComponent(plateSVG(plate, settings, connection, false, printer, undefined, false, openJoint))}`} alt={`Plate ${plate.index + 1}: ${plate.parts.length} parts`} /><figcaption className="mono"><span>P{pad(plate.index + 1)}</span><span>{plate.parts.length} {plate.parts.length === 1 ? 'part' : 'parts'} · {Math.round(plateFill[i] * 100)}%</span></figcaption></figure>)}</div>
+     <p className="hint-line mono">{BED_MARGIN} mm margin · {PART_GAP} mm gap{connection.type !== 'none' ? ` · ${joints} joints` : ''}{totalOpenSeams > 0 ? ` · ${totalOpenSeams} merged seams` : ''}{rods.length ? ` · ${rods.length} ${rodConfig.printRods ? 'printed rods' : 'dowel sockets'}` : ''}</p></div>}
    </div>
-   <footer className="modal-foot"><small>Material is display only</small><button className="btn primary" onClick={exportFiles}>Download {exportScope === 'all' ? 'print pack' : 'STL'} <span className="arrow">↓</span></button></footer>
+   <footer className="modal-foot"><small>Ready for PrusaSlicer, OrcaSlicer & Bambu Studio</small><button className="btn primary" onClick={exportFiles}>Download {exportScope === 'all' ? 'ZIP' : 'STL'}</button></footer>
   </section></div>}
+
   {helpOpen && <div className="modal-backdrop" onClick={() => setHelpOpen(false)}><section className="modal help-modal" role="dialog" aria-modal="true" aria-labelledby="help-title" onClick={e => e.stopPropagation()}>
-   <header className="modal-head"><div><span className="micro">Guide</span><h2 id="help-title">How Slotly works</h2></div><button className="icon-btn" aria-label="Close help" onClick={() => setHelpOpen(false)}>×</button></header>
-   <ol className="modal-body steps">{[{ title: 'Measure the drawer', text: 'Enter its inside width, length and height. Set organizer height, walls and edge clearance.' }, { title: 'Pick your printer', text: 'Its bed and build height are the only size limits. Slotly divides any drawer into modules that fit.' }, { title: 'Divide, export, print', text: 'Select a module to set its compartments, add optional joints, then export arranged 3MF plates and slice.' }].map((s, i) => <li key={i}><span className="mono step-n">{pad(i + 1)}</span><div><strong>{s.title}</strong><p>{s.text}</p></div></li>)}</ol>
-   <footer className="modal-foot"><a className="link-muted" href={INSPIRATION} target="_blank" rel="noreferrer">Inspiration ↗</a><button className="btn primary" onClick={() => setHelpOpen(false)}>Close</button></footer>
+   <header className="modal-head"><div><span className="micro">Slotly · Mengxi He</span><h2 id="help-title">Quick guide</h2></div><button className="icon-btn" aria-label="Close help" onClick={() => setHelpOpen(false)}>×</button></header>
+   <ol className="modal-body steps">{[
+    { title: 'Set drawer & printer', text: 'Enter inside width, length and depth. Tiles automatically fit your printer bed.' },
+    { title: 'Merge tiles for bigger spaces', text: 'Click any seam bar in the right grid to remove the wall between tiles. Pieces lock together with flat floor dovetails and stepped wall lap joints.' },
+    { title: 'Add stacked layers', text: 'Click + L2 to add an upper layer supported by corner/edge rods. Toggle tiles to build partial shelves.' },
+    { title: 'Export & print', text: 'Download arranged 3MF/STL plates (with flat-printed rods if enabled) or switch to Slice & Print.' },
+   ].map((s, i) => <li key={i}><span className="mono step-n">{pad(i + 1)}</span><div><strong>{s.title}</strong><p>{s.text}</p></div></li>)}</ol>
+   <footer className="modal-foot"><small>Drag handles in 3D to resize</small><button className="btn primary" onClick={() => setHelpOpen(false)}>Done</button></footer>
   </section></div>}
  </>;
 }
