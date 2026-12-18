@@ -3,6 +3,7 @@
  * and the Manufacturing view keeps its live data across tab switches.
  * Base URL and auto-connect are persisted in localStorage. Connecting only reads (info + subscriptions).
  */
+import { storageKey, isOwner } from '../session';
 import { useSyncExternalStore } from 'react';
 import { MoonrakerClient, defaultPrinterUrl, mixedContent, normalizeBaseUrl, type ConnectionState, type ErrorKind, type KlippyState, type PrinterInfo, type PrinterStatus, type ServerInfo, type Transport } from './moonraker';
 
@@ -20,13 +21,17 @@ export type PrinterSnapshot = {
  autoConnect: boolean;
 };
 
-const URL_KEY = 'slotly-printer-url', AUTO_KEY = 'slotly-printer-autoconnect';
+const URL_KEY = storageKey('slotly-printer-url'), AUTO_KEY = storageKey('slotly-printer-autoconnect');
 const read = (k: string) => { try { return localStorage.getItem(k); } catch { return null; } };
 const write = (k: string, v: string) => { try { localStorage.setItem(k, v); } catch { /* session only */ } };
-function initialUrl() { try { return normalizeBaseUrl(read(URL_KEY) || defaultPrinterUrl()); } catch { return defaultPrinterUrl(); } }
+function initialUrl() {
+ const saved = read(URL_KEY);
+ if (saved) try { return normalizeBaseUrl(saved); } catch { /* use the default */ }
+ return isOwner() ? defaultPrinterUrl() : '';
+}
 
 let client: MoonrakerClient | null = null, offs: (() => void)[] = [];
-let snap: PrinterSnapshot = { url: initialUrl(), conn: 'idle', transport: null, klippy: 'unknown', klippyMessage: '', status: {}, autoConnect: read(AUTO_KEY) !== '0' };
+let snap: PrinterSnapshot = { url: initialUrl(), conn: 'idle', transport: null, klippy: 'unknown', klippyMessage: '', status: {}, autoConnect: read(AUTO_KEY) === '1' };
 const listeners = new Set<() => void>();
 function set(patch: Partial<PrinterSnapshot>) { snap = { ...snap, ...patch }; for (const l of [...listeners]) l(); }
 function sync() { if (client) set({ conn: client.state, transport: client.transport, klippy: client.klippy, klippyMessage: client.klippyMessage, status: client.status, server: client.serverInfo, printer: client.printerInfo }); }
@@ -56,7 +61,7 @@ export const printerStore = {
  },
  /** Called once at startup: reconnect to the saved printer unless the user disconnected (or the page is https → http). */
  init() {
-  if (client || !snap.autoConnect || typeof window === 'undefined') return;
+  if (client || !snap.url || !snap.autoConnect || typeof window === 'undefined') return;
   if (mixedContent(snap.url)) { set({ conn: 'offline', error: { kind: 'mixed-content', message: 'This page is served over https, so the browser blocks calls to an http printer. Run Slotly locally (npm run dev) to connect.' } }); return; }
   void printerStore.connect();
  },

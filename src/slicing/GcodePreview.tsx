@@ -15,6 +15,7 @@ import { formatMm } from './settings';
 export type Bed = { x0: number; y0: number; x1: number; y1: number };
 export type Ghost = { x: number; y: number; width: number; length: number; label: string };
 type Props = { model: GcodeModel | null; bed?: Bed; ghosts?: Ghost[]; theme: Theme;
+ compact?: boolean;
  /** Figure caption after "FIG. 02 —" (the plate); the visible layer and Z are appended. */ caption?: React.ReactNode;
  /** The sheet's title block; the figure caption is handed to it so it sits on its own line right above the block. */ titleBlock?: (caption: React.ReactNode) => React.ReactNode;
  /** Rendered over the canvas (stage cards, the title block). */ children?: React.ReactNode };
@@ -36,12 +37,12 @@ const SHORT: Partial<Record<FeatureId, string>> = { outer: 'Ext. perim.', overha
 type Feature = { base: THREE.LineSegments; top: THREE.LineSegments; rest: THREE.Color; dimmed: THREE.Color };
 type Api = { reset: () => void; top: () => void; zoom: (f: number) => void; apply: () => void };
 
-export default function GcodePreview({ model, bed, ghosts, theme, caption, titleBlock, children }: Props) {
+export default function GcodePreview({ model, bed, ghosts, theme, caption, titleBlock, children, compact }: Props) {
  const mount = useRef<HTMLDivElement>(null), axes = useRef<SVGSVGElement>(null), api = useRef<Api | null>(null);
  const layers = model?.layerZ.length ?? 0;
  const [range, setRange] = useState<[number, number]>([0, Math.max(0, layers - 1)]);
  const [hidden, setHidden] = useState<Set<FeatureId>>(() => new Set(DEFAULT_HIDDEN));
- const [view, setView] = useState<'3d' | 'top'>('3d'), [legendOpen, setLegendOpen] = useState(() => typeof matchMedia === 'undefined' || matchMedia('(min-width: 1024px)').matches), [failed, setFailed] = useState(false);
+ const [view, setView] = useState<'3d' | 'top'>('3d'), [legendOpen, setLegendOpen] = useState(() => !compact && (typeof matchMedia === 'undefined' || matchMedia('(min-width: 1024px)').matches)), [failed, setFailed] = useState(false);
  const state = useRef({ range, hidden, layers }); state.current = { range, hidden, layers };
  // A new model shows every layer.
  useEffect(() => { setRange([0, Math.max(0, layers - 1)]); }, [model, layers]);

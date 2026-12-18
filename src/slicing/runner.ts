@@ -42,12 +42,13 @@ async function loop() {
   });
   const setTarget = (patch: Partial<PlateJob>) => task.isTest ? jobsStore.setTestJob(patch) : jobsStore.setJob(task.plate.index, patch);
   const versionKey = task.isTest ? 'test' : String(task.plate.index);
-  const version = jobsStore.nextVersion(versionKey);
+  const version = task.design.snapshot ? undefined : jobsStore.nextVersion(versionKey);
   setTarget({ designHash: task.designHash, configHash: cfg, status: 'slicing', version, error: undefined, warnings: undefined });
   try {
    const r = await slicePlate(task.plate, task.design, task.config, { name: task.isTest ? 'slotly-joint-test' : undefined, version, signal: ctrl.signal });
    freshJobs.add(r.jobId);
-   setTarget({ designHash: task.designHash, configHash: cfg, status: 'done', version, jobId: r.jobId, stats: r.stats, filename: r.filename, warnings: r.warnings, error: undefined, uploaded: undefined });
+   if (version && r.version && r.version > version) jobsStore.recordVersion(versionKey, r.version);
+   setTarget({ designHash: task.designHash, configHash: cfg, status: 'done', version: r.version ?? version, jobId: r.jobId, stats: r.stats, filename: r.filename, warnings: r.warnings, error: undefined, uploaded: undefined });
    set({ finished: state.finished + 1 });
   } catch (e) {
    if (ctrl.signal.aborted) { restore(task); continue; }

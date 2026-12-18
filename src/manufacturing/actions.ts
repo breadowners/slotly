@@ -36,7 +36,9 @@ export type PreparedPlate = { blob: Blob; temps: { extruder?: number; bed?: numb
 /** Fetch a sliced plate's G-code from the local bridge and read its temperatures from the config footer. */
 export async function preparePlate(job: PlateJob): Promise<PreparedPlate> {
  if (!job.jobId) throw new BridgeError('This plate has not been sliced yet.', 404);
- const blob = await fetchGcodeBlob(job.jobId);
+ return describePlate(await fetchGcodeBlob(job.jobId));
+}
+export async function describePlate(blob: Blob): Promise<PreparedPlate> {
  const tail = await blob.slice(Math.max(0, blob.size - 160_000)).text();
  const num = (key: string) => { const m = tail.match(new RegExp(`^; ${key} = ([\\d.]+)`, 'm')); return m ? Number(m[1]) : undefined; };
  const str = (key: string) => tail.match(new RegExp(`^; ${key} = (.+)$`, 'm'))?.[1]?.trim().replace(/^"|"$/g, '');
@@ -95,4 +97,14 @@ export async function sendGcode(script: string) {
  for (const line of script.split('\n')) feeds.log('command', line);
  try { await c.gcode(script); }
  catch (e) { feeds.log('error', `!! ${(e as Error).message}`); throw e; }
+}
+
+/** A library reprint never changes the current design's upload markers or overwrites the original. */
+export async function reprintArchive(expected: MoonrakerClient, id: string, blob: Blob) {
+ if (printerStore.client() !== expected) throw new Error('Printer changed. Review the new printer before starting.');
+ idleClient();
+ const filename = `reprint-${id}-${crypto.randomUUID().slice(0, 8)}.gcode`;
+ const r = await logged(`upload ${filename}`, () => expected.upload(blob, filename, { path: SLOTLY_DIR }));
+ if (printerStore.client() !== expected || r.item.path !== `${SLOTLY_DIR}/${filename}`) throw new Error('Printer or file changed during upload. Print was not started.');
+ await startPrint(r.item.path);
 }

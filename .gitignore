@@ -5,3 +5,20 @@ playwright-report
 test-results
 
 *.tsbuildinfo
+
+# Private libraries, credentials, slicer results and local exports
+.slotly/
+.env
+.env.*
+!.env.example
+owner.sha256
+*.sqlite*
+*.db
+*.db-*
+*.gcode
+*.bgcode
+*.3mf
+*.stl
+*.slotly.json
+slotly-*-print-plates.zip
+job.json

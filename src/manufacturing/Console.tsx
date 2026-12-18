@@ -1,4 +1,5 @@
 /** Collapsible console drawer: Klipper's gcode responses, and a G-code input (confirmed on first use per session). */
+import { storageKey } from '../session';
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { printerStore, usePrinter } from './printer';
 import { feeds, useFeeds } from './feeds';
@@ -6,7 +7,7 @@ import { consoleScript } from './format';
 import { useConfirm } from './dialogs';
 import { sendGcode } from './actions';
 
-const OPEN_KEY = 'slotly-mfg-console';
+const OPEN_KEY = storageKey('slotly-mfg-console');
 const readOpen = () => { try { return localStorage.getItem(OPEN_KEY) === '1'; } catch { return false; } };
 /**
  * Console confirmation, armed in memory only: a reload asks again, and so does any other printer (or a reconnect),

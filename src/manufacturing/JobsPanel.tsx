@@ -2,8 +2,10 @@
  * Right panel: sliced plates from the Slicing workspace (upload / upload & print / queue all),
  * the Moonraker job queue, G-code files on the printer and recent print history.
  */
+import { storageKey } from '../session';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useAppState } from '../appState';
+import { printKey } from '../library/api';
 import { useShell } from '../shell';
 import { configHash, effectiveStatus, useJobs, type PlateJob, type SliceStatus } from '../jobs';
 import { pad } from '../ui';
@@ -17,7 +19,7 @@ import { plateThumb } from './thumbs';
 import { SLOTLY_DIR, type FileMetadata, type HistoryJob } from './moonraker';
 
 type Tab = 'plates' | 'queue' | 'files' | 'history';
-const TAB_KEY = 'slotly-mfg-jobs-tab';
+const TAB_KEY = storageKey('slotly-mfg-jobs-tab');
 const BED_CHECK = 'Bed is clear and ready';
 const errText = (e: unknown) => (e as Error)?.message || String(e);
 
@@ -311,7 +313,7 @@ const printerClientMeta = (path: string) => printerStore.client()?.fileMetadata(
 
 const HISTORY_TONE: Record<HistoryJob['status'], string> = { completed: 'ok', cancelled: 'idle', error: 'error', klippy_shutdown: 'error', klippy_disconnect: 'error', interrupted: 'warn', in_progress: 'busy', server_exit: 'warn' };
 function HistoryPane() {
- const f = useFeeds(), p = usePrinter();
+ const f = useFeeds(), p = usePrinter(), { setTab, setLibraryTarget } = useShell();
  if (p.conn !== 'connected') return <div className="empty-note">Connect to the printer to see its print history.</div>;
  if (f.historyError) return <div className="empty-note">{f.historyError}</div>;
  if (!f.history) return <div className="empty-note">Loading…</div>;
@@ -323,6 +325,10 @@ function HistoryPane() {
     <span className="file-name" title={j.filename}>{ver && <span className="ver-tag">{ver}</span>}{basename(j.filename)}</span>
     <span className="file-sub">{[j.status.replace(/_/g, ' '), ago(j.start_time), duration(j.print_duration), j.filament_used ? filament(null, j.filament_used) : null].filter(Boolean).join(' · ')}</span>
    </div>
+   <button className="btn ghost small" disabled={!p.printer?.hostname} onClick={() => {
+    setLibraryTarget({ filter: 'Prints', id: printKey({ printer: p.printer!.hostname, job: j.job_id, started: j.start_time }) });
+    setTab('library');
+   }}>View</button>
   </li>; })}
  </ul>;
 }

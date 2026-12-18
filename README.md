@@ -34,6 +34,7 @@ Store-bought drawer trays never match real furniture dimensions. Grid systems ea
 | **3. Test the Fit** | Click **Test joints** in the top bar and print the compact 14 mm calibration plate. | Generates labeled tolerance coupons (`-0.05` / `0` / `+0.05 mm`) for only the joint types active in your design. |
 | **4. Nest & Slice** | Click **Export** (3MF / STL / SVG / ZIP) or open the **Slice** workspace. | Packs solid trays with MaxRects and interlocks hollow bottomless frames inside each other's cavities (`0° / 90° / 180° / 270°`, ≥ 6 mm clearance). |
 | **5. Print** | Open the **Print** workspace and send versioned plates (`v1`, `v2`, …) to Klipper / Moonraker. | Streams live temperatures, progress, webcam feed, and job queue with confirmation gates on every physical action. |
+| **6. Save & revisit** | Choose **Save** in Design, then open **Library** to revisit a drawer or reprint a plate. | Keeps design revisions, sliced files and print runs together for each drawer. |
 
 ---
 
@@ -90,7 +91,7 @@ Store-bought drawer trays never match real furniture dimensions. Grid systems ea
 
 ### Prerequisites
 
-- **Node.js 20+** and **npm** (required to run Slotly locally)
+- **Node.js 22.13+** with built-in SQLite support and **npm**
 - **PrusaSlicer 2.9+** *(optional — only needed if you want one-click in-browser slicing; Export to 3MF/STL/ZIP works without it)*
 - **Klipper + Moonraker** *(optional — only needed for direct printer control; you can also test the Print tab using the bundled mock printer)*
 
@@ -182,6 +183,53 @@ Paste `http://127.0.0.1:7125` into the **Print** tab to test uploading, slicing,
 
 ---
 
+## Private online library
+
+In **Design → Save**, choose **New drawer** for a separate history or select an existing drawer to add a version. Each drawer has its own ID, so names can repeat. Opening a library version keeps its drawer selected. Opening a local file or resetting the design starts a new drawer. **Download JSON** still works on static hosting. The working draft stays in this browser.
+
+In **Library**, select a saved design for a read-only 3D preview. **Open in Design** loads a working copy. You can also import older Slotly JSON files, Slotly print-pack ZIPs and text G-code up to 70 MB. Every successful slice archives its project snapshot when available, the centered plate 3MF and the exact G-code. **Saved plates** shows each plate once, in numerical order, with the latest slice for that design version. Choose a plate and use **Slice version** to inspect or download an earlier file. New slice numbers start at 1 for each plate in each design version. Existing G-code keeps its original filename and version.
+
+**Slices** and **Prints** group plates by drawer. Choose a design version within a drawer, then choose a plate. Use **Print run** to review individual attempts. The preview, downloads and reprint action follow the selected record. Unlinked files and printer jobs stay in separate groups. A repeated filename alone cannot establish which drawer a file came from.
+
+**Prints** syncs Moonraker history when you open Library with a connected printer. **Print → History → View** opens an individual job. Older slices may have only G-code, which you can still inspect layer by layer. For jobs without an archived file, use **Save printer file** while connected to the original printer. A missing file or ambiguous match leaves a history record. Filename-based matches are labeled. Always verify the preview and machine compatibility.
+
+**Reprint** checks the archived file's SHA-256 digest and asks you to confirm the printer, material and clear bed. It uploads under a unique name and starts the original G-code on the same idle printer. To change the print settings or target machine, open the design and slice again.
+
+### Access and storage
+
+A fresh installation starts with an empty library. The repository and client build contain no saved projects, print history or account configuration. Each installation uses its own storage on the host. A static site supports design and export only. Run the server to save online.
+
+**On your computer** run `npm run private` and open [Library](http://localhost:5199/#library). Localhost has owner access, so use a trusted computer and a separate browser profile for each person. Printer connections are opt-in. In **Print**, check the Moonraker address and select **Connect** once to enable automatic reconnection.
+
+**On your other devices** use [Tailscale Serve](https://tailscale.com/docs/features/tailscale-serve) with the server running. To link your local library and printer to your own Tailscale login, set the server-side environment variable before starting Slotly. Substitute your login in this example.
+
+```sh
+SLOTLY_OWNER_LOGIN=you@example.com npm run private
+# In another terminal, if you have no existing Serve route
+tailscale serve --https=8443 http://localhost:5199
+```
+
+Open the private HTTPS address Serve prints and select **Library**. Keep the computer awake. A persistent alternative to the environment variable is an `owner.sha256` file in the library directory containing the lowercase hexadecimal SHA-256 digest of the trimmed, lowercased login. The environment variable takes priority. Restart after changing either setting.
+
+- Other authenticated logins get separate libraries, print histories, slice caches and browser drafts. They can save, preview, slice with bundled profiles and connect their own browser-accessible HTTPS Moonraker server. Only the owner can use the host printer proxy, personal presets and desktop slicer.
+- Without an owner binding, every remote login gets a separate library. Remote requests with no identity are denied. Changing a login changes its library association. The server administrator has access to the data on disk.
+- Keep the service on loopback behind Serve and restrict access to trusted tailnet members. This setup relies on Serve to verify identities and remove spoofed headers. Avoid public hosting, Funnel and generic forwarding proxies. Anyone with direct access to localhost has owner access.
+
+**Storage and backups** use `~/.slotly/library/library.sqlite` for the owner and `accounts/<login hash>/library.sqlite` under that directory for other logins. The same paths apply to `npm run dev`, `npm start` and `npm run private`. To back up, stop Slotly and copy the library directory. Keep data outside the checkout and the web root. The archive grows as you save and slice. Each library recovers its own rolling cache of up to 48 previous slices. Setting `SLOTLY_LIBRARY_DIR` creates an independent storage location with its own cache unless you explicitly set `SLOTLY_SLICER_DIR`. Use a separate cache for each installation.
+
+### Recover older prints
+
+Open Library once to import the cache, then run these optional commands on the host.
+
+```sh
+npm run import:history
+npm run restore:projects -- "Drawer 01" first.slotly.json second.slotly.json
+```
+
+These commands write to the local owner’s library. The first command reads Moonraker at `SLOTLY_PRINTER` (default `http://mainsailos.local`), saves job records and copies surviving G-code when size and modification time match. The second imports each project export as a separate drawer in file modification order and uses the default local PrusaSlicer profile in a temporary directory. Rebuilt 3MFs are attached only when the plate number and movement commands match a cached slice. Original G-code stays unchanged. Neither command starts a print.
+
+---
+
 ## Controls & Design Reference
 
 ### Direct 3D Editing Shortcuts
@@ -215,14 +263,16 @@ Paste `http://127.0.0.1:7125` into the **Print** tab to test uploading, slicing,
 ```sh
 npm run dev           # Start Vite dev server + local slicer bridge (http://localhost:5173)
 npm start             # Build + serve production app + local slicer bridge (http://localhost:4173)
+npm run private       # Build and serve on localhost:5199 for private access
 npm run build         # TypeScript type-check + production Vite bundle
-npm test              # Full test suite (112+ geometry/nesting/state tests + slicer bridge + mock printer)
+npm test              # Full test suite including geometry, library, slicer bridge and mock printer
 npm run mock:printer  # Simulated Moonraker/Klipper server at http://127.0.0.1:7125
 ```
 
 `npm test` continuously verifies:
 - **Watertight 2-manifold geometry** (closed edges, consistent outward winding, positive signed volume) across floored, bottomless, open-outer-wall, flared, edge-finished (`SHARP`, `MACHINED`, `STANDARD`, `SOFT`), dovetail/tongue, open-seam, multi-level rod socket, and joint fit test meshes.
 - **Collision-free 2D shape nesting** (exact mesh-to-mesh clearance `≥ 6 mm` and strict bed bounds across `0° / 90° / 180° / 270°` rotations).
+- **Library history and privacy** including separate accounts, per-drawer revisions, versioned plate files, and reprints against a simulated printer.
 - **End-to-end reliability:** 3MF / STL / SVG / ZIP export round-trips, project JSON v1–v5 migration, Undo/Redo history, PrusaSlicer bridge security & INI merging, and Moonraker WebSocket/REST client behavior.
 
 ---
@@ -245,11 +295,12 @@ npm run mock:printer  # Simulated Moonraker/Klipper server at http://127.0.0.1:7
 ### 3D Viewport, State, Slicing & Manufacturing
 
 - `src/viewportEngine.ts` & `src/Viewport.tsx` — Three.js stage, semi-transparent 3D Drawer shell (`showDrawer`), 3D plate badges (`showPlates`), handle drag, and 3D element picking/highlighting (`ElementSelection`: dividers, shared walls, outer walls, cell floors).
-- `src/appState.tsx` — shared React context for Design, Slice, Print, Undo/Redo (`src/history.ts`), and Joint Fit Test state.
+- `src/appState.tsx` — shared React context for Design, Slice, Print, Library, Undo/Redo (`src/history.ts`), and Joint Fit Test state.
 - `src/design/DesignView.tsx` & `src/design/FinishPanel.tsx` — Design workspace UI, `Delete`/`Backspace` element deletion, `Ctrl/⌘Z` capture-phase Undo/Redo, and technical section drawings (`src/drawings.tsx`).
 - `src/jobs.ts` — `localStorage`-backed slicing store (`jobs`, independent `testJob`, monotonic `versions` counter, deterministic `designHash` stale detection).
 - `server/profiles.ts` & `server/slicer-bridge.ts` — local Vite middleware wrapping PrusaSlicer CLI (`/api/slicer/*`), INI merging, override allowlist/bounds, versioned `gcodeFilename`, PNG thumbnail injection.
 - `src/slicing/*` — Slicing workspace (`SlicingView.tsx`), sequential client queue (`runner.ts`), Web Worker G-code parser & 3D toolpath preview.
+- `src/library/*`, `server/library.ts` and `server/access.ts` — Library workspace, SQLite archive and account isolation.
 - `src/manufacturing/*` — direct Moonraker WebSocket/HTTP client (`moonraker.ts`), live webcam + job strip (`Stage.tsx`), plate/queue/files/history management (`JobsPanel.tsx`), version badge parser (`format.ts`), safety confirmation dialogs.
 
 ### Hardware Calibration Log (Ender-3 Pro Bowden + SKR Mini E3 V3.0 + Klipper)
