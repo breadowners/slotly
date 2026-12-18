@@ -12,7 +12,7 @@
  */
 import * as THREE from 'three';
 import polygonClipping, { type MultiPolygon, type Polygon, type Ring as ClipRing } from 'polygon-clipping';
-import { dividerPositions, type Settings, type Tile } from './geometry';
+import { dividerPositions, type Settings, type Side, type Tile } from './geometry';
 import { defaultConnection, femaleJointPolygon, maleJointPolygon, type Connection } from './connections';
 import { cap, Soup } from './finish';
 import { defaultOpenJoint, resolveSeamTeeth, wallLockMetrics, type OpenSeamJoint, type RodSocket } from './levels';
@@ -192,7 +192,7 @@ export function zStackTrayGeometry(
  c: Connection = defaultConnection,
  oj: OpenSeamJoint = defaultOpenJoint,
 ): THREE.BufferGeometry {
- const W = tile.width, L = tile.length, H = tile.height ?? s.height, base = s.base;
+ const W = tile.width, L = tile.length, H = tile.height ?? s.height, bottomless = !!s.bottomless, base = bottomless ? 0 : s.base;
  const open = tile.openEdges ?? { left: false, right: false, front: false, back: false };
  const tol = oj.tolerance;
  const bridge = Math.max(0, s.gap - tol);
@@ -207,12 +207,14 @@ export function zStackTrayGeometry(
  const bothSub: Polygon[] = [];
 
  // Closed outer walls (extending across `bridge` on perpendicular positive open sides so outer walls meet with exact `tol` clearance)
+ const removedWalls = new Set(tile.layout.openWalls || []);
+ const wallMissing = (side: Side) => open[side] || (!tile.edges?.[side] && removedWalls.has(side));
  const xWallLo = open.left ? trim : 0, xWallHi = open.right ? W + bridge : W;
  const yWallLo = open.front ? trim : 0, yWallHi = open.back ? L + bridge : L;
- if (!open.left) wallAdd.push(rect(0, yWallLo, s.wall, yWallHi));
- if (!open.right) wallAdd.push(rect(W - s.wall, yWallLo, W, yWallHi));
- if (!open.front) wallAdd.push(rect(xWallLo, 0, xWallHi, s.wall));
- if (!open.back) wallAdd.push(rect(xWallLo, L - s.wall, xWallHi, L));
+ if (!wallMissing('left')) wallAdd.push(rect(0, yWallLo, s.wall, yWallHi));
+ if (!wallMissing('right')) wallAdd.push(rect(W - s.wall, yWallLo, W, yWallHi));
+ if (!wallMissing('front')) wallAdd.push(rect(xWallLo, 0, xWallHi, s.wall));
+ if (!wallMissing('back')) wallAdd.push(rect(xWallLo, L - s.wall, xWallHi, L));
 
  // Internal compartment dividers
  for (const cx of dividerPositions(tile, 'x')) wallAdd.push(rect(cx - s.wall / 2, yWallLo, cx + s.wall / 2, yWallHi));
@@ -323,6 +325,56 @@ export function zStackTrayGeometry(
  let wallMP: MultiPolygon = wallParts.length ? polygonClipping.union(wallParts[0], ...wallParts.slice(1)) : [];
  if (wallMP.length && bothSub.length) wallMP = polygonClipping.difference(wallMP, ...bothSub);
 
+ const P1 = extractPolys(wallMP);
+ if (bottomless) {
+  const pos = new Soup();
+  const sockSegs = 24;
+  const botExtra = P1.map(() => [] as Pt[][]);
+  const topExtra = P1.map(() => [] as Pt[][]);
+  for (const sk of sockets) {
+   const holeCW = circleRing(sk.x, sk.y, sk.holeR, sockSegs, false);
+   const needBot = sk.bottomDepth > 0 || sk.through;
+   const needTop = sk.topDepth > 0 || sk.through;
+   if (needBot) {
+    const idx = P1.findIndex(p => pointInPoly([sk.x, sk.y], p));
+    if (idx >= 0) botExtra[idx].push(holeCW);
+   }
+   if (needTop) {
+    const idx = P1.findIndex(p => pointInPoly([sk.x, sk.y], p));
+    if (idx >= 0) topExtra[idx].push(holeCW);
+   }
+   if (sk.through) {
+    extrudeRing(pos, holeCW, 0, H);
+   } else {
+    if (sk.bottomDepth > 0) {
+     const d = sk.bottomDepth;
+     extrudeRing(pos, holeCW, 0, d);
+     const apexZ = d + sk.holeR;
+     for (let i = 0; i < holeCW.length; i++) {
+      const a = holeCW[i], b = holeCW[(i + 1) % holeCW.length];
+      pos.tri(a[0], a[1], d, b[0], b[1], d, sk.x, sk.y, apexZ);
+     }
+    }
+    if (sk.topDepth > 0) {
+     const zFloor = H - sk.topDepth;
+     extrudeRing(pos, holeCW, zFloor, H);
+     for (let i = 0; i < holeCW.length; i++) {
+      const a = holeCW[i], b = holeCW[(i + 1) % holeCW.length];
+      pos.tri(sk.x, sk.y, zFloor, b[0], b[1], zFloor, a[0], a[1], zFloor);
+     }
+    }
+   }
+  }
+  P1.forEach((p, i) => cap(pos, p.outer, [...p.holes, ...botExtra[i]], 0, false));
+  extrudePolys(pos, P1, 0, H);
+  P1.forEach((p, i) => cap(pos, p.outer, [...p.holes, ...topExtra[i]], H, true));
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.BufferAttribute(pos.done(), 3));
+  geometry.userData.tangentEdges = new Float32Array(0);
+  geometry.userData.tangentTiers = new Uint8Array(0);
+  return geometry;
+ }
+
  const floorParts = [...floorAdd, ...bothAdd];
  let floorMP: MultiPolygon = polygonClipping.union(floorParts[0], ...floorParts.slice(1));
  const allFloorSub = [...floorSub, ...bothSub];
@@ -333,7 +385,6 @@ export function zStackTrayGeometry(
  const exposedMP: MultiPolygon = wallMP.length ? polygonClipping.difference(floorMP, wallMP) : floorMP;
 
  const P0 = extractPolys(floorMP);
- const P1 = extractPolys(wallMP);
  const exposed = extractPolys(exposedMP);
 
  // Harmonize vertices across P0, P1, and exposed at z = base so zero T-junctions exist anywhere

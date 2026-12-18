@@ -21,6 +21,7 @@ export type Project = {
  color?: string;
  printer: Printer;
  openSeams?: OpenSeam[];
+ excluded?: string[];
  openJoint?: OpenSeamJoint;
  upperLevels?: UpperLevel[];
  rodConfig?: RodConfig;
@@ -34,6 +35,7 @@ export const serializeProject = (p: Omit<Project, 'version'>): Project => ({
  color: p.color,
  printer: p.printer,
  ...(p.openSeams?.length ? { openSeams: normalizeOpenSeams(p.openSeams) } : {}),
+ ...(p.excluded?.length ? { excluded: [...new Set(p.excluded)].sort() } : {}),
  ...(p.openJoint ? { openJoint: p.openJoint } : {}),
  ...(p.upperLevels?.length ? {
   upperLevels: p.upperLevels.map(u => ({
@@ -47,10 +49,13 @@ export const serializeProject = (p: Omit<Project, 'version'>): Project => ({
  } : {}),
  ...(p.upperLevels?.length && p.rodConfig ? { rodConfig: p.rodConfig } : {}),
 });
+const VALID_SIDES = new Set(['left', 'right', 'front', 'back']);
 /** Shape check only; layoutFits (minimum opening) and the joint receiver checks decide what physically fits. */
 export const layoutValid = (l: Layout) => !!l && typeof l === 'object' && Number.isInteger(l.columns) && Number.isInteger(l.rows) && l.columns >= 1 && l.rows >= 1
  && (l.split === undefined || Number.isFinite(l.split) && l.split > 0 && l.split < 100)
- && (l.xs === undefined || fractionsValid(l.xs, l.columns - 1)) && (l.ys === undefined || fractionsValid(l.ys, l.rows - 1));
+ && (l.xs === undefined || fractionsValid(l.xs, l.columns - 1)) && (l.ys === undefined || fractionsValid(l.ys, l.rows - 1))
+ && (l.bottomless === undefined || typeof l.bottomless === 'boolean')
+ && (l.openWalls === undefined || Array.isArray(l.openWalls) && l.openWalls.every(s => typeof s === 'string' && VALID_SIDES.has(s)));
 /** Validates saved or imported project data across versions 1–5. Throws on invalid data. */
 export function parseProject(data: unknown): Project {
  const d = data as Partial<Project> | null;
@@ -70,6 +75,11 @@ export function parseProject(data: unknown): Project {
  if (!validLayouts(d.layouts)) throw new Error('Invalid layouts.');
  const connection = normalizeConnection(d.connection);
  const openSeams = d.version === PROJECT_VERSION ? normalizeOpenSeams(d.openSeams) : [];
+ let excluded: string[] = [];
+ if (d.version === PROJECT_VERSION && d.excluded !== undefined) {
+  if (!Array.isArray(d.excluded) || d.excluded.some(x => typeof x !== 'string')) throw new Error('Invalid modules.');
+  excluded = [...new Set(d.excluded)].sort();
+ }
  const openJoint = d.version === PROJECT_VERSION && d.openJoint !== undefined ? normalizeOpenJoint(d.openJoint) : { ...defaultOpenJoint };
  const rodConfig = d.version === PROJECT_VERSION && d.rodConfig !== undefined ? normalizeRodConfig(d.rodConfig) : { ...defaultRodConfig };
  const upperLevels: UpperLevel[] = [];
@@ -90,7 +100,7 @@ export function parseProject(data: unknown): Project {
    });
   }
  }
- const built = buildLevels(settings, d.layouts, connection, printer, openSeams, openJoint, upperLevels, rodConfig);
+ const built = buildLevels(settings, d.layouts, connection, printer, openSeams, openJoint, upperLevels, rodConfig, excluded);
  if (built.errors.length) throw new Error('Invalid connection.');
  return {
   version: PROJECT_VERSION,
@@ -100,6 +110,7 @@ export function parseProject(data: unknown): Project {
   color: typeof d.color === 'string' ? d.color : undefined,
   printer,
   openSeams,
+  ...(excluded.length ? { excluded } : {}),
   openJoint,
   upperLevels,
   rodConfig,

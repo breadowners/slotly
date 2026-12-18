@@ -1,8 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { unzipSync, strFromU8 } from 'fflate';
-import { defaults, makeTiles } from './geometry';
+import { buildLevels, defaults, makeTiles } from './geometry';
 import { defaultConnection, jointCount } from './connections';
+import { defaultOpenJoint, seamKey } from './levels';
+import { defaultPrinter } from './printers';
 import { PRINT_BED, packPlates, planPlates, plate3MF, plateSTL, plateSVG, printPack, placedGeometry, type PrintPart, type PrintPlate } from './printing';
 function checkPlates(plates:PrintPlate[],count:number){
  const parts=plates.flatMap(p=>p.parts);assert.equal(parts.length,count);assert.equal(new Set(parts.map(p=>p.id)).size,count);
@@ -78,4 +80,49 @@ test('downloaded SVG plans use the same actual model drawing as the on-screen pr
  const c={...defaultConnection,type:'dovetail' as const},tiles=makeTiles(defaults,{},c),plates=planPlates(tiles,defaults,c),files=unzipSync(printPack(plates,tiles,defaults,c,{}));
  for(const p of plates){const svg=strFromU8(files[`layouts/plate-${String(p.index+1).padStart(2,'0')}.svg`]);assert.equal(svg,plateSVG(p,defaults,c));const screen=plateSVG(p,defaults,c,false);assert.deepEqual([...svg.matchAll(/<path [^>]+/g)].map(m=>m[0]),[...screen.matchAll(/<path [^>]+/g)].map(m=>m[0]));}
  assert.equal([...plateSVG(plates[0],defaults,c).matchAll(/data-part-id=/g)].length,plates[0].parts.length);assert.equal(jointCount(tiles,c),14);
+});
+test('2D shape nesting packs hollow bottomless L/U/blade divider frames onto far fewer plates with strict clearance and bed bounds',()=>{
+ // Exact bedside drawer scenario: 430x350x100, 3x2 bottomless open-outer-wall grid with right column merged (6 parts -> 1–2 nested plates instead of 6!).
+ const s={...defaults,width:430,length:350,drawerHeight:100,height:50};
+ const c={...defaultConnection,type:'dovetail' as const};
+ const layouts={
+  '0-0':{columns:1,rows:1,bottomless:true,openWalls:['left' as const,'front' as const]},
+  '0-1':{columns:1,rows:1,bottomless:true,openWalls:['front' as const]},
+  '0-2':{columns:1,rows:1,bottomless:true,openWalls:['right' as const,'front' as const]},
+  '1-0':{columns:1,rows:1,bottomless:true,openWalls:['left' as const,'back' as const]},
+  '1-1':{columns:1,rows:1,bottomless:true,openWalls:['back' as const]},
+  '1-2':{columns:1,rows:1,bottomless:true,openWalls:['right' as const,'back' as const]},
+ };
+ const built=buildLevels(s,layouts,c,defaultPrinter,[seamKey('y',0,2)],defaultOpenJoint);
+ assert.deepEqual(built.errors,[]);
+ const plates=planPlates(built.allTiles,s,c,defaultPrinter,defaultOpenJoint);
+ assert.equal(plates.flatMap(p=>p.parts).length,6,'All 6 parts packed');
+ assert.ok(plates.length<=2,`Expected 6 hollow parts to nest onto <= 2 plates, got ${plates.length}`);
+ // Verify every vertex stays strictly inside the usable bed and no two placed meshes come closer than PRINT_BED.gap (6 mm).
+ for(const plate of plates){
+  const boxesPerPart:[number,number,number,number][][]=plate.parts.map(part=>{
+   const g=placedGeometry(part,s,c,defaultOpenJoint),p=g.getAttribute('position');
+   const triBoxes:[number,number,number,number][]=[];
+   for(let i=0;i<p.count;i+=3){
+    const x0=Math.min(p.getX(i),p.getX(i+1),p.getX(i+2)),x1=Math.max(p.getX(i),p.getX(i+1),p.getX(i+2));
+    const y0=Math.min(p.getY(i),p.getY(i+1),p.getY(i+2)),y1=Math.max(p.getY(i),p.getY(i+1),p.getY(i+2));
+    assert.ok(x0>=PRINT_BED.margin-1e-3&&x1<=PRINT_BED.width-PRINT_BED.margin+1e-3,`Part ${part.id} X in bed: [${x0}, ${x1}]`);
+    assert.ok(y0>=PRINT_BED.margin-1e-3&&y1<=PRINT_BED.length-PRINT_BED.margin+1e-3,`Part ${part.id} Y in bed: [${y0}, ${y1}]`);
+    triBoxes.push([x0,y0,x1,y1]);
+   }
+   g.dispose();
+   return triBoxes;
+  });
+  for(let a=0;a<boxesPerPart.length;a++)for(let b=a+1;b<boxesPerPart.length;b++){
+   let minDist=Infinity;
+   for(const [ax0,ay0,ax1,ay1] of boxesPerPart[a])for(const [bx0,by0,bx1,by1] of boxesPerPart[b]){
+    const dx=Math.max(0,ax0-bx1,bx0-ax1),dy=Math.max(0,ay0-by1,by0-ay1);
+    const d=Math.hypot(dx,dy);
+    if(d<minDist)minDist=d;
+   }
+   assert.ok(minDist>=PRINT_BED.gap-1e-3,`Parts ${plate.parts[a].id} and ${plate.parts[b].id} on plate ${plate.index+1} keep >= ${PRINT_BED.gap} mm clearance (got ${minDist.toFixed(2)} mm)`);
+  }
+  const svg=plateSVG(plate,s,c,true,defaultPrinter,undefined,false,defaultOpenJoint);
+  assert.ok(!svg.includes('NaN')&&svg.includes('data-surface="walls"'));
+ }
 });

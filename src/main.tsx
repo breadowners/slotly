@@ -67,7 +67,7 @@ function App() {
    </section>; })}
 
    <footer className="statusbar" ref={setStatus} />
-   <JointTestModal onInspectInSlicing={() => window.dispatchEvent(new CustomEvent('slotly:inspect-fit-test'))} />
+   <JointTestModal />
    {toast && <div className="toast" role={toastTone === 'error' ? 'alert' : 'status'} data-tone={toastTone}><span>{toast}</span><button aria-label="Dismiss notification" onClick={dismissToast}>×</button></div>}
   </div>
  </ShellProvider>;

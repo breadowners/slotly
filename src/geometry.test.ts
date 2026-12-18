@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as THREE from 'three';
 import polygonClipping from 'polygon-clipping';
-import { defaults, makeTiles, tileGeometry, tileVolume, validate, binarySTL, layoutFits, layoutIssue, dividerFractions, dividerPositions, dividerRange, clampDivider, withDivider, withDivisions, normalizeLayout } from './geometry';
+import { defaults, makeTiles, tileGeometry, tileVolume, validate, binarySTL, layoutFits, layoutIssue, dividerFractions, dividerPositions, dividerRange, clampDivider, withDivider, withDivisions, withoutDivider, normalizeLayout } from './geometry';
 import { PROJECT_VERSION, parseProject, serializeProject } from './project';
 import { defaultPrinter } from './printers';
 import { planPlates, plateSVG } from './printing';
@@ -199,4 +199,15 @@ test('flared trays export and draw: STL, plate SVG slopes and project round-trip
  const walls=(st:typeof defaults)=>{const ts=makeTiles(st),svg=plateSVG(planPlates(ts,st,defaultConnection)[0],st,defaultConnection);assert.ok(!svg.includes('NaN'));return (svg.match(/data-surface="slope" d="([^"]*)"/)?.[1].match(/M/g)||[]).length;};
  assert.ok(walls(s)>0&&walls(defaults)===0,'The visible inside slope of a flared wall is drawn (as a light slope band) in the top view');
  const v2=parseProject({version:2,settings:defaults,layouts:{'0-0':{columns:2,rows:1,split:30}},connection:defaultConnection,printer:defaultPrinter});assert.deepEqual(dividerFractions(v2.layouts['0-0'],'x'),[0.3]);
+});
+test('withoutDivider removes a single divider cleanly while preserving remaining positions and watertight meshes',()=>{
+ const l0={columns:4,rows:2,xs:[0.2,0.5,0.8],ys:[0.35]};
+ const l1=withoutDivider(l0,'x',1);assert.equal(l1.columns,3);assert.deepEqual(l1.xs,[0.2,0.8]);assert.deepEqual(l1.ys,[0.35]);
+ const l2=withoutDivider(l1,'x',0);assert.equal(l2.columns,2);assert.deepEqual(l2.xs,[0.8]);
+ const l3=withoutDivider(l2,'x',0);assert.equal(l3.columns,1);assert.equal(l3.xs,undefined);assert.equal(l3.split,undefined);
+ const lEven=withoutDivider({columns:3,rows:1,xs:[0.25,0.5]},'x',0);assert.equal(lEven.columns,2);assert.equal(lEven.xs,undefined,'Remaining 0.5 normalizes to even spacing');
+ const lLegacy=withoutDivider({columns:2,rows:1,split:35},'x',0);assert.equal(lLegacy.columns,1);assert.equal(lLegacy.split,undefined);
+ assert.deepEqual(withoutDivider(l0,'x',9),l0,'Out-of-bounds index is a no-op');
+ const tile=makeTiles(defaults)[0];
+ for(const layout of [l1,l2,l3,lEven,withoutDivider(l0,'y',0)]){const g=tileGeometry({...tile,layout},defaults);inspect(g);g.dispose();}
 });

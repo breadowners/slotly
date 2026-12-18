@@ -6,11 +6,11 @@
  */
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { dividerFractions, dividerPositions, flareOf, resolveZones, tileGeometry, type Axis, type Layout, type Settings, type Tile } from './geometry';
+import { dividerFractions, dividerPositions, flareOf, resolveZones, tileGeometry, tileSettings, type Axis, type Layout, type Settings, type Side, type Tile } from './geometry';
 import { creasedGeometry, finishParams, outlineGeometry, resolveFinish } from './finish';
 import { type Connection } from './connections';
 import { type Printer } from './printers';
-import { connectedSpaces, defaultOpenJoint, rodGeometry, spaceDividerCoords, totalStackHeight, type LevelData, type MergedSpace, type OpenSeamJoint, type RodPart } from './levels';
+import { connectedSpaces, defaultOpenJoint, rodGeometry, seamKey, spaceDividerCoords, totalStackHeight, type LevelData, type MergedSpace, type OpenSeamJoint, type RodPart } from './levels';
 import { moduleStart, openings, planDivider, planJointSeam, planSpaceDivider, planZoneSeam, seamAt, snapStep, snapTo, type DividerPlan, type EditContext, type JointSeamPlan, type SeamPlan, type SpaceDividerPlan } from './drag';
 
 export type Theme = 'paper' | 'graphite';
@@ -34,14 +34,22 @@ function readTokens(theme: Theme): Palette {
  for (const [key, name] of TOKENS) { const v = css.getPropertyValue(name).trim(); if (/^#[0-9a-f]{6}$/i.test(v)) C[key] = parseInt(v.slice(1), 16); }
  return C;
 }
+export type ElementSelection =
+ | { kind: 'divider'; axis: Axis; index: number; tileId: string; level: number }
+ | { kind: 'space-divider'; axis: Axis; index: number; spaceId: string; level: number }
+ | { kind: 'seam-wall'; tileId: string; side: Side; seam: string; level: number }
+ | { kind: 'outer-wall'; tileId: string; side: Side; level: number }
+ | { kind: 'floor'; tileId: string; level: number };
 export type SceneInput = {
- settings: Settings; tiles: Tile[]; selected: string; selectedIds?: string[]; color: string; connection: Connection; theme: Theme; printer: Printer;
- showBed: boolean; exploded: boolean; view: View; editable: boolean; dimensions: boolean;
+ settings: Settings; tiles: Tile[]; selected: string; selectedIds?: string[]; selectedElement?: ElementSelection | null; color: string; connection: Connection; theme: Theme; printer: Printer;
+ showBed: boolean; showDrawer?: boolean; exploded: boolean; view: View; editable: boolean; dimensions: boolean;
+ showPlates?: boolean; tilePlateIndex?: Record<string, number>; platePartCounts?: Record<number, number>;
  openJoint?: OpenSeamJoint; rods?: RodPart[]; levels?: LevelData[]; activeLevel?: number; isolateLevel?: boolean;
 };
 export type Handle = { id: string; kind: 'seam' | 'divider' | 'space-divider' | 'joint'; axis: Axis; index: number; tileId?: string; spaceId?: string; zoneIndex?: number; zoneStart?: number; a: THREE.Vector3; b: THREE.Vector3; width: number; probe: THREE.Vector3 };
 export type EngineHooks = {
  select: (id: string, level?: number, additive?: boolean) => void;
+ selectElement?: (element: ElementSelection | null) => void;
  /** The live design to plan a drag against (read once at drag start). */ context: () => EditContext;
  begin: () => void; end: (commit: boolean) => void;
  setSizes: (axis: Axis, sizes: number[]) => void; setLayout: (id: string, layout: Layout, level?: number) => void;
@@ -77,6 +85,7 @@ export class ViewportEngine {
  private meshes: THREE.Mesh[] = []; private handles: Handle[] = []; private pickBox = new THREE.BoxGeometry(1, 1, 1); private pickMaterial = new THREE.MeshBasicMaterial();
  private input?: SceneInput; private stageKey = ''; private corners: THREE.Vector3[] = []; private target = new THREE.Vector3(); private radius = 1; private span = 1;
  private anchors: [Anchor, THREE.Vector3][] = []; private chips: Chip[] = []; private chipEls: HTMLDivElement[] = [];
+ private plateTags: { text: string; selected: boolean; at: THREE.Vector3 }[] = []; private plateTagEls: HTMLDivElement[] = [];
  private auto = true; private frame = 0; private resize: ResizeObserver; private raycaster = new THREE.Raycaster(); private ndc = new THREE.Vector2();
  private hover?: Handle; private hoverPending?: PointerEvent; private drag?: Drag; private down?: { x: number; y: number; handled: boolean };
  /** Last release that hit a limit (for the dev test hook). */ lastLimit?: { kind: string; label: string; message: string };
@@ -117,8 +126,8 @@ export class ViewportEngine {
   // Capture phase on the host runs before OrbitControls' canvas listener, so a handle grab never orbits.
   on(host, 'pointerdown', e => this.onDown(e), { capture: true });
   on(host, 'pointermove', e => this.onMove(e));
-  on(host, 'pointerup', e => this.onUp(e));
-  on(host, 'pointercancel', e => { if (this.drag?.pointerId === e.pointerId) this.cancel(); });
+  on(window, 'pointerup', e => this.onUp(e));
+  on(window, 'pointercancel', e => { if (this.drag?.pointerId === e.pointerId) this.cancel(); });
   // Capture lost without a pointerup (window switch, element removed): treat as a release.
   on(renderer.domElement, 'lostpointercapture', e => { if (this.drag?.pointerId === e.pointerId) this.onUp(e); });
   on(host, 'pointerleave', () => { if (!this.drag) { this.setHover(undefined); this.setHoverTile(undefined); } });
@@ -178,8 +187,10 @@ export class ViewportEngine {
  }
  update(input: SceneInput) {
   const prev = this.input; this.input = input;
-  const { settings: s, tiles, printer, showBed, exploded, theme, levels = [], isolateLevel = false, activeLevel = 0 } = input, C = this.C = readTokens(theme);
+  const { settings: s, tiles, printer, showBed, showDrawer = false, exploded, theme, levels = [], isolateLevel = false, activeLevel = 0 } = input, C = this.C = readTokens(theme);
   const { width: w, length: l } = s;
+  const dH = Number.isFinite(s.drawerHeight) && s.drawerHeight > 0 ? s.drawerHeight : s.height;
+  const drawerWall = showDrawer ? Math.max(6, Math.min(12, Math.min(w, l) * 0.025)) : 0;
   const stackH = levels.length ? totalStackHeight(levels) : s.height;
   const zSpread = exploded && levels.length > 1 ? Math.max(22, stackH * 0.28) : 0;
   const h = isolateLevel && levels[activeLevel] ? levels[activeLevel].baseZ + levels[activeLevel].height : stackH + (levels.length > 1 ? (levels.length - 1) * zSpread : 0);
@@ -188,11 +199,11 @@ export class ViewportEngine {
   const offset = (t: Tile) => exploded ? [(t.column - maxColumn / 2) * spread, (t.row - maxRow / 2) * spread, (t.level ?? 0) * zSpread] : [0, 0, 0];
   // Scene bounds cover the drawer, exploded trays, and the printer's build volume when shown for scale.
   // The bed sits left of the drawer (+x/-y faces the camera), so it is always behind the trays, never over them.
-  const tx0 = Math.min(0, ...tiles.map(t => t.x + offset(t)[0])), y0 = Math.min(0, ...tiles.map(t => t.y + offset(t)[1]));
-  const x1 = Math.max(w, ...tiles.map(t => t.x + t.width + offset(t)[0])), ty1 = Math.max(l, ...tiles.map(t => t.y + t.length + offset(t)[1]));
+  const tx0 = Math.min(-drawerWall, ...tiles.map(t => t.x + offset(t)[0])), y0 = Math.min(-drawerWall, ...tiles.map(t => t.y + offset(t)[1]));
+  const x1 = Math.max(w + drawerWall, ...tiles.map(t => t.x + t.width + offset(t)[0])), ty1 = Math.max(l + drawerWall, ...tiles.map(t => t.y + t.length + offset(t)[1]));
   const bedX = tx0 - Math.max(40, w * 0.1) - printer.width;
-  const x0 = showBed ? bedX : tx0, y1 = showBed ? Math.max(ty1, printer.length) : ty1, bh = showBed ? Math.max(h, printer.height) : h;
-  const stageKey = [theme, C.ink, w, l, h, stackH, cell, x0, y0, x1, y1, bh, showBed && `${printer.width}x${printer.length}x${printer.height}`].join('|');
+  const x0 = showBed ? bedX : tx0, y1 = showBed ? Math.max(ty1, printer.length) : ty1, bh = Math.max(h, showDrawer ? dH : 0, showBed ? printer.height : 0);
+  const stageKey = [theme, C.ink, w, l, h, stackH, cell, x0, y0, x1, y1, bh, showDrawer && dH, showBed && `${printer.width}x${printer.length}x${printer.height}`].join('|');
   if (stageKey !== this.stageKey) {
    this.stageKey = stageKey;
    const bw = x1 - x0, bl = y1 - y0;
@@ -218,7 +229,28 @@ export class ViewportEngine {
    // Drawn first in the opaque pass without writing depth: trays (whose faces carry a polygon offset) always cover it.
    const gridMaterial = grid.material as THREE.Material; gridMaterial.depthWrite = false; grid.renderOrder = -1; this.stage.add(grid);
    // Drawer inside outline as a blueprint center line (long dash · dot), only when the edge clearance leaves it visibly clear of the trays.
-   if (s.clearance >= Math.max(3, span / 120)) this.stage.add(centerline([new THREE.Vector3(0, 0, 0), new THREE.Vector3(w, 0, 0), new THREE.Vector3(w, l, 0), new THREE.Vector3(0, l, 0), new THREE.Vector3(0, 0, 0)], C.blueprint, 0.9, Math.max(2.5, span / 110)));
+   if (!showDrawer && s.clearance >= Math.max(3, span / 120)) this.stage.add(centerline([new THREE.Vector3(0, 0, 0), new THREE.Vector3(w, 0, 0), new THREE.Vector3(w, l, 0), new THREE.Vector3(0, l, 0), new THREE.Vector3(0, 0, 0)], C.blueprint, 0.9, Math.max(2.5, span / 110)));
+   if (showDrawer) {
+    const t = drawerWall, tb = Math.max(4, Math.min(8, t * 0.65));
+    const fillColor = theme === 'graphite' ? 0xc8b496 : 0xb08f64;
+    const edgeColor = theme === 'graphite' ? 0xd6c6ad : 0x7c6344;
+    const wallMat = new THREE.MeshStandardMaterial({ color: fillColor, roughness: 0.7, metalness: 0, transparent: true, opacity: theme === 'graphite' ? 0.16 : 0.14, depthWrite: false });
+    const floorMat = new THREE.MeshStandardMaterial({ color: fillColor, roughness: 0.8, metalness: 0, transparent: true, opacity: theme === 'graphite' ? 0.22 : 0.18, depthWrite: false });
+    const edgeMat = new THREE.LineBasicMaterial({ color: edgeColor, transparent: true, opacity: theme === 'graphite' ? 0.42 : 0.36, depthWrite: false });
+    const addPanel = (sx: number, sy: number, sz: number, cx: number, cy: number, cz: number, mat: THREE.Material) => {
+     const geo = new THREE.BoxGeometry(sx, sy, sz);
+     const mesh = new THREE.Mesh(geo, mat);
+     mesh.position.set(cx, cy, cz); mesh.renderOrder = 2; this.stage.add(mesh);
+     const edges = new THREE.LineSegments(new THREE.EdgesGeometry(geo), edgeMat);
+     edges.position.copy(mesh.position); edges.renderOrder = 3; this.stage.add(edges);
+    };
+    // Bottom panel (under z = 0) + 4 exterior walls enclosing the exact inside cavity [0..w] × [0..l] × [0..dH]
+    addPanel(w + 2 * t, l + 2 * t, tb, w / 2, l / 2, -tb / 2, floorMat);
+    addPanel(t, l, dH, -t / 2, l / 2, dH / 2, wallMat);
+    addPanel(t, l, dH, w + t / 2, l / 2, dH / 2, wallMat);
+    addPanel(w + 2 * t, t, dH, w / 2, -t / 2, dH / 2, wallMat);
+    addPanel(w + 2 * t, t, dH, w / 2, l + t / 2, dH / 2, wallMat);
+   }
    if (showBed) {
     const box = new THREE.BoxGeometry(printer.width, printer.length, printer.height);
     const edges = new THREE.LineSegments(new THREE.EdgesGeometry(box), new THREE.LineBasicMaterial({ color: C.blueprint, transparent: true, opacity: 0.75 })); edges.position.set(bedX + printer.width / 2, printer.length / 2, printer.height / 2); this.stage.add(edges);
@@ -273,9 +305,9 @@ export class ViewportEngine {
   if (text !== this.scaleText) { this.scaleText = text; this.hooks.scale(text); }
  }
  private buildTrays(offset: (t: Tile) => number[], zSpread: number) {
-  const { settings: s, tiles, selected, selectedIds, color, connection, openJoint = defaultOpenJoint, rods = [], levels = [], activeLevel = 0, isolateLevel = false } = this.input!, C = this.C;
+  const { settings: s, tiles, selected, selectedIds, color, connection, openJoint = defaultOpenJoint, rods = [], levels = [], activeLevel = 0, isolateLevel = false, showPlates = false, tilePlateIndex, platePartCounts } = this.input!, C = this.C;
   const selSet = new Set(selectedIds?.length ? selectedIds : [selected]);
-  clear(this.trays, false); this.meshes = []; this.lines.clear();
+  clear(this.trays, false); this.meshes = []; this.lines.clear(); this.plateTags = [];
   // Matte material in the chosen finish; crisp edges. Selected: signal edges, a faint orange cast. Faces sit a hair
   // behind their edge lines (polygon offset), so the lines always win the depth test.
   const base = new THREE.Color(color), dark = base.r * 0.2126 + base.g * 0.7152 + base.b * 0.0722 < 0.12;
@@ -285,7 +317,7 @@ export class ViewportEngine {
   // Edges follow the finish's brightness, not the theme: ink on light finishes, a light hairline on dark ones.
   const edge = this.lineMat(dark ? 0xefede8 : 0x121212, dark ? 0.8 : C.edgeOpacity), pickedEdge = this.lineMat(C.signal), hoverEdge = this.lineMat(C.blueprint);
   const rodEdge = this.lineMat(C.inkSoft, 0.75);
-  const shape = `${s.wall}|${s.base}|${s.flare || 0}|${s.gap}|${JSON.stringify(connection)}|${JSON.stringify(openJoint)}|${JSON.stringify(resolveFinish(s))}`, used = new Set<string>();
+  const shape = `${s.wall}|${s.base}|${s.bottomless ? 1 : 0}|${s.flare || 0}|${s.gap}|${JSON.stringify(connection)}|${JSON.stringify(openJoint)}|${JSON.stringify(resolveFinish(s))}`, used = new Set<string>();
   const visibleTiles = isolateLevel && levels.length > 1 ? tiles.filter(t => (t.level ?? 0) === activeLevel) : tiles;
   const tileKey = (t: Tile) => `${t.level ?? 0}:${t.id}`;
   for (const tile of visibleTiles) {
@@ -303,6 +335,17 @@ export class ViewportEngine {
    mesh.castShadow = true; mesh.receiveShadow = true; mesh.userData.tileId = tile.id; mesh.userData.level = tile.level ?? 0; mesh.userData.tileKey = tk; this.trays.add(mesh); this.meshes.push(mesh);
    const lines = new THREE.LineSegments(entry.edges, isSelected ? pickedEdge : this.hoverKeys.includes(tk) ? hoverEdge : edge); lines.position.copy(mesh.position); lines.userData = { selected: isSelected }; this.trays.add(lines); this.lines.set(tk, lines);
    for (const tier of ['land', 'detail'] as const) if (entry[tier].getAttribute('position').count) { const child = new THREE.LineSegments(entry[tier], lines.material); child.userData.tier = tier; child.visible = tier === 'land' ? this.landShown : this.detailShown; lines.add(child); }
+   if (showPlates && tilePlateIndex && tk in tilePlateIndex) {
+    const pIdx = tilePlateIndex[tk];
+    const pNum = String(pIdx + 1).padStart(2, '0');
+    const shared = (platePartCounts?.[pIdx] ?? 1) > 1;
+    const modNum = String(tile.index + 1).padStart(2, '0');
+    this.plateTags.push({
+     text: shared ? `P${pNum} · #${modNum}` : `P${pNum}`,
+     selected: isSelected,
+     at: new THREE.Vector3(tile.x + dx + tile.width / 2, tile.y + dy + tile.length / 2, (tile.z ?? 0) + dz + Math.max(s.base, h * 0.35)),
+    });
+   }
   }
   for (const [key, entry] of this.cache) if (!used.has(key)) { entry.geometry.dispose(); entry.edges.dispose(); entry.land.dispose(); entry.detail.dispose(); this.cache.delete(key); }
 
@@ -390,9 +433,68 @@ export class ViewportEngine {
   });
   this.markHot();
  }
- /** The hovered or dragged handle, drawn solid signal over its hollow rest square. */
+ /** Currently selected interior divider handle on the active level, if any. */
+ private selectedDividerHandle(): Handle | undefined {
+  const sel = this.input?.selectedElement;
+  if (!sel || (sel.kind !== 'divider' && sel.kind !== 'space-divider') || sel.level !== (this.input?.activeLevel ?? 0)) return undefined;
+  return this.handles.find(h => h.kind === sel.kind && h.axis === sel.axis && h.index === sel.index && (sel.kind === 'divider' ? h.tileId === sel.tileId : h.spaceId === sel.spaceId));
+ }
+ /** Classify a click on a tray mesh into an outer wall, shared seam wall, or floor element. */
+ private pickTileElement(hit: THREE.Intersection): ElementSelection | null {
+  if (!this.input || this.input.exploded) return null;
+  const tileId = hit.object.userData.tileId as string | undefined;
+  const level = (hit.object.userData.level as number | undefined) ?? 0;
+  const tile = this.input.tiles.find(t => t.id === tileId && (t.level ?? 0) === level);
+  if (!tile) return null;
+  const s = this.input.settings, ts = tileSettings(tile, s);
+  const isBottomless = !!ts.bottomless, base = isBottomless ? 0 : ts.base;
+  const lx = hit.point.x - hit.object.position.x, ly = hit.point.y - hit.object.position.y, lz = hit.point.z - hit.object.position.z;
+  const W = tile.width, L = tile.length, nz = hit.face ? Math.abs(hit.face.normal.z) : 0;
+  const removed = new Set(tile.layout.openWalls || []);
+  const hasWall = (side: Side) => !tile.openEdges?.[side] && (!!tile.edges?.[side] || !removed.has(side));
+  const dists: [Side, number][] = [
+   ['left', hasWall('left') ? Math.abs(lx) : Infinity],
+   ['right', hasWall('right') ? Math.abs(W - lx) : Infinity],
+   ['front', hasWall('front') ? Math.abs(ly) : Infinity],
+   ['back', hasWall('back') ? Math.abs(L - ly) : Infinity],
+  ];
+  dists.sort((a, b) => a[1] - b[1]);
+  const [bestSide, bestDist] = dists[0];
+  const wallBand = Math.max(s.wall + 2.5, 8 * this.worldPerPixel());
+  const flatFloorHit = !isBottomless && lz <= base + 0.8 && nz > 0.75 && bestDist > s.wall + 0.6;
+  if (!flatFloorHit && bestDist <= wallBand && (lz > base + 0.8 || bestDist <= s.wall + 0.8)) {
+   if (tile.edges?.[bestSide]) {
+    const seam = bestSide === 'left' ? seamKey('x', tile.row, tile.column - 1)
+     : bestSide === 'right' ? seamKey('x', tile.row, tile.column)
+      : bestSide === 'front' ? seamKey('y', tile.row - 1, tile.column)
+       : seamKey('y', tile.row, tile.column);
+    return { kind: 'seam-wall', tileId: tile.id, side: bestSide, seam, level };
+   }
+   return { kind: 'outer-wall', tileId: tile.id, side: bestSide, level };
+  }
+  if (!isBottomless && lz <= base + 2.2) return { kind: 'floor', tileId: tile.id, level };
+  return null;
+ }
+ /** Resolve a non-drag click on a seam handle into the specific shared wall between the two adjacent cells under the pointer. */
+ private pickSeamWall(handle: Handle, e: PointerEvent): Extract<ElementSelection, { kind: 'seam-wall' }> | null {
+  if (!this.input || handle.kind !== 'seam') return null;
+  const at = this.planeAt(e); if (!at) return null;
+  const s = this.input.settings, lv = this.input.activeLevel ?? 0, tiles = this.activeTiles(), isX = handle.axis === 'x';
+  const seamCoord = isX ? handle.a.x : handle.a.y;
+  const side: Side = isX ? 'right' : 'back';
+  const match = tiles.find(t => {
+   if (!t.edges?.[side] || t.openEdges?.[side]) return false;
+   const edgePos = (isX ? t.x + t.width : t.y + t.length) + s.gap / 2;
+   const spanLo = isX ? t.y : t.x, spanHi = spanLo + (isX ? t.length : t.width);
+   const along = isX ? at.y : at.x;
+   return Math.abs(edgePos - seamCoord) <= Math.max(2, s.gap + s.wall) && along >= spanLo - 2 && along <= spanHi + 2;
+  });
+  if (!match) return null;
+  return { kind: 'seam-wall', tileId: match.id, side, seam: seamKey(handle.axis, match.row, match.column), level: lv };
+ }
+ /** The hovered, dragged, or selected handle, drawn solid signal over its hollow rest square. */
  private markHot() {
-  const h = this.drag?.handle ?? this.hover, live = h && this.handles.find(x => x.id === h.id);
+  const h = this.drag?.handle ?? this.hover ?? this.selectedDividerHandle(), live = h && this.handles.find(x => x.id === h.id);
   (this.hot.material as THREE.PointsMaterial).color.setHex(this.C.signal); setPoints(this.hot, live ? [live.probe] : []);
  }
 
@@ -502,13 +604,35 @@ export class ViewportEngine {
    if (e.pointerId !== d.pointerId) return;
    if (d.pending) this.step();
    const plan = d.plan, over = plan && (plan.errors[0] || plan.errors[1]) && plan.limit;
+   const handle = d.handle, lv = this.input?.activeLevel ?? 0;
+   const isDivider = handle.kind === 'divider' || handle.kind === 'space-divider';
+   const wasClick = !!down && Math.hypot(e.clientX - down.x, e.clientY - down.y) <= 5 && !d.committed;
    this.finish();
    if (over) { this.lastLimit = { kind: over.kind, label: over.label, message: over.message }; this.hooks.limited(over.message); } else this.lastLimit = undefined;
    this.hooks.end(true);
+   if (isDivider && (wasClick || d.committed)) {
+    const sel: ElementSelection = handle.kind === 'divider'
+     ? { kind: 'divider', axis: handle.axis, index: handle.index, tileId: handle.tileId!, level: lv }
+     : { kind: 'space-divider', axis: handle.axis, index: handle.index, spaceId: handle.spaceId!, level: lv };
+    this.hooks.selectElement?.(sel);
+   } else if (wasClick && handle.kind === 'seam') {
+    const sw = this.pickSeamWall(handle, e);
+    if (sw) this.hooks.select(sw.tileId, sw.level, false);
+    this.hooks.selectElement?.(sw);
+   } else {
+    this.hooks.selectElement?.(null);
+   }
    return;
   }
   if (!down || down.handled || e.button !== 0 || Math.hypot(e.clientX - down.x, e.clientY - down.y) > 5) return;
-  this.ray(e); const hit = this.raycaster.intersectObjects(this.meshes, false)[0]; if (hit) this.hooks.select(hit.object.userData.tileId, hit.object.userData.level, e.shiftKey || e.metaKey || e.ctrlKey);
+  this.ray(e); const hit = this.raycaster.intersectObjects(this.meshes, false)[0];
+  if (hit) {
+   const additive = e.shiftKey || e.metaKey || e.ctrlKey;
+   this.hooks.select(hit.object.userData.tileId, hit.object.userData.level, additive);
+   this.hooks.selectElement?.(additive ? null : this.pickTileElement(hit));
+  } else {
+   this.hooks.selectElement?.(null);
+  }
  }
  /** Shift / Alt pressed or released mid-drag: plan again at the last pointer position with the new snap mode. */
  private modifier(e: KeyboardEvent) {
@@ -561,10 +685,45 @@ export class ViewportEngine {
    const len = a.distanceTo(b), m = new THREE.Mesh(new THREE.BoxGeometry(axis === 'x' ? width : len, axis === 'x' ? len : width, 0.5), this.basic(color, opacity, false));
    m.position.copy(a).add(b).multiplyScalar(0.5); m.position.z = top; m.renderOrder = 12; this.overlay.add(m);
   };
-  const d = this.drag, h = d?.handle || this.hover, wpp = this.worldPerPixel();
-  if (!h) return;
+  const wallHighlight = (cx: number, cy: number, z0: number, z1: number, wx: number, wy: number, color: number) => {
+   const h = Math.max(0.5, z1 - z0);
+   const box = new THREE.BoxGeometry(wx, wy, h);
+   const fill = new THREE.Mesh(box, this.basic(color, 0.28, false));
+   fill.position.set(cx, cy, z0 + h / 2); fill.renderOrder = 11; this.overlay.add(fill);
+   const edges = new THREE.LineSegments(new THREE.EdgesGeometry(box), this.lineMat(color, 0.95, false));
+   edges.position.copy(fill.position); edges.renderOrder = 13; this.overlay.add(edges);
+  };
+  const d = this.drag, selEl = d || this.input.exploded ? null : (this.input.selectedElement ?? null);
+  const sel = d ? undefined : this.selectedDividerHandle(), h = d?.handle || this.hover, wpp = this.worldPerPixel();
+  if (!h && !sel && !selEl) return;
   const thick = (x: number) => Math.max(x, 3 * wpp);
-  if (!d?.plan) { bar(h.a, h.b, h.axis, thick(h.width), C.signal, d ? 1 : 0.85); return; }
+  if (!d?.plan) {
+   if (sel) {
+    const lv = this.input.levels?.[this.input.activeLevel ?? 0], z0 = lv?.baseZ ?? 0;
+    const len = sel.a.distanceTo(sel.b), mid = sel.a.clone().add(sel.b).multiplyScalar(0.5);
+    const w = Math.max(s.wall + 0.5, 3 * wpp);
+    wallHighlight(mid.x, mid.y, z0, H, sel.axis === 'x' ? w : len, sel.axis === 'x' ? len : w, C.danger);
+   } else if (selEl && (selEl.kind === 'outer-wall' || selEl.kind === 'seam-wall' || selEl.kind === 'floor') && selEl.level === (this.input.activeLevel ?? 0)) {
+    const t = this.activeTiles().find(x => x.id === selEl.tileId);
+    if (t) {
+     const z0 = t.z ?? 0, z1 = z0 + (t.height ?? s.height), ts = tileSettings(t, s);
+     if (selEl.kind === 'floor' && !ts.bottomless) {
+      const w = Math.max(1, t.width - 2 * s.wall), l = Math.max(1, t.length - 2 * s.wall);
+      wallHighlight(t.x + t.width / 2, t.y + t.length / 2, z0, z0 + Math.max(ts.base, 0.6) + 0.25, w, l, C.danger);
+     } else if (selEl.kind === 'outer-wall' || selEl.kind === 'seam-wall') {
+      const w = Math.max(s.wall + (selEl.kind === 'seam-wall' ? s.gap + s.wall : 0.6), 3 * wpp);
+      const sd = selEl.side;
+      if (sd === 'left') wallHighlight(t.x + (selEl.kind === 'seam-wall' ? -s.gap / 2 : s.wall / 2), t.y + t.length / 2, z0, z1, w, t.length, C.danger);
+      else if (sd === 'right') wallHighlight(t.x + t.width + (selEl.kind === 'seam-wall' ? s.gap / 2 : -s.wall / 2), t.y + t.length / 2, z0, z1, w, t.length, C.danger);
+      else if (sd === 'front') wallHighlight(t.x + t.width / 2, t.y + (selEl.kind === 'seam-wall' ? -s.gap / 2 : s.wall / 2), z0, z1, t.width, w, C.danger);
+      else wallHighlight(t.x + t.width / 2, t.y + t.length + (selEl.kind === 'seam-wall' ? s.gap / 2 : -s.wall / 2), z0, z1, t.width, w, C.danger);
+     }
+    }
+   }
+   if (h && (!sel || h.id !== sel.id)) bar(h.a, h.b, h.axis, thick(h.width), C.signal, d ? 1 : 0.85);
+   return;
+  }
+  if (!h) return;
   const plan = d.plan, danger = C.danger, off = Math.max(8, this.span * 0.045), dash = Math.max(2, Math.round(this.span / 120));
   // In-plane helpers: u runs along the drag axis, v across it.
   const P = (u: number, v: number, z = top) => h.axis === 'x' ? new THREE.Vector3(u, v, z) : new THREE.Vector3(v, u, z);
@@ -667,6 +826,17 @@ export class ViewportEngine {
   if (layer) {
    while (this.chipEls.length < this.chips.length) { const el = document.createElement('div'); el.className = 'dim-chip mono drag-chip'; layer.appendChild(el); this.chipEls.push(el); }
    this.chipEls.forEach((el, i) => { const c = this.chips[i]; el.hidden = !c; if (!c) return; if (el.textContent !== c.text) el.textContent = c.text; el.dataset.tone = c.tone; put(el, c.at, true); });
+   const showTags = !this.drag && this.plateTags.length > 0;
+   while (this.plateTagEls.length < this.plateTags.length) { const el = document.createElement('div'); el.className = 'plate-3d-tag mono'; layer.appendChild(el); this.plateTagEls.push(el); }
+   this.plateTagEls.forEach((el, i) => {
+    const tag = showTags ? this.plateTags[i] : undefined;
+    el.hidden = !tag;
+    if (!tag) return;
+    if (el.textContent !== tag.text) el.textContent = tag.text;
+    el.dataset.selected = tag.selected ? 'true' : '';
+    put(el, tag.at, false);
+    el.style.pointerEvents = 'none';
+   });
   }
   const svg = this.hooks.axes(); if (!svg) return; const q = this.camera.quaternion.clone().invert();
   (['x', 'y', 'z'] as const).forEach((a, i) => { v.set(+(i === 0), +(i === 1), +(i === 2)).applyQuaternion(q); const line = svg.querySelector<SVGLineElement>(`.ax-${a}`), text = svg.querySelector<SVGTextElement>(`.at-${a}`); line?.setAttribute('x2', String(28 + v.x * 18)); line?.setAttribute('y2', String(28 - v.y * 18)); text?.setAttribute('x', String(28 + v.x * 24)); text?.setAttribute('y', String(31 - v.y * 24)); });
@@ -695,6 +865,7 @@ export class ViewportEngine {
  dispose() {
   cancelAnimationFrame(this.frame); this.resize.disconnect(); this.cleanup.forEach(f => f()); this.controls.dispose();
   this.chipEls.forEach(el => el.remove());
+  this.plateTagEls.forEach(el => el.remove());
   clear(this.stage, true, true); clear(this.dims); clear(this.dots, true, true); clear(this.trays, false); clear(this.overlay);
   this.mats.forEach(m => m.dispose()); this.mats.clear();
   for (const e of this.cache.values()) { e.geometry.dispose(); e.edges.dispose(); e.land.dispose(); e.detail.dispose(); }

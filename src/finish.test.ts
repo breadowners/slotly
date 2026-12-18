@@ -289,3 +289,76 @@ test('dense layouts mesh fast and closed: the top land is capped per compartment
   if (check) solid(g); else assert.ok(best < 400, `${n}×${n} SOFT: ${best.toFixed(0)} ms`);
  }
 });
+
+test('bottomless: every preset × joint × flare × layout is one closed, open-bottom solid with exact material savings', () => {
+ let checked = 0;
+ for (const preset of Object.keys(FINISH_PRESETS) as (keyof typeof FINISH_PRESETS)[]) {
+  for (const type of ['none', 'dovetail', 'tongue'] as const) {
+   for (const flare of [0, 18]) {
+    const baseS: Settings = { ...defaults, bottomless: true, flare };
+    const s: Settings = { ...baseS, finish: finishPreset(preset, baseS) };
+    const c: Connection = { ...defaultConnection, type };
+    const tiles = makeTiles(s, {}, c);
+    for (const t0 of [tiles[0], tiles[4]]) {
+     for (const layout of [{ columns: 1, rows: 1 }, { columns: 3, rows: 2, xs: [0.25, 0.7] }, { columns: 4, rows: 4 }]) {
+      const t = { ...t0, layout };
+      if (layoutIssue(t, s) || connectionErrors(s, c, [t]).length) continue;
+      const g = tileGeometry(t, s, c), v = solid(g);
+      g.computeBoundingBox();
+      const b = g.boundingBox!;
+      assert.equal(b.min.z, 0);
+      assert.equal(b.max.z, s.height);
+      assert.ok(Math.abs(tileVolume(t, s, c) - v) / v < 1e-5, 'Volume matches float32 mesh');
+      // Open through the bottom: a horizontal slice near z = 0.05 has outer + every compartment loop.
+      const loops = section(g, 0.05);
+      assert.equal(loops.length, 1 + layout.columns * layout.rows, `Open bottom loops at z=0.05 (${preset}/${type}/flare=${flare})`);
+      g.dispose();
+      checked++;
+     }
+    }
+   }
+  }
+ }
+ assert.ok(checked >= 60, `checked ${checked} bottomless combinations`);
+
+ // SHARP bottomless volume equals exact wall-only volume and saves openArea * base over floored.
+ const sSharp: Settings = { ...defaults, finish: SHARP, bottomless: true };
+ const t = tile(sSharp, { columns: 3, rows: 2 });
+ const gOpen = tileGeometry(t, sSharp), vOpen = solid(gOpen);
+ const gFloored = tileGeometry(t, { ...sSharp, bottomless: false }), vFloored = solid(gFloored);
+ const openArea = (t.width - 2 * sSharp.wall - 2 * sSharp.wall) * (t.length - 2 * sSharp.wall - 1 * sSharp.wall);
+ assert.ok(Math.abs((vFloored - vOpen) - openArea * sSharp.base) < 1e-1, 'Exact floor slab volume saved');
+ gOpen.dispose(); gFloored.dispose();
+});
+
+test('bottomless: finish limits, preset round-trip, SVG bed map, and project save/load', () => {
+ const sOpen: Settings = { ...defaults, bottomless: true, finish: finishPreset('standard', { ...defaults, bottomless: true }) };
+ assert.deepEqual(validate(sOpen), []);
+ const tiles = makeTiles(sOpen);
+ const lim = finishLimits(sOpen, tiles);
+ assert.equal(lim.floor, 0);
+ assert.ok(Math.abs(lim.foot - (sOpen.wall / 2 - RIM_LAND / 2)) < 1e-9);
+ assert.match(validate({ ...sOpen, finish: { ...sOpen.finish!, foot: 0.9 } }).join(' '), /bottomless/);
+ assert.ok(validate({ ...sOpen, bottomless: 'yes' as unknown as boolean }).length > 0);
+
+ // Toggling bottomless on and back off preserves preset recognition via followFinish.
+ const sStart: Settings = { ...defaults, finish: fittedPreset('standard', defaults, tiles) };
+ assert.equal(finishName(sStart, tiles), 'standard');
+ const toOpen: Settings = { ...sStart, bottomless: true };
+ const openFinish = clampFinish(followFinish(sStart, toOpen, tiles)!, toOpen);
+ assert.equal(finishName({ ...toOpen, finish: openFinish }, tiles), 'standard');
+ const backFloored: Settings = { ...toOpen, finish: openFinish, bottomless: false };
+ const flooredFinish = followFinish({ ...toOpen, finish: openFinish }, backFloored, tiles)!;
+ assert.equal(finishName({ ...backFloored, finish: flooredFinish }, tiles), 'standard');
+ assert.equal(flooredFinish.floor, STANDARD.floor);
+
+ // Plate SVG omits floor surfaces on bottomless parts.
+ const plates = planPlates(tiles, sOpen, defaultConnection, defaultPrinter);
+ const svg = plateSVG(plates[0], sOpen, defaultConnection);
+ assert.ok(!svg.includes('data-surface="floor"'), 'Bottomless plate SVG has no floor paths');
+
+ // Project serialization round-trips bottomless: true.
+ const saved = JSON.parse(JSON.stringify(serializeProject({ settings: sOpen, layouts: {}, connection: defaultConnection, printer: defaultPrinter })));
+ const loaded = parseProject(saved);
+ assert.equal(loaded.settings.bottomless, true);
+});

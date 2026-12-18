@@ -74,7 +74,7 @@ function chip(status: SliceStatus, job?: PlateJob): { text: string; tone: string
 }
 
 export default function SlicingView() {
- const { plates, plateHashes: hashes, plateFill, printer, invalid, errors, design, settings, connection, theme, notify, bed: slotlyBed, tiles, jointTest, setJointTestOpen } = useAppState();
+ const { plates, plateHashes: hashes, plateFill, printer, invalid, errors, design, settings, connection, theme, notify, bed: slotlyBed, tiles, jointTest, setJointTestOpen, sliceTarget, setSliceTarget } = useAppState();
  const finish = useMemo(() => finishName(settings, tiles, connection).toUpperCase(), [settings, tiles, connection]);
  const jobs = useJobs(), run = useSliceRunner(), active = useViewActive(), { setTab } = useShell();
  const [status, setStatus] = useState<SlicerStatus | null>(null), [bridgeError, setBridgeError] = useState<BridgeError | null>(null), [checking, setChecking] = useState(false);
@@ -89,10 +89,11 @@ export default function SlicingView() {
   else if (selected >= plates.length && plates.length) setSelected(0);
  }, [plates.length, selected, jointTest.plate]);
  useEffect(() => {
-  const onInspect = () => { if (jointTest.plate) setSelected('test'); };
-  window.addEventListener('slotly:inspect-fit-test', onInspect);
-  return () => window.removeEventListener('slotly:inspect-fit-test', onInspect);
- }, [jointTest.plate]);
+  if (sliceTarget === null) return;
+  if (sliceTarget === 'test') { if (jointTest.plate) setSelected('test'); }
+  else if (sliceTarget >= 0 && sliceTarget < plates.length) setSelected(sliceTarget);
+  setSliceTarget(null);
+ }, [sliceTarget, jointTest.plate, plates.length, setSliceTarget]);
 
  const cfg = jobs.config, cfgHash = configHash(cfg);
  const profile = status?.profiles.find(p => p.id === (cfg.profileId ?? status.defaultProfile)) ?? status?.profiles[0];
@@ -368,7 +369,8 @@ export default function SlicingView() {
     </li>}
     {plates.map((p, i) => {
      const s = statuses[i], j = jobs.jobs[i], c = chip(s, j);
-     const meta = s === 'done' ? `${j?.stats?.layers ?? '—'} layers · ${formatMeters(j?.stats?.filamentMm)}` : s === 'stale' ? (j?.designHash !== hashes[i] ? 'Design changed' : 'Settings changed') : s === 'error' ? j?.error ?? 'Failed' : `${p.parts.length} ${p.parts.length === 1 ? 'part' : 'parts'} · ${Math.round((plateFill[i] ?? 0) * 100)}% of bed`;
+     const partNames = p.parts.map(x => x.label.replace(/^Module /, '#')).join(', ');
+     const meta = s === 'done' ? `${partNames} · ${j?.stats?.layers ?? '—'} layers` : s === 'stale' ? (j?.designHash !== hashes[i] ? 'Design changed' : 'Settings changed') : s === 'error' ? j?.error ?? 'Failed' : `${partNames} · ${Math.round((plateFill[i] ?? 0) * 100)}%`;
      const downloadable = (s === 'done' || s === 'stale') && j?.jobId;
      return <li key={i} className="sl-plate" aria-current={i === selected || undefined}>
       <button className="pr-main" onClick={() => setSelected(i)} aria-label={`${plateName(i)}, ${c.text}`}>
