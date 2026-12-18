@@ -182,7 +182,10 @@ export function placeSpaceDividers(
  const uSize = (t: Tile) => isX ? t.width : t.length;
  const negOpen = (t: Tile) => isX ? !!t.openEdges?.left : !!t.openEdges?.front;
  const m = minSpan(s);
- const socketKeepout = oj.floorDepth + oj.tolerance + s.wall + 1.1;
+ const wl = wallLockMetrics(s, oj);
+ const socketKeepout = s.bottomless
+  ? (oj.wallLock ? wl.depth + oj.tolerance + s.wall / 2 + 0.5 : m)
+  : oj.floorDepth + oj.tolerance + s.wall + 1.1;
 
  // Group tiles into strips parallel to `axis` (same row for X, same column for Y)
  const strips = new Map<number, Tile[]>();
@@ -365,11 +368,11 @@ export function effectiveSocketDepth(height: number, rod: RodConfig, isBottom: b
  return Math.min(rod.socketDepth, maxRoom);
 }
 
-/** Combine level 0 (from settings/layouts/openSeams) with any upperLevels and compute Z elevations. */
-export function resolveLevels(settings: Settings, layouts: Record<string, Layout>, openSeams: OpenSeam[], upperLevels: UpperLevel[]): LevelData[] {
+/** Combine level 0 (from settings/layouts/openSeams/excluded) with any upperLevels and compute Z elevations. */
+export function resolveLevels(settings: Settings, layouts: Record<string, Layout>, openSeams: OpenSeam[], upperLevels: UpperLevel[], excluded: string[] = []): LevelData[] {
  const all: LevelData[] = [{
   index: 0, id: 'L0', height: settings.height, lift: 0, baseZ: 0,
-  layouts, openSeams, excluded: new Set(),
+  layouts, openSeams, excluded: new Set(excluded),
  }];
  let z = settings.height;
  upperLevels.forEach((u, i) => {
@@ -582,34 +585,44 @@ export function openSeamErrors(s: Settings, oj: OpenSeamJoint, tiles: Tile[], pr
   return [`Open-seam floor dovetails need width ≥ ${L.floorWidth.min} mm, depth ≥ ${L.floorDepth.min} mm, clearance ≥ ${L.tolerance.min} mm, and at least 1 tooth per seam.`];
  }
  if ((s.flare ?? 0) > 0) return ['Wall flare must be 0° when tiles are merged into bigger spaces (vertical outer walls are needed for wall-end locks).'];
- const lim = axisLimits(s, printer, undefined, oj.floorDepth);
  const wl = wallLockMetrics(s, oj);
  for (const t of tiles) {
   const o = t.openEdges;
   if (!o) continue;
-  const extX = o.right ? s.gap + oj.floorDepth : 0, extY = o.back ? s.gap + oj.floorDepth : 0;
-  if (t.width + extX > lim.x + 1e-7 || t.length + extY > lim.y + 1e-7) {
-   return [`A merged tile including its floor dovetail exceeds your ${printer.name}'s print limit. Reduce its custom size or floor dovetail depth.`];
+  const tileBottomless = t.layout.bottomless ?? !!s.bottomless;
+  const tileOpenDepth = tileBottomless ? (oj.wallLock ? wl.depth : 0) : oj.floorDepth;
+  const tileLim = axisLimits(s, printer, undefined, tileOpenDepth);
+  const openExt = tileBottomless ? (oj.wallLock ? s.gap + wl.depth : Math.max(0, s.gap - oj.tolerance)) : s.gap + oj.floorDepth;
+  const extX = o.right ? openExt : 0, extY = o.back ? openExt : 0;
+  if (t.width + extX > tileLim.x + 1e-7 || t.length + extY > tileLim.y + 1e-7) {
+   return [`A merged tile including its ${tileBottomless ? 'wall lock' : 'floor dovetail'} exceeds your ${printer.name}'s print limit. Reduce its custom size or seam joint depth.`];
   }
   for (const side of ['left', 'right', 'front', 'back'] as const) {
    if (!o[side]) continue;
    const vertical = side === 'left' || side === 'right';
    const span = vertical ? t.length : t.width;
-   if (!resolveSeamTeeth(span, s, oj)) {
-    return ['This merged seam is too short for a floor dovetail. Reduce floor dovetail depth or turn off wall-end locks, or widen the module.'];
-   }
    const depthSpan = vertical ? t.width : t.length;
-   if (depthSpan < oj.floorDepth + oj.tolerance + s.wall + 4) {
-    return ['A merged tile is too narrow for its floor dovetail depth. Reduce floor dovetail depth.'];
+   if (!tileBottomless) {
+    if (!resolveSeamTeeth(span, s, oj)) {
+     return ['This merged seam is too short for a floor dovetail. Reduce floor dovetail depth or turn off wall-end locks, or widen the module.'];
+    }
+    if (depthSpan < oj.floorDepth + oj.tolerance + s.wall + 4) {
+     return ['A merged tile is too narrow for its floor dovetail depth. Reduce floor dovetail depth.'];
+    }
+   } else if (oj.wallLock && depthSpan < wl.bossLen + 4) {
+    return ['A merged tile is too narrow for its wall-end lap lock. Reduce seam joint depth or widen the module.'];
    }
    if (oj.wallLock && span < wl.bossThick * 2 + 4) {
     return ['A merged tile is too narrow for wall-end locks on both ends.'];
    }
-   // Check compartment dividers don't collide with floor dovetail sockets on negative open edges
+   // Check compartment dividers don't collide with seam sockets on negative open edges
    if (side === 'left' || side === 'front') {
     const firstDiv = dividerPositions(t, vertical ? 'x' : 'y')[0] ?? depthSpan;
-    if (firstDiv < oj.floorDepth + oj.tolerance + s.wall + 1) {
+    if (!tileBottomless && firstDiv < oj.floorDepth + oj.tolerance + s.wall + 1) {
      return ['A compartment divider sits inside an open-seam floor dovetail socket. Move the divider or reduce floor dovetail depth.'];
+    }
+    if (tileBottomless && oj.wallLock && firstDiv < wl.depth + oj.tolerance + s.wall / 2 + 0.2) {
+     return ['A compartment divider sits inside a wall-end lap lock. Move the divider or reduce seam joint depth.'];
     }
    }
   }
@@ -631,7 +644,8 @@ export function multiLevelErrors(
  // Validate every level's height, lift, layout, joints, and open seams
  for (let i = 0; i < levels.length; i++) {
   const lv = levels[i], tiles = levelTiles[i] || [];
-  const ls: Settings = { ...s, height: lv.height };
+  const ls: Settings = { ...s, height: lv.height, ...(i > 0 ? { bottomless: false } : {}) };
+  if (i === 0 && !tiles.length) errors.push('Keep at least one module in the organizer.');
   if (i > 0) {
    if (!Number.isFinite(lv.height) || lv.height < 5) errors.push(`Level ${i + 1} height must be at least 5 mm.`);
    else if (lv.height > printer.height) errors.push(`Level ${i + 1} height exceeds your ${printer.name}'s ${printer.height} mm build height.`);
@@ -658,6 +672,9 @@ export function multiLevelErrors(
   } : t);
   errors.push(...connectionErrors(ls, connection, closedTiles, printer).map(e => i > 0 ? `Level ${i + 1}: ${e}` : e));
   errors.push(...openSeamErrors(ls, openJoint, tiles, printer).map(e => i > 0 ? `Level ${i + 1}: ${e}` : e));
+  if ((s.flare ?? 0) > 0 && tiles.some(t => t.layout.openWalls?.some(side => !t.edges?.[side]))) {
+   errors.push('Wall flare must be 0° when outer walls are removed.');
+  }
  }
 
  if (levels.length > 1) {

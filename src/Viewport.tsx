@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { resolveZones, type Layout, type Settings, type Tile } from './geometry';
 import { type Connection } from './connections';
 import { type Printer } from './printers';
@@ -6,11 +6,13 @@ import { followFinish, finishable } from './finish';
 import { totalStackHeight, type LevelData, type OpenSeamJoint, type RodPart } from './levels';
 import { fmt } from './ui';
 import { useAppState } from './appState';
-import { ViewportEngine, type EngineHooks, type Theme, type View } from './viewportEngine';
+import { ViewportEngine, type ElementSelection, type EngineHooks, type Theme, type View } from './viewportEngine';
 
-export type { Theme };
+export type { Theme, ElementSelection };
 type Props = {
- settings: Settings; tiles: Tile[]; selected: string; selectedIds?: string[]; onSelect: (id: string, level?: number, additive?: boolean) => void;
+ settings: Settings; tiles: Tile[]; selected: string; selectedIds?: string[]; selectedElement?: ElementSelection | null;
+ onSelect: (id: string, level?: number, additive?: boolean) => void;
+ onSelectElement?: (element: ElementSelection | null) => void;
  color: string; connection: Connection; openJoint?: OpenSeamJoint; rods?: RodPart[]; levels?: LevelData[]; activeLevel?: number;
  theme: Theme; printer: Printer;
  editable?: boolean;
@@ -81,20 +83,26 @@ function EditableDimChip({ chipRef, value, title, ariaLabel, onCommit }: {
  </div>;
 }
 
-export default function Viewport({ settings, tiles, selected, selectedIds, onSelect, color, connection, openJoint, rods = [], levels = [], activeLevel = 0, theme, printer, editable = false, onLimit, onScale, children }: Props) {
+export default function Viewport({ settings, tiles, selected, selectedIds, selectedElement, onSelect, onSelectElement, color, connection, openJoint, rods = [], levels = [], activeLevel = 0, theme, printer, editable = false, onLimit, onScale, children }: Props) {
  const app = useAppState();
  const mount = useRef<HTMLDivElement>(null), callouts = useRef<HTMLDivElement>(null), engine = useRef<ViewportEngine | null>(null);
  const labels = useRef<{ width: Label; length: Label; height: Label; bed: Label }>({ width: null, length: null, height: null, bed: null }), axes = useRef<SVGSVGElement>(null);
- const [view, setView] = useState<View>('3d'), [exploded, setExploded] = useState(false), [dimensions, setDimensions] = useState(false), [bed, setBed] = useState(false), [isolateLevel, setIsolateLevel] = useState(false), [failed, setFailed] = useState(false);
+ const [view, setView] = useState<View>('3d'), [exploded, setExploded] = useState(false), [dimensions, setDimensions] = useState(false), [bed, setBed] = useState(false), [showDrawer, setShowDrawer] = useState(false), [showPlates, setShowPlates] = useState(true), [isolateLevel, setIsolateLevel] = useState(false), [failed, setFailed] = useState(false);
+ const platePartCounts = useMemo(() => {
+  const counts: Record<number, number> = {};
+  for (const plate of app.plates) counts[plate.index] = plate.parts.filter(p => p.kind === 'module').length;
+  return counts;
+ }, [app.plates]);
  const bedValid = [printer.width, printer.length, printer.height].every(n => Number.isFinite(n) && n > 0), showBed = bed && bedValid;
  const multiLevel = levels.length > 1;
  const displayHeight = multiLevel ? totalStackHeight(levels) : settings.height;
  useEffect(() => { if (!multiLevel && isolateLevel) setIsolateLevel(false); }, [multiLevel, isolateLevel]);
- const live = useRef({ app, onSelect, onLimit, onScale }); live.current = { app, onSelect, onLimit, onScale };
+ const live = useRef({ app, onSelect, onSelectElement, onLimit, onScale }); live.current = { app, onSelect, onSelectElement, onLimit, onScale };
  useEffect(() => {
   const host = mount.current; if (!host) return;
   const hooks: EngineHooks = {
    select: (id, level, additive) => live.current.onSelect(id, level, additive),
+   selectElement: el => live.current.onSelectElement?.(el),
    context: () => {
     const a = live.current.app, lv = a.levels[a.activeLevel];
     return {
@@ -106,6 +114,7 @@ export default function Viewport({ settings, tiles, selected, selectedIds, onSel
      openSeams: a.openSeams,
      upperLevels: a.upperLevels,
      rodConfig: a.rodConfig,
+     excluded: a.excluded,
     };
    },
    begin: () => live.current.app.beginGesture(), end: commit => live.current.app.endGesture(commit),
@@ -156,8 +165,8 @@ export default function Viewport({ settings, tiles, selected, selectedIds, onSel
   return () => { e.dispose(); engine.current = null; if (import.meta.env.DEV) delete window.__slotlyViewport; };
  }, []);
  useEffect(() => {
-  engine.current?.update({ settings, tiles, selected, selectedIds, color, connection, openJoint, rods, levels, activeLevel, isolateLevel, theme, printer, showBed, exploded, view, editable, dimensions });
- }, [settings, tiles, selected, selectedIds, color, connection, openJoint, rods, levels, activeLevel, isolateLevel, theme, printer, showBed, exploded, view, editable, dimensions, failed]);
+  engine.current?.update({ settings, tiles, selected, selectedIds, selectedElement, color, connection, openJoint, rods, levels, activeLevel, isolateLevel, theme, printer, showBed, showDrawer, exploded, view, editable, dimensions, showPlates, tilePlateIndex: app.tilePlateIndex, platePartCounts });
+ }, [settings, tiles, selected, selectedIds, selectedElement, color, connection, openJoint, rods, levels, activeLevel, isolateLevel, theme, printer, showBed, showDrawer, exploded, view, editable, dimensions, showPlates, app.tilePlateIndex, platePartCounts, failed]);
  const chip = (name: keyof typeof labels.current) => (el: HTMLDivElement | null) => { labels.current[name] = el; };
  const pick = (v: View) => { setView(v); if (v === 'top') engine.current?.top(); else engine.current?.reset(); };
  const mod = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘' : 'Ctrl+';
@@ -203,6 +212,8 @@ export default function Viewport({ settings, tiles, selected, selectedIds, onSel
    <div className="vp-group">
     <button aria-pressed={exploded} onClick={() => setExploded(!exploded)} title="Separate modules and levels">Explode</button>
     {multiLevel && <button aria-pressed={isolateLevel} onClick={() => setIsolateLevel(!isolateLevel)} title="Show only the active level">Solo L{activeLevel + 1}</button>}
+    <button aria-pressed={showDrawer} onClick={() => setShowDrawer(!showDrawer)} title="Show semi-transparent drawer walls and bottom">Drawer</button>
+    <button aria-pressed={showPlates} onClick={() => setShowPlates(!showPlates)} title="Show print plate numbers (P01, P02…) on the 3D model">Plates</button>
     <button aria-pressed={dimensions} onClick={() => setDimensions(!dimensions)} title="Show editable dimensions" aria-label="Toggle dimensions">Dims</button>
     <button aria-pressed={showBed} disabled={!bedValid} onClick={() => setBed(!bed)} title="Show printer build volume">Bed</button>
    </div>
@@ -212,7 +223,7 @@ export default function Viewport({ settings, tiles, selected, selectedIds, onSel
   <div className="vp-zoom"><button title="Zoom in" aria-label="Zoom in" onClick={() => engine.current?.zoom(0.85)}>+</button><button title="Zoom out" aria-label="Zoom out" onClick={() => engine.current?.zoom(1.15)}>−</button><button className="fit" title="Reset camera" aria-label="Reset camera" onClick={() => pick('3d')}>Fit</button></div>
   <div className="vp-foot">
    <svg ref={axes} className="vp-axes" width="56" height="56" aria-hidden="true">{(['x', 'y', 'z'] as const).map(a => <g key={a} className={`axis-${a}`}><line className={`ax-${a}`} x1="28" y1="28" x2="28" y2="28" /><text className={`at-${a}`} textAnchor="middle">{a.toUpperCase()}</text></g>)}<circle cx="28" cy="28" r="1.5" /></svg>
-   <div className="vp-hint">{editable && !exploded ? <><span>Drag handles to resize</span><span>Click a tray to edit</span></> : <><span>Drag to orbit</span><span>Scroll to zoom</span></>}</div>
+   <div className="vp-hint">{editable && !exploded ? <><span>Click a wall, divider or floor · Del/⌫ to delete</span><span>Drag handles to resize</span></> : <><span>Drag to orbit</span><span>Scroll to zoom</span></>}</div>
   </div>
   {children}
  </div>;

@@ -1,6 +1,23 @@
 {
   "name": "slotly",
   "version": "1.0.0",
+  "description": "Browser-based 3D parametric configurator, 2D shape nester, local PrusaSlicer bridge, and Klipper/Moonraker print controller for custom 3D-printed drawer organizers.",
+  "license": "MIT",
+  "author": "Mengxi He",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/breadowners/slotly.git"
+  },
+  "keywords": [
+    "3d-printing",
+    "cad",
+    "drawer-organizer",
+    "threejs",
+    "prusaslicer",
+    "klipper",
+    "moonraker",
+    "parametric"
+  ],
   "private": true,
   "type": "module",
   "scripts": {

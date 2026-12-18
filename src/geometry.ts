@@ -10,6 +10,8 @@ export type Settings = {
   wall: number; base: number; clearance: number; gap: number; maxTile: number;
   /** Outward lean of the drawer-facing (perimeter) walls, degrees from vertical. The top edge stays put; the base steps in by height·tan(flare). Absent = 0. */
   flare?: number;
+  /** Print base-level divider frames with no floor (open through z = 0..height) to save filament and print time. Absent = false. */
+  bottomless?: boolean;
   columnWidths?: number[]; rowLengths?: number[];
   /** User-defined column/row space sizes (may exceed the printer bed — auto-subdivided into printable tiles with open-seam floor dovetails + wall-end locks). */
   zoneWidths?: number[]; zoneLengths?: number[];
@@ -18,8 +20,8 @@ export type Settings = {
   /** Edge finish (corners, fillets, edge breaks; see finish.ts). Absent fields take the STANDARD defaults fitted to the design (resolveFinish). */
   finish?: Finish;
 };
-/** xs/ys: sorted divider centers as fractions (0..1) of the module width/length (columns−1 / rows−1 values); absent = even spacing. `split` is the legacy 2-column percentage. */
-export type Layout = { columns: number; rows: number; split?: number; xs?: number[]; ys?: number[] };
+/** xs/ys: sorted divider centers as fractions (0..1) of the module width/length (columns−1 / rows−1 values); absent = even spacing. `split` is the legacy 2-column percentage. `bottomless` overrides this tile's floor; `openWalls` removes outer perimeter walls. */
+export type Layout = { columns: number; rows: number; split?: number; xs?: number[]; ys?: number[]; bottomless?: boolean; openWalls?: Side[] };
 export type Tile = {
   id: string; index: number; row: number; column: number; x: number; y: number; width: number; length: number; layout: Layout;
   edges?: { left: boolean; right: boolean; front: boolean; back: boolean };
@@ -62,6 +64,7 @@ export function validate(s: Settings, printer: Printer = defaultPrinter): string
     : `Organizer height must fit your drawer (≤ ${mmText(s.drawerHeight - 1)} mm) and your ${printer.name}'s ${printer.height} mm build height.`);
   if (s.wall < 0.8) errors.push('Walls need at least 0.8 mm (two perimeters).');
   if (s.base < 0.6 || s.base >= s.height) errors.push('Base thickness must be at least 0.6 mm and below the organizer height.');
+  if (s.bottomless !== undefined && typeof s.bottomless !== 'boolean') errors.push('Invalid bottomless setting.');
   if (s.clearance < 0 || s.gap < 0) errors.push('Edge clearance and module gap cannot be negative.');
   if (s.flare !== undefined && !(Number.isFinite(s.flare) && s.flare >= 0 && s.flare <= MAX_FLARE)) errors.push(`Wall flare must be 0–${MAX_FLARE}°. A steeper outward lean overhangs past the ${MAX_FLARE}° an FDM printer can print without supports.`);
   errors.push(...finishErrors(s));
@@ -114,12 +117,12 @@ function attachWallLocks(tiles: Tile[]) {
     const o = t.openEdges;
     if (!o) continue;
     const locks: NonNullable<Tile['wallLocks']> = {};
+    const wallMissing = (tile: Tile, side: Side) => !!tile.openEdges?.[side] || (!tile.edges?.[side] && !!tile.layout.openWalls?.includes(side));
     const check = (side: Side, dr: number, dc: number, lo: Side, hi: Side) => {
       if (!o[side]) return;
       const n = byRC.get(`${t.row + dr}-${t.column + dc}`);
       if (!n) return;
-      const no = n.openEdges;
-      locks[side] = [!o[lo] && !no?.[lo], !o[hi] && !no?.[hi]];
+      locks[side] = [!wallMissing(t, lo) && !wallMissing(n, lo), !wallMissing(t, hi) && !wallMissing(n, hi)];
     };
     check('left', 0, -1, 'front', 'back');
     check('right', 0, 1, 'front', 'back');
@@ -247,8 +250,9 @@ export function buildLevels(
   openJoint: OpenSeamJoint = defaultOpenJoint,
   upperLevels: UpperLevel[] = [],
   rodConfig: RodConfig = defaultRodConfig,
+  excluded: string[] = [],
 ): MultiLevelBuild {
-  const levels = resolveLevels(s, layouts, openSeams, upperLevels);
+  const levels = resolveLevels(s, layouts, openSeams, upperLevels, excluded);
   const baseErrors = validate(s, printer);
   const anyManualOpen = levels.some(lv => lv.openSeams.length > 0);
   if (baseErrors.length || connectionErrors(s, connection, [], printer).length) {
@@ -338,11 +342,17 @@ export function dividerFractions(l: Layout, axis: Axis): number[] {
 }
 /** Divider centers in mm along the module width ('x') or length ('y'). */
 export const dividerPositions = (tile: Tile, axis: Axis) => dividerFractions(tile.layout, axis).map(f => f * (axis === 'x' ? tile.width : tile.length));
+const SIDES: readonly Side[] = ['left', 'right', 'front', 'back'];
 /** Drops custom positions that do not match the division count (or are malformed) and the legacy split once custom xs exist. */
 export function normalizeLayout(l: Layout): Layout {
   const next = {...l};
   for (const axis of ['x', 'y'] as const) if (next[key(axis)] !== undefined && !fractionsValid(next[key(axis)], dividerCount(next, axis))) delete next[key(axis)];
   if (next.xs) delete next.split;
+  if (next.bottomless !== undefined && typeof next.bottomless !== 'boolean') delete next.bottomless;
+  if (next.openWalls !== undefined) {
+    const clean = Array.isArray(next.openWalls) ? [...new Set(next.openWalls.filter(s => SIDES.includes(s)))].sort() : [];
+    if (clean.length) next.openWalls = clean; else delete next.openWalls;
+  }
   return next;
 }
 /** Sets the columns ('x') or rows ('y'); that axis's dividers return to even spacing. */
@@ -359,6 +369,19 @@ export function withDivider(l: Layout, axis: Axis, index: number, fraction: numb
   const lo = index ? f[index - 1] : 0, hi = index < f.length - 1 ? f[index + 1] : 1, eps = 1e-6;
   f[index] = Math.min(hi - eps, Math.max(lo + eps, fraction));
   const next: Layout = {...l, [key(axis)]: f};
+  if (axis === 'x') delete next.split;
+  return next;
+}
+/** Removes one divider at `index` along `axis`, keeping all remaining dividers at their exact positions. */
+export function withoutDivider(l: Layout, axis: Axis, index: number): Layout {
+  const f = dividerFractions(l, axis);
+  if (!Number.isInteger(index) || index < 0 || index >= f.length) return l;
+  const remaining = f.filter((_, i) => i !== index);
+  const count = remaining.length + 1;
+  if (!remaining.length) return withDivisions(l, axis, 1);
+  const even = evenFractions(remaining.length);
+  if (remaining.every((v, i) => Math.abs(v - even[i]) < 1e-5)) return withDivisions(l, axis, count);
+  const next: Layout = { ...l, [axis === 'x' ? 'columns' : 'rows']: count, [key(axis)]: remaining };
   if (axis === 'x') delete next.split;
   return next;
 }
@@ -422,11 +445,30 @@ export function layoutIssue(tile: Tile, s: Settings): string | undefined {
 export const layoutFits = (tile: Tile, s: Settings): boolean => !layoutIssue(tile, s);
 
 export const hasOpenEdges = (tile: Tile) => !!(tile.openEdges && (tile.openEdges.left || tile.openEdges.right || tile.openEdges.front || tile.openEdges.back));
+export const hasRemovedWalls = (tile: Tile) => !!(tile.layout.openWalls && tile.layout.openWalls.some(side => !tile.edges?.[side]));
 export const hasSockets = (tile: Tile) => !!(tile.sockets && tile.sockets.length > 0);
-/** One closed solid: floor, walls, compartments, integral joints (or open-seam floor dovetails + wall-end locks + rod sockets), flare and edge finish. */
+/** True when a tile produces printable solid geometry (a bottomless tile with all 4 walls open/removed and no dividers or sockets is empty air). */
+export const tileHasSolid = (tile: Tile, s: Settings): boolean => {
+  const ts = tileSettings(tile, s);
+  if (!ts.bottomless) return true;
+  const o = tile.openEdges, removed = new Set(tile.layout.openWalls || []);
+  const missing = (side: Side) => !!o?.[side] || (!tile.edges?.[side] && removed.has(side));
+  if (!(missing('left') && missing('right') && missing('front') && missing('back'))) return true;
+  return tile.layout.columns > 1 || tile.layout.rows > 1 || hasSockets(tile) || (tile.testMarks ?? 0) > 0;
+};
+/** Effective settings for one tile (respects per-tile floor override; upper stacked layers keep solid floors unless overridden). */
+export const tileSettings = (tile: Tile, s: Settings): Settings => {
+  const heightDiff = tile.height !== undefined && tile.height !== s.height;
+  const effectiveBottomless = tile.layout.bottomless !== undefined
+    ? tile.layout.bottomless
+    : (tile.level ?? 0) === 0 && !!s.bottomless;
+  if (!heightDiff && effectiveBottomless === !!s.bottomless) return s;
+  return { ...s, ...(heightDiff ? { height: tile.height! } : {}), bottomless: effectiveBottomless };
+};
+/** One closed solid: floor (unless bottomless), walls, compartments, integral joints (or open-seam floor dovetails + wall-end locks + rod sockets), flare and edge finish. */
 export function tileGeometry(tile: Tile, s: Settings, connection?: Connection, openJoint: OpenSeamJoint = defaultOpenJoint): THREE.BufferGeometry {
-  const ts = tile.height !== undefined && tile.height !== s.height ? { ...s, height: tile.height } : s;
-  if (tile.testCoupon || (tile.testMarks ?? 0) > 0 || hasOpenEdges(tile) || hasSockets(tile)) return zStackTrayGeometry(tile, ts, connection, openJoint);
+  const ts = tileSettings(tile, s);
+  if (tile.testCoupon || (tile.testMarks ?? 0) > 0 || hasOpenEdges(tile) || hasRemovedWalls(tile) || hasSockets(tile)) return zStackTrayGeometry(tile, ts, connection, openJoint);
   return trayGeometry(tile, ts, connection);
 }
 /** Signed volume of a closed triangle mesh, mm³. */
@@ -436,11 +478,12 @@ export function meshVolume(g:THREE.BufferGeometry):number {
   return volume;
 }
 export function tileVolume(tile:Tile,s:Settings,connection?:Connection,openJoint:OpenSeamJoint=defaultOpenJoint):number {
-  const ts = tile.height !== undefined && tile.height !== s.height ? { ...s, height: tile.height } : s;
-  if(tile.testCoupon||(tile.testMarks??0)>0||hasOpenEdges(tile)||hasSockets(tile)||connection&&connection.type!=='none'||isFlared(flareOf(tile,ts))||!isSharp(resolveFinish(ts))){const g=tileGeometry(tile,ts,connection,openJoint),volume=meshVolume(g);g.dispose();return volume;}
+  const ts = tileSettings(tile, s);
+  if(tile.testCoupon||(tile.testMarks??0)>0||hasOpenEdges(tile)||hasRemovedWalls(tile)||hasSockets(tile)||connection&&connection.type!=='none'||isFlared(flareOf(tile,ts))||!isSharp(resolveFinish(ts))){const g=tileGeometry(tile,ts,connection,openJoint),volume=meshVolume(g);g.dispose();return volume;}
   const innerW=tile.width-2*ts.wall,innerL=tile.length-2*ts.wall;
   const openArea=(innerW-(tile.layout.columns-1)*ts.wall)*(innerL-(tile.layout.rows-1)*ts.wall);
-  return tile.width*tile.length*ts.height-openArea*(ts.height-ts.base);
+  const effBase=ts.bottomless?0:ts.base;
+  return tile.width*tile.length*ts.height-openArea*(ts.height-effBase);
 }
 export function binarySTL(tile:Tile,s:Settings,connection?:Connection,openJoint:OpenSeamJoint=defaultOpenJoint):Uint8Array {
   const g=tileGeometry(tile,s,connection,openJoint),p=g.getAttribute('position'),count=p.count/3;

@@ -23,7 +23,7 @@ const pick = (fits: (k: number) => boolean) => SCALES.find(fits) ?? SCALES[SCALE
  * (inner break) down the inner face and floor fillet to the floor.
  */
 export function wallProfile(s: Settings) {
- const F = finishParams(s), deg = clamp(Number.isFinite(s.flare) ? s.flare! : 0, 0, MAX_FLARE), r = deg * Math.PI / 180, T = Math.tan(r), t = s.wall / Math.cos(r), H = s.height, base = s.base;
+ const F = finishParams(s), deg = clamp(Number.isFinite(s.flare) ? s.flare! : 0, 0, MAX_FLARE), r = deg * Math.PI / 180, T = Math.tan(r), t = s.wall / Math.cos(r), H = s.height, bottomless = !!s.bottomless, base = bottomless ? 0 : s.base;
  const xo = (z: number) => (H - z) * T, xi = (z: number) => xo(z) + t, N = 10;
  const arc = (f: (phi: number) => P) => Array.from({ length: N + 1 }, (_, i) => f(Math.PI / 2 * i / N));
  const outer: P[] = F.foot ? [[xo(0) + F.foot * (1 - T), 0], [xo(F.foot), F.foot]] : [[xo(0), 0]];
@@ -34,7 +34,7 @@ export function wallProfile(s: Settings) {
  const inner: P[] = !F.rim ? [[xi(H), H]] : F.rimKind === 'chamfer' ? [[xi(H) - F.rim, H], [xi(H - F.rim), H - F.rim]] : arc(phi => { const { z, d } = rimAt(phi); return [xi(z) - d, z]; }).reverse();
  if (F.floor) inner.push(...arc(phi => { const z = base + F.floor - F.floor * Math.sin(phi); return [xi(z) + F.floor * (1 - Math.cos(phi)), z]; }));
  else inner.push([xi(base), base]);
- return { F, T, t, H, base, deg, outer, inner, xo, xi };
+ return { F, T, t, H, base, bottomless, deg, outer, inner, xo, xi };
 }
 type Profile = ReturnType<typeof wallProfile>;
 /**
@@ -79,7 +79,9 @@ export function FlareSection({ settings: s }: { settings: Settings }) {
  const k = pick(k => height * k <= 96 && inset * k <= 112), ox = 62, oy = 30, bottom = oy + height * k, bx = ox + inset * k, right = W - 56, R = Math.min(28, Math.max(16, height * k * 0.6));
  const Hs = Math.max(84, Math.ceil(bottom + 30));
  const X = (x: number) => ox + x * k, Y = (z: number) => oy + (height - z) * k, xr = (right - ox) / k;
- const solid = `${line([[xr, 0], ...P.outer, ...P.inner, [xr, P.base]].map(([x, z]) => [X(x), Y(z)] as P))}Z`;
+ const solid = P.bottomless
+  ? `${line([...P.outer, ...P.inner].map(([x, z]) => [X(x), Y(z)] as P))}Z`
+  : `${line([[xr, 0], ...P.outer, ...P.inner, [xr, P.base]].map(([x, z]) => [X(x), Y(z)] as P))}Z`;
  const arcEnd = [ox + R * Math.sin(deg * Math.PI / 180), oy + R * Math.cos(deg * Math.PI / 180)], dy = bottom + 14, hx = W - 30, arrow = `url(#${id}-arrow)`;
  // Detail B: the wall and its floor fillet, outlined with a thin rounded frame.
  const b0 = Math.min(X(0), bx) - 6, b1 = Math.max(X(P.xi(0)), X(P.xi(P.base) + P.F.floor)) + 7;
@@ -89,7 +91,7 @@ export function FlareSection({ settings: s }: { settings: Settings }) {
   <text className="fs-text dim" x={W - 10} y="14" textAnchor="end">Scale {scaleText(k)}</text>
   <path className="fs-ref" d={`M${p(ox)} ${p(oy - 10)}V${p(bottom + 6)}`} />
   <path className="fs-solid" d={solid} fill={`url(#${id}-hatch)`} />
-  <path className="fs-ref" d={`M${p(right)} ${p(bottom)}H${p(W - 44)}M${p(right)} ${p(Y(P.base))}H${p(W - 44)}`} />
+  <path className="fs-ref" d={P.bottomless ? `M${p(ox - 6)} ${p(bottom)}H${p(W - 44)}` : `M${p(right)} ${p(bottom)}H${p(W - 44)}M${p(right)} ${p(Y(P.base))}H${p(W - 44)}`} />
   <rect className="fs-detail" x={p(b0)} y={p(oy - 6)} width={p(b1 - b0)} height={p(bottom - oy + 12)} rx="5" />
   <text className="fs-text label" x={p(b1 + 3)} y={p(oy - 1)}>B</text>
   {deg > 0 && <><path className="fs-arc" d={`M${p(ox)} ${p(oy + R)}A${R} ${R} 0 0 0 ${p(arcEnd[0])} ${p(arcEnd[1])}`} markerEnd={arrow} /><text className="fs-text accent" x={p(ox - 6)} y={p(oy + R + 3)} textAnchor="end">{fmt(deg)}°</text></>}
@@ -100,7 +102,7 @@ export function FlareSection({ settings: s }: { settings: Settings }) {
   <path className="fs-dim" d={`M${p(b1 + 2)} ${p(oy)}H${hx + 4}`} strokeOpacity=".6" />
   <text className="fs-text accent" x={hx + 4} y={p((oy + bottom) / 2 + 3)}>{fmt(height)}</text>
   <text className="fs-text dim" x={p(Math.min(ox, b0) - 8)} y={p(oy + 4)} textAnchor="end">Drawer</text>
-  <text className="fs-text dim" x={p(right - 4)} y={p(Y(P.base) - 6)} textAnchor="end">Inside</text>
+  <text className="fs-text dim" x={p(right - 4)} y={p(Y(P.base) - 6)} textAnchor="end">{P.bottomless ? 'Open bottom' : 'Inside'}</text>
  </svg>;
 }
 
@@ -110,10 +112,10 @@ export function FlareSection({ settings: s }: { settings: Settings }) {
  */
 export function FinishDetail({ settings: s }: { settings: Settings }) {
  const id = useSvgId();
- if (![s.height, s.wall, s.base].every(Number.isFinite) || s.height <= s.base || s.wall <= 0) return null;
- const P = wallProfile(s), f = resolveFinish(s), { F, T, t, H, base, xo, xi } = P, arrow = `url(#${id}-arrow)`;
- const a = Math.max(1.2, s.wall * 0.8), zb = base + F.floor + a, zt = H - F.rim - a, broken = zt > zb + 1;
- const zb1 = broken ? zb : H, zt0 = broken ? zt : H, floorEnd = xi(base) + F.floor + Math.max(1.6, F.floor * 0.4), shiftTop = broken ? (zt0 - zb1) * T : 0;
+ if (![s.height, s.wall, s.base].every(Number.isFinite) || (!s.bottomless && s.height <= s.base) || s.height <= 0 || s.wall <= 0) return null;
+ const P = wallProfile(s), f = resolveFinish(s), { F, T, t, H, base, bottomless, xo, xi } = P, arrow = `url(#${id}-arrow)`;
+ const a = Math.max(1.2, s.wall * 0.8), zb = Math.max(base + F.floor, F.foot) + a, zt = H - F.rim - a, broken = zt > zb + 1;
+ const zb1 = broken ? zb : H, zt0 = broken ? zt : H, floorEnd = bottomless ? xi(0) + 1.6 : xi(base) + F.floor + Math.max(1.6, F.floor * 0.4), shiftTop = broken ? (zt0 - zb1) * T : 0;
  const cut = (pts: P[], keep: (z: number) => boolean) => pts.filter(q => keep(q[1]));
  const outerB: P[] = broken ? [...cut(P.outer, z => z < zb1), [xo(zb1), zb1]] : P.outer, innerB: P[] = broken ? [[xi(zb1), zb1], ...cut(P.inner, z => z < zb1)] : P.inner;
  const outerT: P[] = broken ? [[xo(zt0), zt0], ...cut(P.outer, z => z > zt0)] : [], innerT: P[] = broken ? [...cut(P.inner, z => z > zt0), [xi(zt0), zt0]] : [];
@@ -122,7 +124,7 @@ export function FinishDetail({ settings: s }: { settings: Settings }) {
  const S = pick(k => (xmax - xmin) * k <= w - mL - mR && hmm * k + gap <= 150);
  const yB = top + 12 + (broken ? (H - zt0) * S + gap : 0) + zb1 * S, Hs = Math.ceil(yB + 34);
  const B = ([x, z]: readonly number[]): P => [mL + (x - xmin) * S, yB - z * S], Tq = ([x, z]: readonly number[]): P => [mL + (x + shiftTop - xmin) * S, top + 12 + (H - z) * S];
- const hatch = `url(#${id}-hatch)`, bottomFill = [...outerB, ...innerB, [floorEnd, base], [floorEnd, 0]] as P[];
+ const hatch = `url(#${id}-hatch)`, bottomFill = (bottomless ? [...outerB, ...innerB] : [...outerB, ...innerB, [floorEnd, base], [floorEnd, 0]]) as P[];
  // Callout anchors.
  const at45 = Math.SQRT1_2, footMid: P = [xo(F.foot / 2) + F.foot / 2 * (1 - T) * 1, F.foot / 2];
  const floorMid: P = [xi(base + F.floor * (1 - at45)) + F.floor * (1 - at45), base + F.floor * (1 - at45)];
@@ -136,10 +138,16 @@ export function FinishDetail({ settings: s }: { settings: Settings }) {
   <DrawingDefs id={id} />
   <text className="fs-text label" x="10" y="14">Detail B</text>
   <text className="fs-text dim" x={w - 10} y="14" textAnchor="end">Scale {scaleText(S)}</text>
-  {/* Bottom part: foot, base and floor fillet. */}
+  {/* Bottom part: foot, and base + floor fillet when floored. */}
   <path className="fs-fill" d={`${line(bottomFill.map(B))}Z`} fill={hatch} />
-  <path className="fs-solid" fill="none" d={`${line([[floorEnd, 0], ...outerB].map(B))}${line([...innerB, [floorEnd, base]].map(B))}`} />
-  <path className="fs-thin" d={breakPath(B([floorEnd, base]), B([floorEnd, 0]), 3) + (broken ? breakPath(B(outerB[outerB.length - 1]), B(innerB[0])) : '')} />
+  {bottomless ? <>
+   <path className="fs-solid" fill="none" d={broken ? line([...innerB, ...outerB].map(B)) : `${line([...outerB, ...innerB].map(B))}Z`} />
+   <path className="fs-ref" d={`M${p(B([xo(0) - 0.6, 0])[0])} ${p(B([0, 0])[1])}H${p(B([floorEnd + 0.6, 0])[0])}`} />
+   {broken && <path className="fs-thin" d={breakPath(B(outerB[outerB.length - 1]), B(innerB[0]))} />}
+  </> : <>
+   <path className="fs-solid" fill="none" d={`${line([[floorEnd, 0], ...outerB].map(B))}${line([...innerB, [floorEnd, base]].map(B))}`} />
+   <path className="fs-thin" d={breakPath(B([floorEnd, base]), B([floorEnd, 0]), 3) + (broken ? breakPath(B(outerB[outerB.length - 1]), B(innerB[0])) : '')} />
+  </>}
   {/* Top part: both top edge breaks. */}
   {broken && <><path className="fs-fill" d={`${line([...outerT, ...innerT].map(Tq))}Z`} fill={hatch} /><path className="fs-solid" fill="none" d={line([...outerT, ...innerT].map(Tq))} /><path className="fs-thin" d={breakPath(Tq(innerT[innerT.length - 1]), Tq(outerT[0]))} /></>}
   {/* Virtual sharps: the faces extended to where the unbroken edges would meet. */}
@@ -149,9 +157,13 @@ export function FinishDetail({ settings: s }: { settings: Settings }) {
   <path className="fs-dim" d={`M${p(wo[0] - nx * 16)} ${p(wo[1] - ny * 16)}L${p(wo[0])} ${p(wo[1])}`} markerEnd={arrow} />
   <path className="fs-dim" d={`M${p(wi[0] + nx * 16)} ${p(wi[1] + ny * 16)}L${p(wi[0])} ${p(wi[1])}`} markerEnd={arrow} />
   <text className="fs-text accent" x={p(wi[0] + nx * 19)} y={p(wi[1] + ny * 19 + 3.5)}>{fmt2(s.wall)}</text>
-  <path className="fs-dim" d={`M${p(baseX - 12)} ${p(B([0, 0])[1])}H${p(baseX + 4)}M${p(baseX - 12)} ${p(B([0, base])[1])}H${p(baseX + 4)}`} strokeOpacity=".6" />
-  <path className="fs-dim" d={`M${p(baseX)} ${p(B([0, base])[1] - 14)}V${p(B([0, base])[1])}M${p(baseX)} ${p(B([0, 0])[1] + 14)}V${p(B([0, 0])[1])}`} markerEnd={arrow} />
-  <text className="fs-text accent" x={p(baseX + 5)} y={p((B([0, 0])[1] + B([0, base])[1]) / 2 + 3.5)}>{fmt2(base)}</text>
+  {bottomless ? (
+   <text className="fs-text dim" x={p(B([xi(0), 0])[0] + 8)} y={p(B([0, 0])[1] - 4)}>No floor</text>
+  ) : <>
+   <path className="fs-dim" d={`M${p(baseX - 12)} ${p(B([0, 0])[1])}H${p(baseX + 4)}M${p(baseX - 12)} ${p(B([0, base])[1])}H${p(baseX + 4)}`} strokeOpacity=".6" />
+   <path className="fs-dim" d={`M${p(baseX)} ${p(B([0, base])[1] - 14)}V${p(B([0, base])[1])}M${p(baseX)} ${p(B([0, 0])[1] + 14)}V${p(B([0, 0])[1])}`} markerEnd={arrow} />
+   <text className="fs-text accent" x={p(baseX + 5)} y={p((B([0, 0])[1] + B([0, base])[1]) / 2 + 3.5)}>{fmt2(base)}</text>
+  </>}
   {/* Callouts. */}
   {/* Rim callout: up and to the left of the part; when its label needs the room on the right, higher, in the band above
       the part, clear of the wall-thickness dimension on the top piece. */}

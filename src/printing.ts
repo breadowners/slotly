@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { zipSync, strToU8 } from 'fflate';
-import { dividerFractions, tileGeometry, type Layout, type Settings, type Tile } from './geometry';
+import { dividerFractions, tileGeometry, tileHasSolid, tileSettings, type Layout, type Settings, type Tile } from './geometry';
 import { moduleFootprint, jointCount, openSeamCount, type Connection } from './connections';
 import { BED_MARGIN, PART_GAP, defaultPrinter, type Printer } from './printers';
 import { finishName, finishParams, resolveFinish } from './finish';
@@ -13,16 +13,75 @@ export const PRINT_BED = bedFor(defaultPrinter);
 export const printPackName = (p: Printer) => `slotly-${p.name.toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-|-$/g,'')}-print-plates.zip`;
 export type PrintPart = {
  id: string; label: string; kind: 'module' | 'rod'; width: number; length: number; height: number; tile?: Tile; rod?: RodPart;
+ /** Optional geometry origin offset (mm) when a hollow/open-wall part's tight bounding box starts away from (0,0). */
+ offsetX?: number; offsetY?: number;
+ /** Conservative 2D solid footprint boxes [x0, y0, x1, y1] relative to (offsetX, offsetY) for true shape nesting of hollow parts. */
+ solidBoxes?: [number, number, number, number][];
  /** Optional per-part geometry overrides (used by multi-tolerance joint fit test plates). */
  customSettings?: Settings; customConnection?: Connection; customOpenJoint?: OpenSeamJoint;
  /** Optional short label rendered on SVG bed maps (e.g. "KEY", ".20"). */
  tag?: string;
 };
-export type Placement = PrintPart & { x: number; y: number; rotated: boolean; placedWidth: number; placedLength: number };
+export type Placement = PrintPart & { x: number; y: number; rotated: boolean; rotation?: 0 | 90 | 180 | 270; placedWidth: number; placedLength: number };
 export type PrintPlate = { index: number; parts: Placement[] };
 type Rect = { x: number; y: number; width: number; length: number };
 type WorkingPlate = PrintPlate & { free: Rect[] };
 const EPS = 1e-7;
+
+/** Compute tight 2D bounds and conservative solid wall boxes for a hollow/bottomless tile so L/U/blade pieces nest together on fewer plates. */
+function hollowFootprint(tile: Tile, s: Settings, c: Connection, openJoint: OpenSeamJoint): { width: number; length: number; offsetX: number; offsetY: number; solidBoxes: [number, number, number, number][] } | null {
+ const g = tileGeometry(tile, s, c, openJoint);
+ const p = g.getAttribute('position');
+ if (!p || p.count < 3) { g.dispose(); return null; }
+ let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+ for (let i = 0; i < p.count; i++) {
+  const x = p.getX(i), y = p.getY(i);
+  if (x < minX) minX = x; if (x > maxX) maxX = x;
+  if (y < minY) minY = y; if (y > maxY) maxY = y;
+ }
+ const width = maxX - minX, length = maxY - minY;
+ if (!(width > 1e-4 && length > 1e-4)) { g.dispose(); return null; }
+ // Rasterize every triangle's XY bounding box onto a 1 mm grid (conservative over-approximation), then run-length merge into solid boxes.
+ const res = 1;
+ const gw = Math.max(1, Math.ceil(width / res)), gh = Math.max(1, Math.ceil(length / res));
+ const grid = new Uint8Array(gw * gh);
+ for (let i = 0; i < p.count; i += 3) {
+  const x0 = Math.min(p.getX(i), p.getX(i + 1), p.getX(i + 2)) - minX;
+  const x1 = Math.max(p.getX(i), p.getX(i + 1), p.getX(i + 2)) - minX;
+  const y0 = Math.min(p.getY(i), p.getY(i + 1), p.getY(i + 2)) - minY;
+  const y1 = Math.max(p.getY(i), p.getY(i + 1), p.getY(i + 2)) - minY;
+  const ix0 = Math.max(0, Math.floor(x0 / res)), ix1 = Math.min(gw - 1, Math.floor(x1 / res));
+  const iy0 = Math.max(0, Math.floor(y0 / res)), iy1 = Math.min(gh - 1, Math.floor(y1 / res));
+  for (let iy = iy0; iy <= iy1; iy++) {
+   const row = iy * gw;
+   for (let ix = ix0; ix <= ix1; ix++) grid[row + ix] = 1;
+  }
+ }
+ g.dispose();
+ // Merge contiguous horizontal runs and merge identical vertical strips so a typical L/U/blade becomes ~4–30 boxes.
+ const boxes: [number, number, number, number][] = [];
+ const active = new Map<string, [number, number, number, number]>();
+ for (let iy = 0; iy < gh; iy++) {
+  const row = iy * gw;
+  const seen = new Set<string>();
+  let ix = 0;
+  while (ix < gw) {
+   while (ix < gw && !grid[row + ix]) ix++;
+   if (ix >= gw) break;
+   const start = ix;
+   while (ix < gw && grid[row + ix]) ix++;
+   const x0 = start * res, x1 = Math.min(width, ix * res);
+   const y0 = iy * res, y1 = Math.min(length, (iy + 1) * res);
+   const key = `${start}:${ix}`;
+   seen.add(key);
+   const prev = active.get(key);
+   if (prev) prev[3] = y1;
+   else { const b: [number, number, number, number] = [x0, y0, x1, y1]; active.set(key, b); boxes.push(b); }
+  }
+  for (const k of [...active.keys()]) if (!seen.has(k)) active.delete(k);
+ }
+ return { width, length, offsetX: minX, offsetY: minY, solidBoxes: boxes };
+}
 
 export function printParts(
  tiles: Tile[],
@@ -33,13 +92,18 @@ export function printParts(
  printRods = true,
 ): PrintPart[] {
  const multi = tiles.some(t => (t.level ?? 0) > 0);
- const mods: PrintPart[] = tiles.map(tile => {
+ const mods: PrintPart[] = tiles.filter(tile => tileHasSolid(tile, s)).map(tile => {
   const lv = tile.level ?? 0, n = String(tile.index + 1).padStart(2, '0');
+  const ts = tileSettings(tile, s);
+  const hollow = ts.bottomless ? hollowFootprint(tile, s, c, openJoint) : null;
+  const dims = hollow ?? moduleFootprint(tile, s, c, openJoint.floorDepth);
   return {
    id: multi ? `l${lv + 1}-module-${tile.index + 1}` : `module-${tile.index + 1}`,
    label: multi ? `L${lv + 1} · Module ${n}` : `Module ${n}`,
    kind: 'module',
-   ...moduleFootprint(tile, s, c, openJoint.floorDepth),
+   width: dims.width,
+   length: dims.length,
+   ...(hollow ? { offsetX: hollow.offsetX, offsetY: hollow.offsetY, solidBoxes: hollow.solidBoxes } : {}),
    height: tile.height ?? s.height,
    tile,
   };
@@ -71,8 +135,116 @@ function reserve(free: Rect[],used: Rect): Rect[] {
  }
  return split.filter((r,i)=>r.width>EPS&&r.length>EPS&&!split.some((other,j)=>i!==j&&contains(other,r)&&(j<i||!contains(r,other))));
 }
-/** MaxRects best-short-side packing, with 90° rotations and a fixed safety border. */
+function rotateBoxes(boxes: [number, number, number, number][], w: number, l: number, deg: 0 | 90 | 180 | 270): [number, number, number, number][] {
+ if (deg === 0) return boxes;
+ if (deg === 90) return boxes.map(([x0, y0, x1, y1]) => [l - y1, x0, l - y0, x1]);
+ if (deg === 180) return boxes.map(([x0, y0, x1, y1]) => [w - x1, l - y1, w - x0, l - y0]);
+ return boxes.map(([x0, y0, x1, y1]) => [y0, w - x1, y1, w - x0]);
+}
+
+/**
+ * 2D shape-nesting packer for plates containing hollow/open-wall parts (L-shapes, U-shapes, blades).
+ * Tests all 4 orthogonal orientations (0°/90°/180°/270°) against a dilated occupancy grid so hollow pieces
+ * interlock cleanly into each other's open space while maintaining >= bed.gap physical clearance everywhere.
+ */
+function packPlatesNested(parts: PrintPart[], bed: Bed): PrintPlate[] {
+ const usableW = bed.width - 2 * bed.margin, usableL = bed.length - 2 * bed.margin;
+ const step = Math.max(2, Math.ceil(Math.max(usableW, usableL) / 140));
+ const cols = Math.max(1, Math.ceil(usableW / step)), rows = Math.max(1, Math.ceil(usableL / step));
+ type NestedPlate = { index: number; parts: Placement[]; blocked: Uint8Array; maxX: number; maxY: number };
+ const plates: NestedPlate[] = [];
+ // Sort by solid area descending, then longest side descending so big L/U frames place first and blades tuck into cavities.
+ const solidArea = (p: PrintPart) => p.solidBoxes ? p.solidBoxes.reduce((n, [x0, y0, x1, y1]) => n + (x1 - x0) * (y1 - y0), 0) : p.width * p.length;
+ const ordered = [...parts].sort((a, b) => solidArea(b) - solidArea(a) || Math.max(b.width, b.length) - Math.max(a.width, a.length) || a.id.localeCompare(b.id, undefined, { numeric: true }));
+
+ for (const part of ordered) {
+  if (![part.width, part.length, part.height].every(n => Number.isFinite(n) && n > 0)) throw new Error(`${part.label} has invalid print dimensions.`);
+  if (part.height > bed.height + EPS) throw new Error(`${part.label} is taller than the ${bed.height} mm build height.`);
+  if (Math.min(part.width, part.length) > Math.min(usableW, usableL) + EPS || Math.max(part.width, part.length) > Math.max(usableW, usableL) + EPS) {
+   throw new Error(`${part.label} does not fit the ${bed.width} × ${bed.length} mm bed.`);
+  }
+  const baseBoxes: [number, number, number, number][] = part.solidBoxes ?? [[0, 0, part.width, part.length]];
+  const rots: (0 | 90 | 180 | 270)[] = part.solidBoxes ? [0, 90, 180, 270] : [0, 90];
+  const variants = rots.map(deg => {
+   const pw = deg === 90 || deg === 270 ? part.length : part.width;
+   const pl = deg === 90 || deg === 270 ? part.width : part.length;
+   if (pw > usableW + EPS || pl > usableL + EPS) return null;
+   const rBoxes = rotateBoxes(baseBoxes, part.width, part.length, deg);
+   // Precompute local occupied grid cell offsets for fast collision probing.
+   const cells: number[] = [];
+   const seen = new Set<number>();
+   for (const [x0, y0, x1, y1] of rBoxes) {
+    const cx0 = Math.max(0, Math.floor(x0 / step)), cx1 = Math.floor((x1 - 1e-6) / step);
+    const cy0 = Math.max(0, Math.floor(y0 / step)), cy1 = Math.floor((y1 - 1e-6) / step);
+    for (let cy = cy0; cy <= cy1; cy++) for (let cx = cx0; cx <= cx1; cx++) {
+     const k = cy * 1024 + cx;
+     if (!seen.has(k)) { seen.add(k); cells.push(cx, cy); }
+    }
+   }
+   return { deg, pw, pl, rBoxes, cells, maxGx: Math.floor((usableW - pw + EPS) / step), maxGy: Math.floor((usableL - pl + EPS) / step) };
+  }).filter((v): v is NonNullable<typeof v> => v !== null);
+
+  type Candidate = { plate: NestedPlate; deg: 0 | 90 | 180 | 270; pw: number; pl: number; gx: number; gy: number; rBoxes: [number, number, number, number][]; score: number };
+  let best: Candidate | undefined;
+  const search = (plate: NestedPlate) => {
+   const blocked = plate.blocked;
+   for (const v of variants) {
+    const { deg, pw, pl, rBoxes, cells, maxGx, maxGy } = v;
+    const cellLen = cells.length;
+    for (let gy = 0; gy <= maxGy; gy++) {
+     for (let gx = 0; gx <= maxGx; gx++) {
+      let ok = true;
+      for (let i = 0; i < cellLen; i += 2) {
+       const bx = gx + cells[i], by = gy + cells[i + 1];
+       if (bx >= cols || by >= rows || blocked[by * cols + bx]) { ok = false; break; }
+      }
+      if (!ok) continue;
+      const nx = Math.max(plate.maxX, gx * step + pw), ny = Math.max(plate.maxY, gy * step + pl);
+      // Prefer tight overall footprint on the plate, breaking ties toward front-left corner.
+      const score = (nx + ny) + (gy * step + gx * step) * 0.01;
+      if (!best || score < best.score - 1e-6) best = { plate, deg, pw, pl, gx, gy, rBoxes, score };
+     }
+    }
+   }
+  };
+  for (const plate of plates) { search(plate); if (best) break; }
+  if (!best) {
+   const plate: NestedPlate = { index: plates.length, parts: [], blocked: new Uint8Array(cols * rows), maxX: 0, maxY: 0 };
+   plates.push(plate);
+   search(plate);
+  }
+  if (!best) throw new Error(`Could not place ${part.label}.`);
+  const chosen = best;
+  const x = bed.margin + chosen.gx * step, y = bed.margin + chosen.gy * step;
+  chosen.plate.parts.push({
+   ...part,
+   x, y,
+   rotated: chosen.deg === 90 || chosen.deg === 270,
+   rotation: chosen.deg,
+   placedWidth: chosen.pw,
+   placedLength: chosen.pl,
+  });
+  chosen.plate.maxX = Math.max(chosen.plate.maxX, chosen.gx * step + chosen.pw);
+  chosen.plate.maxY = Math.max(chosen.plate.maxY, chosen.gy * step + chosen.pl);
+  // Dilate every placed solid box by bed.gap + step so any subsequent part keeps >= bed.gap true clearance everywhere.
+  const pad = bed.gap + step;
+  for (const [bx0, by0, bx1, by1] of chosen.rBoxes) {
+   const ix0 = Math.max(0, Math.floor((chosen.gx * step + bx0 - pad) / step));
+   const ix1 = Math.min(cols - 1, Math.ceil((chosen.gx * step + bx1 + pad) / step) - 1);
+   const iy0 = Math.max(0, Math.floor((chosen.gy * step + by0 - pad) / step));
+   const iy1 = Math.min(rows - 1, Math.ceil((chosen.gy * step + by1 + pad) / step) - 1);
+   for (let iy = iy0; iy <= iy1; iy++) {
+    const row = iy * cols;
+    for (let ix = ix0; ix <= ix1; ix++) chosen.plate.blocked[row + ix] = 1;
+   }
+  }
+ }
+ return plates.map(({ index, parts }) => ({ index, parts }));
+}
+
+/** MaxRects best-short-side packing (or 2D shape nesting when hollow/bottomless parts are present), with fixed safety border. */
 export function packPlates(parts: PrintPart[],bed: Bed=PRINT_BED): PrintPlate[] {
+ if (parts.some(p => p.solidBoxes && p.solidBoxes.length > 0)) return packPlatesNested(parts, bed);
  const plates:WorkingPlate[]=[];
  const ordered=[...parts].sort((a,b)=>Math.max(b.width,b.length)-Math.max(a.width,a.length)||b.width*b.length-a.width*a.length||a.id.localeCompare(b.id,undefined,{numeric:true}));
  for(const part of ordered){
@@ -111,7 +283,11 @@ export function placedGeometry(part:Placement,s:Settings,c:Connection,openJoint:
  }
  if(!part.tile)throw new Error('A printable module needs its tray geometry.');
  const g=tileGeometry(part.tile,part.customSettings??s,part.customConnection??c,part.customOpenJoint??openJoint);
- if(part.rotated){g.rotateZ(Math.PI/2);g.translate(part.length,0,0);}
+ if(part.offsetX||part.offsetY)g.translate(-(part.offsetX||0),-(part.offsetY||0),0);
+ const deg=part.rotation??(part.rotated?90:0);
+ if(deg===90){g.rotateZ(Math.PI/2);g.translate(part.length,0,0);}
+ else if(deg===180){g.rotateZ(Math.PI);g.translate(part.width,part.length,0);}
+ else if(deg===270){g.rotateZ(-Math.PI/2);g.translate(0,part.width,0);}
  g.translate(part.x,part.y,0);return g;
 }
 
@@ -185,11 +361,13 @@ export function plateSVG(plate:PrintPlate,s:Settings,c:Connection,caption=true,p
  const bed=bedFor(printer),fontScale=Math.max(1,Math.max(bed.width,bed.length)/220),finish=finishParams(s);
  const multi=plate.parts.some(p=>(p.tile?.level??0)>0);
  const drawings=plate.parts.map(part=>{
+  const partSettings=part.customSettings??s;
   const partFinish=part.customSettings?finishParams(part.customSettings):finish;
-  const partBase=(part.customSettings??s).base;
+  const partBottomless=!!(part.tile?tileSettings(part.tile,partSettings).bottomless:partSettings.bottomless);
+  const partBase=partBottomless?0:partSettings.base;
   const geometry=placedGeometry(part,s,c,openJoint),positions=geometry.getAttribute('position');
   const floors:number[]=[],walls:number[]=[],slopes:number[]=[];
-  let labelX=part.x+part.placedWidth/2,labelY=bed.length-part.y-part.placedLength/2,largestFloor=0;
+  let labelX=part.x+part.placedWidth/2,labelY=bed.length-part.y-part.placedLength/2,largestFloor=0,largestWall=0,wallLabelX=labelX,wallLabelY=labelY;
   for(let i=0;i<positions.count;i+=3){
    const ax=positions.getX(i),ay=positions.getY(i),az=positions.getZ(i);
    const bx=positions.getX(i+1),by=positions.getY(i+1),bz=positions.getZ(i+1);
@@ -204,18 +382,22 @@ export function plateSVG(plate:PrintPlate,s:Settings,c:Connection,caption=true,p
    // Wall tops include their edge break (rim); compartment floors include the floor fillet; other upward-facing
    // slopes (the inside of a flared wall) are their own surface.
    const zMin=Math.min(az,bz,cz),zMax=Math.max(az,bz,cz);
-   if(zMin>=part.height-partFinish.rim-1e-4)walls.push(ax,ay,bx,by,cx,cy);
+   if(zMin>=part.height-partFinish.rim-1e-4){
+    walls.push(ax,ay,bx,by,cx,cy);
+    if(area>largestWall){largestWall=area;wallLabelX=(ax+bx+cx)/3;wallLabelY=bed.length-(ay+by+cy)/3;}
+   }
    else if(zMax>partBase+partFinish.floor+1e-4){slopes.push(ax,ay,bx,by,cx,cy);continue;}
    else{
     floors.push(ax,ay,bx,by,cx,cy);
     if(area>largestFloor){largestFloor=area;labelX=(ax+bx+cx)/3;labelY=bed.length-(ay+by+cy)/3;}
    }
   }
+  if(!largestFloor&&largestWall&&part.solidBoxes){labelX=wallLabelX;labelY=wallLabelY;}
   geometry.dispose();
   const description=part.tag?`${part.label}`:part.tile?`${part.label}: ${part.tile.layout.columns} columns, ${part.tile.layout.rows} rows${dividerNote(part.tile.layout)}${s.flare?`, ${s.flare}° wall flare`:''}`:part.rod?`${part.label}: Ø${part.rod.diameter} × ${Number(part.rod.length.toFixed(1))} mm support rod`:part.label;
   const stroke=thumb?` stroke="${palette.walls}" stroke-width="1.1" stroke-linejoin="round" vector-effect="non-scaling-stroke"`:` stroke="${palette.walls}" stroke-width="0.35" stroke-linejoin="round"`;
   const tagText=part.tag??(part.rod?`R${String(part.rod.index+1).padStart(2,'0')}`:multi?`L${(part.tile!.level??0)+1}·${String(part.tile!.index+1).padStart(2,'0')}`:String(part.tile!.index+1).padStart(2,'0'));
-  const fontSize=part.tag?Math.min(Math.max(bed.width,bed.length)*0.032,Math.min(part.placedWidth,part.placedLength)*0.32):part.rod?Math.min(Math.max(bed.width,bed.length)*0.035,Math.min(part.placedWidth,part.placedLength)*0.75):Math.min(Math.max(bed.width,bed.length)*0.075,Math.min(part.placedWidth,part.placedLength)*0.4);
+  const fontSize=part.tag?Math.min(Math.max(bed.width,bed.length)*0.032,Math.min(part.placedWidth,part.placedLength)*0.32):part.rod?Math.min(Math.max(bed.width,bed.length)*0.035,Math.min(part.placedWidth,part.placedLength)*0.75):part.solidBoxes?Math.max(6,Math.min(Math.max(bed.width,bed.length)*0.048,Math.min(part.placedWidth,part.placedLength)*0.6)):Math.min(Math.max(bed.width,bed.length)*0.075,Math.min(part.placedWidth,part.placedLength)*0.4);
   const label=thumb?'':`<text x="${format(labelX)}" y="${format(labelY)}" font-size="${format(fontSize)}" font-weight="600" font-family="'Martian Mono',ui-monospace,Menlo,monospace" text-anchor="middle" dominant-baseline="middle" fill="${part.rod?palette.floor:palette.label}" stroke="${part.rod?palette.walls:palette.floor}" stroke-width="${format(Math.max(bed.width,bed.length)*(part.rod?0.006:0.012))}" paint-order="stroke">${tagText}</text>`;
   return `<g data-part-id="${escapeXML(part.id)}"><title>${escapeXML(description)}</title>${floors.length?`<path data-surface="floor" d="${outline(floors,bed.length)}" fill="${palette.floor}"/>`:''}${slopes.length?`<path data-surface="slope" d="${outline(slopes,bed.length)}" fill="${thumb?palette.slope:'url(#slope)'}"/>`:''}<path data-surface="walls" d="${outline(walls,bed.length)}" fill="${palette.walls}"${stroke}/>${label}</g>`;
  }).join('');
@@ -255,7 +437,7 @@ export function printPack(
  const rodSummary=rods.length?`\nMULTI-LEVEL STACKING (${levelCount} levels)\nSupport rods: ${rods.length} rods, Ø${rodConfig.diameter} mm, ${rodConfig.printRods?'included on the print plates (printed flat on a 45° chord for strength, no supports)':'not printed — cut off-the-shelf dowels/rods to length'}.\n${[...new Set(rods.map(r=>`L${r.levelBelow+1}→L${r.levelAbove+1}: ${rods.filter(x=>x.levelBelow===r.levelBelow).length} × Ø${r.diameter} × ${Number(r.length.toFixed(1))} mm`))].join('\n')}\nInsert rods into the lower level's corner sockets, then lower the upper level's bottom sockets onto the rod tops.\n`:'';
  const openSummary=openCount?`\nMERGED BIGGER SPACES (${openCount} open ${openCount===1?'seam':'seams'})\nOpen seams use integrated floor dovetails (${openJoint.floorCount} per seam, ${openJoint.floorWidth} mm wide × ${openJoint.floorDepth} mm deep, ${openJoint.tolerance} mm clearance)${openJoint.wallLock?' plus flush stepped half-lap wall joints':''}. Lower each neighboring piece vertically to lock the floor dovetails and align the split walls cleanly.\n`:'';
  files['project.slotly.json']=strToU8(JSON.stringify(project,null,2));
- files['plate-manifest.json']=strToU8(JSON.stringify({printer:printer.name,printerId:printer.id,units:'millimeters',bed,plateCount:plates.length,levelCount,moduleCount:tiles.length,rodCount:rods.length,printRods:rodConfig.printRods,connection:c,jointCount:jointCount(tiles,c),openSeamCount:openCount,openJoint:openCount?openJoint:undefined,rodConfig:rods.length?rodConfig:undefined,plates:plates.map(p=>({plate:p.index+1,file:`plates/plate-${String(p.index+1).padStart(2,'0')}.3mf`,parts:p.parts.map(({tile,rod,...part})=>({...part,level:tile?(tile.level??0)+1:undefined,moduleIndex:tile?tile.index+1:undefined,rodLength:rod?.length,rodDiameter:rod?.diameter}))}))},null,2));
- files['START-HERE.txt']=strToU8(`SLOTLY — Automatically arranged print plates\n\n${plates.length} ${plates.length===1?'plate':'plates'} for your ${printer.name}. All measurements are millimeters.\n\n1. Open ONE file from plates/ in PrusaSlicer. Its complete modules, including integrated joints, are already arranged.\n2. Select your ${printer.name} printer profile and the filament/print settings you use.\n3. Slice and print. Repeat for the remaining plate files. No manual nesting is needed.\n\n3MF files contain positioned individual objects, not machine-specific G-code or slicer presets.\nKeep their existing arrangement. Do not open all plates together on one bed.\nEach complete tray is printed in one piece, with no gluing required.\n\nPRINT BED AND CLEARANCES\nPrinter: ${printer.name}. Build volume: ${bed.width} x ${bed.length} x ${bed.height} mm.\nEdge margin: ${bed.margin} mm. Minimum distance between parts: ${bed.gap} mm.\nPrint layers normally (all objects together); do not enable sequential object-by-object printing.\nA brim up to 2 mm leaves room between parts. Check brim, skirt, purge line, and your physical bed clips before printing.\n\nWHAT IS IN THIS PACK\nplates/: Recommended 3MF files, one already-arranged print plate per file.\noptional-plate-stls/: The same arrangements as combined STL files, as an alternative.\nUse either a plate's 3MF or its STL, not both: both contain the same parts.\nlayouts/: Visual bed maps showing each plate's modules, compartments, and joints.\nplate-manifest.json: Every part, plate assignment, position, rotation, and footprint.\nproject.slotly.json: Reopen the editable design in Slotly.\n\nPLATE CONTENTS\n${plates.map(p=>`Plate ${p.index+1}: ${p.parts.map(x=>x.label).join(', ')}`).join('\n')}\n\nDRAWER\nInside: ${s.width} x ${s.length} x ${s.drawerHeight} mm.\nOrganizer height including base: ${s.height} mm. Walls: ${s.wall} mm. Base: ${s.base} mm.\n${finishText(s,tiles,c)}\nEdge clearance: ${s.clearance} mm per side. Module gap in the drawer: ${s.gap} mm.\n${c.type==='none'?'Connections: none. Place the finished trays side by side.':`Connections: ${c.type==='dovetail'?'vertical slide-fit dovetails':'straight tongue-and-slot joints'} printed directly into the trays. No separate connector pieces. Lower a neighboring tray vertically so its receivers slide over the tabs. Work from the front-left corner across each row, then continue with the next row; assemble outside the drawer if needed. Dovetails resist sideways separation; straight tongues provide alignment and can pull apart sideways. Joint width: ${c.width} mm; depth: ${c.depth} mm; clearance: ${c.tolerance} mm; ${c.count} per shared edge. Receiver pockets keep a solid inner wall. Print a pair of modules first to check fit for your printer. These are Slotly joints, not replicas of the Printables Catch-All connectors.`}${openSummary}${rodSummary}\n\nDisplay color does not affect geometry. Select your actual filament in PrusaSlicer.\nUse PrusaSlicer for actual material use and print time.\n`);
+ files['plate-manifest.json']=strToU8(JSON.stringify({printer:printer.name,printerId:printer.id,units:'millimeters',bed,plateCount:plates.length,levelCount,moduleCount:tiles.length,rodCount:rods.length,printRods:rodConfig.printRods,connection:c,jointCount:jointCount(tiles,c),openSeamCount:openCount,openJoint:openCount?openJoint:undefined,rodConfig:rods.length?rodConfig:undefined,plates:plates.map(p=>({plate:p.index+1,file:`plates/plate-${String(p.index+1).padStart(2,'0')}.3mf`,parts:p.parts.map(({tile,rod,solidBoxes,...part})=>({...part,level:tile?(tile.level??0)+1:undefined,moduleIndex:tile?tile.index+1:undefined,rodLength:rod?.length,rodDiameter:rod?.diameter}))}))},null,2));
+ files['START-HERE.txt']=strToU8(`SLOTLY — Automatically arranged print plates\n\n${plates.length} ${plates.length===1?'plate':'plates'} for your ${printer.name}. All measurements are millimeters.\n\n1. Open ONE file from plates/ in PrusaSlicer. Its complete modules, including integrated joints, are already arranged.\n2. Select your ${printer.name} printer profile and the filament/print settings you use.\n3. Slice and print. Repeat for the remaining plate files. No manual nesting is needed.\n\n3MF files contain positioned individual objects, not machine-specific G-code or slicer presets.\nKeep their existing arrangement. Do not open all plates together on one bed.\nEach complete tray is printed in one piece, with no gluing required.\n\nPRINT BED AND CLEARANCES\nPrinter: ${printer.name}. Build volume: ${bed.width} x ${bed.length} x ${bed.height} mm.\nEdge margin: ${bed.margin} mm. Minimum distance between parts: ${bed.gap} mm.\nPrint layers normally (all objects together); do not enable sequential object-by-object printing.\nA brim up to 2 mm leaves room between parts. Check brim, skirt, purge line, and your physical bed clips before printing.\n\nWHAT IS IN THIS PACK\nplates/: Recommended 3MF files, one already-arranged print plate per file.\noptional-plate-stls/: The same arrangements as combined STL files, as an alternative.\nUse either a plate's 3MF or its STL, not both: both contain the same parts.\nlayouts/: Visual bed maps showing each plate's modules, compartments, and joints.\nplate-manifest.json: Every part, plate assignment, position, rotation, and footprint.\nproject.slotly.json: Reopen the editable design in Slotly.\n\nPLATE CONTENTS\n${plates.map(p=>`Plate ${p.index+1}: ${p.parts.map(x=>x.label).join(', ')}`).join('\n')}\n\nDRAWER\nInside: ${s.width} x ${s.length} x ${s.drawerHeight} mm.\nOrganizer height including base: ${s.height} mm. Walls: ${s.wall} mm. Base: ${s.bottomless?'bottomless (open divider frame, no floor)':`${s.base} mm`}.\n${finishText(s,tiles,c)}\nEdge clearance: ${s.clearance} mm per side. Module gap in the drawer: ${s.gap} mm.\n${c.type==='none'?'Connections: none. Place the finished trays side by side.':`Connections: ${c.type==='dovetail'?'vertical slide-fit dovetails':'straight tongue-and-slot joints'} printed directly into the trays. No separate connector pieces. Lower a neighboring tray vertically so its receivers slide over the tabs. Work from the front-left corner across each row, then continue with the next row; assemble outside the drawer if needed. Dovetails resist sideways separation; straight tongues provide alignment and can pull apart sideways. Joint width: ${c.width} mm; depth: ${c.depth} mm; clearance: ${c.tolerance} mm; ${c.count} per shared edge. Receiver pockets keep a solid inner wall. Print a pair of modules first to check fit for your printer. These are Slotly joints, not replicas of the Printables Catch-All connectors.`}${openSummary}${rodSummary}\n\nDisplay color does not affect geometry. Select your actual filament in PrusaSlicer.\nUse PrusaSlicer for actual material use and print time.\n`);
  return zipSync(files);
 }

@@ -68,9 +68,9 @@ export function designHash(design: DesignInput, plate: PrintPlate): string {
  // The finish in effect (older designs without one get the defaults, which change their geometry).
  return hashString(stableStringify({
   settings: { ...settings, finish: resolveFinish(settings) }, connection, openJoint, printer: { id: printer.id, width: printer.width, length: printer.length, height: printer.height },
-  parts: plate.parts.map(({ tile, rod, customSettings, customConnection, customOpenJoint, ...p }) => ({
+  parts: plate.parts.map(({ tile, rod, solidBoxes: _sb, customSettings, customConnection, customOpenJoint, ...p }) => ({
    ...p,
-   customSettings: customSettings && { height: customSettings.height, wall: customSettings.wall, base: customSettings.base, gap: customSettings.gap },
+   customSettings: customSettings && { height: customSettings.height, wall: customSettings.wall, base: customSettings.base, bottomless: customSettings.bottomless, gap: customSettings.gap },
    customConnection,
    customOpenJoint,
    tile: tile && { index: tile.index, level: tile.level, height: tile.height, row: tile.row, column: tile.column, width: tile.width, length: tile.length, layout: tile.layout, edges: tile.edges, openEdges: tile.openEdges, wallLocks: tile.wallLocks, sockets: tile.sockets, testCoupon: tile.testCoupon, testMarks: tile.testMarks },

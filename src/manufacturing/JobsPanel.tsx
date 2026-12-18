@@ -195,11 +195,11 @@ function PlatesPane() {
     <div><strong>Joint fit test</strong><small>Test joint clearance before full print</small></div>
     <button className="btn secondary small" onClick={() => app.setJointTestOpen(true)}>Setup</button>
    </li>}
-   {rows.map(r => { const b = busy[String(r.i)], up = onPrinter(r.job), ver = r.job?.version ? `v${r.job.version}` : fileVersion(r.job?.filename); return <li key={r.i} className="plate-row" data-status={r.status}>
+   {rows.map(r => { const b = busy[String(r.i)], up = onPrinter(r.job), ver = r.job?.version ? `v${r.job.version}` : fileVersion(r.job?.filename), partNames = r.plate.parts.map(x => x.label.replace(/^Module /, '#')).join(', '); return <li key={r.i} className="plate-row" data-status={r.status}>
     <img className="plate-thumb" src={thumb(r.i)} alt="" />
     <div className="plate-text">
      <div className="plate-title"><b>Plate {pad(r.i + 1)}{ver && <span className="ver-tag">{ver}</span>}</b><span className="badge" data-tone={up ? 'ok' : r.status}>{up ? 'On printer' : STATUS_LABEL[r.status]}</span></div>
-     <span className="plate-sub">{r.job?.stats && (r.done || r.status === 'stale') ? `${r.job.stats.printTimeText || duration(r.job.stats.printTimeSeconds)} · ${filament(r.job.stats.filamentGrams)} · ${r.job.stats.layers} layers` : `${r.plate.parts.length} part${r.plate.parts.length === 1 ? '' : 's'}`}</span>
+     <span className="plate-sub">{r.job?.stats && (r.done || r.status === 'stale') ? `${partNames} · ${r.job.stats.printTimeText || duration(r.job.stats.printTimeSeconds)} · ${filament(r.job.stats.filamentGrams)}` : `${partNames} (${r.plate.parts.length} ${r.plate.parts.length === 1 ? 'part' : 'parts'})`}</span>
      {error[String(r.i)] && <span className="plate-error">{error[String(r.i)]}</span>}
      {typeof b === 'number' && <span className="upload-bar gauge" role="progressbar" aria-label={`Uploading plate ${r.i + 1}`} aria-valuenow={Math.round(b * 100)}><i style={{ width: `${Math.max(4, b * 100)}%` }} /></span>}
     </div>

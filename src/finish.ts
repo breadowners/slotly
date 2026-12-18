@@ -53,12 +53,15 @@ export const EDGE_ANGLE = 28, CREASE_ANGLE = 30;
 
 const mm = (n: number) => Number(n.toFixed(2)).toString();
 const NUMERIC = ['corner', 'pocket', 'floor', 'rimSize', 'foot'] as const;
-/** Largest foot chamfer: within the base plus half the wall (just above the floor at least half the wall remains, about one nozzle line), a third of the height, and below the top break. */
-export function footMax(s: Settings, rim = 0) { return Math.max(0, Math.min(s.base + s.wall / 2, s.height / 3, s.height - rim)); }
+/** Largest foot chamfer: within the base plus half the wall (or half the wall when bottomless so the bed contact stays wide), a third of the height, and below the top break. */
+export function footMax(s: Settings, rim = 0) {
+ const wallBound = s.bottomless ? Math.max(0, s.wall / 2 - RIM_LAND / 2) : s.base + s.wall / 2;
+ return Math.max(0, Math.min(wallBound, s.height / 3, s.height - rim));
+}
 /** Largest top edge break: it is cut on both sides of every wall, so half the wall is a full round. */
 export const rimMax = (s: Settings) => s.wall / 2;
-/** Largest floor fillet: it must fit under the top break. */
-export const floorMax = (s: Settings, rim = 0) => Math.max(0, s.height - s.base - rim);
+/** Largest floor fillet: 0 when bottomless, otherwise fits under the top break. */
+export const floorMax = (s: Settings, rim = 0) => s.bottomless ? 0 : Math.max(0, s.height - s.base - rim);
 const rimOf = (f: Finish) => f.rim === 'none' ? 0 : f.rimSize;
 /** Clamp a finish to what this design can build (clamp-on-commit for the UI, and for presets). */
 export function clampFinish(f: Finish, s: Settings): Finish {
@@ -98,8 +101,10 @@ export function finishErrors(s: Settings): string[] {
  if (!RIMS.includes(f.rim)) return ['Choose a top edge break: none, chamfer or fillet.'];
  const errors: string[] = [], rim = rimOf(f);
  if (rim > rimMax(s) + 1e-9) errors.push(`The top edge break can be at most ${mm(rimMax(s))} mm, half the ${mm(s.wall)} mm wall: it is cut on both sides of every wall and divider (${mm(rimMax(s))} mm is a full round).`);
- if (f.floor + rim > s.height - s.base + 1e-9) errors.push(`The floor fillet${rim ? ' and the top edge break' : ''} must fit the ${mm(s.height - s.base)} mm of wall above the floor. Use a floor fillet of ${mm(floorMax(s, Math.min(rim, s.height - s.base)))} mm or less.`);
- if (f.foot > footMax(s, rim) + 1e-9) errors.push(`The foot chamfer can be at most ${mm(footMax(s, rim))} mm: it stays within the base plus half the wall and a third of the height, so at least half the wall remains just above the floor.`);
+ if (!s.bottomless && f.floor + rim > s.height - s.base + 1e-9) errors.push(`The floor fillet${rim ? ' and the top edge break' : ''} must fit the ${mm(s.height - s.base)} mm of wall above the floor. Use a floor fillet of ${mm(floorMax(s, Math.min(rim, s.height - s.base)))} mm or less.`);
+ if (f.foot > footMax(s, rim) + 1e-9) errors.push(s.bottomless
+  ? `The foot chamfer can be at most ${mm(footMax(s, rim))} mm on a bottomless frame so the walls keep enough bed contact.`
+  : `The foot chamfer can be at most ${mm(footMax(s, rim))} mm: it stays within the base plus half the wall and a third of the height, so at least half the wall remains just above the floor.`);
  return errors;
 }
 /** Informational notes per field (not errors): values below nozzle resolution print as sharp edges. */
@@ -141,7 +146,8 @@ export function finishLimits(s: Settings, tiles: Tile[], c: Connection = default
   }
  }
  // The top break and the floor fillet share the wall above the floor: each limit leaves room for the other.
- return { corner: Number.isFinite(corner) ? Math.max(0, corner) : 0, pocket: open / 2, floor: Math.min(open / 2, floorMax(s, rim)), rimSize: Math.max(0, Math.min(rimMax(s), s.height - s.base - f.floor)), foot: Math.min(footMax(s, rim), tiles.some(t => t.edges?.left || t.edges?.front) ? footJointMax(c) : Infinity) };
+ const effBase = s.bottomless ? 0 : s.base, effFloor = s.bottomless ? 0 : f.floor;
+ return { corner: Number.isFinite(corner) ? Math.max(0, corner) : 0, pocket: open / 2, floor: Math.min(open / 2, floorMax(s, rim)), rimSize: Math.max(0, Math.min(rimMax(s), s.height - effBase - effFloor)), foot: Math.min(footMax(s, rim), tiles.some(t => t.edges?.left || t.edges?.front) ? footJointMax(c) : Infinity) };
 }
 
 const floor2 = (n: number) => Number.isFinite(n) ? Math.max(0, Math.floor(n * 100 + 1e-6) / 100) : 0;
@@ -381,12 +387,12 @@ const sortLevels = (l: Level[]) => l.sort((a, b) => a.z - b.z).filter((v, i, a) 
 export function finishParams(s: Settings) {
  const f = resolveFinish(s), z = (v: number) => Number.isFinite(v) && v >= FINISH_EPS ? v : 0;
  const rim = f.rim === 'none' ? 0 : z(Math.min(f.rimSize, s.wall / 2 - RIM_LAND / 2));
- return { corner: z(f.corner), pocket: z(f.pocket), floor: z(Math.min(f.floor, s.height - s.base - rim)), rim, rimKind: (rim ? f.rim : 'none') as Rim, foot: f.foot < FINISH_RESOLUTION ? 0 : z(Math.min(f.foot, footMax(s, rim))) };
+ return { corner: z(f.corner), pocket: z(f.pocket), floor: s.bottomless ? 0 : z(Math.min(f.floor, s.height - s.base - rim)), rim, rimKind: (rim ? f.rim : 'none') as Rim, foot: f.foot < FINISH_RESOLUTION ? 0 : z(Math.min(f.foot, footMax(s, rim))) };
 }
 
 /** One closed, consistently wound solid: floor, perimeter, compartments, integral joints and the full edge finish. */
 export function trayGeometry(tile: Tile, s: Settings, c: Connection = defaultConnection): THREE.BufferGeometry {
- const F = finishParams(s), H = s.height, base = s.base, W = tile.width, L = tile.length, fl = flareOf(tile, s), tan = fl.inset / H;
+ const F = finishParams(s), H = s.height, bottomless = !!s.bottomless, base = bottomless ? 0 : s.base, W = tile.width, L = tile.length, fl = flareOf(tile, s), tan = fl.inset / H;
  const contours = connectedContours(tile, s, c);
  const warp = flareWarp(tile, s);
  if (warp) { const all = [contours.outer, ...contours.holes].flat(); checkWarp(warp, all.map(p => p[0]), all.map(p => p[1])); }
@@ -484,27 +490,64 @@ export function trayGeometry(tile: Tile, s: Settings, c: Connection = defaultCon
    }
   }
  };
- // Top land: one cap per compartment cell (cut along the divider center lines), so a dense grid stays fast and its
- // triangles stay local; the cuts' crossings with the outer top ring are inserted into its last side strip.
+ // Top (and bottomless bottom) land: one cap per compartment cell (cut along the divider center lines), so dense grids
+ // stay fast and avoid collinear multi-hole earcut slivers; cut crossings are inserted into the adjacent outer strip.
  const tops = pockets.map(p => uniq(p.rings[p.rings.length - 1])), last = outer.rings.length - 1;
- const plan = planTop(outer.rings[last], tops, dividerPositions(tile, 'x'), dividerPositions(tile, 'y'));
+ const bottoms = bottomless ? pockets.map(p => uniq(p.rings[0])) : [];
+ const xs = dividerPositions(tile, 'x'), ys = dividerPositions(tile, 'y');
+ const plan = planTop(outer.rings[last], tops, xs, ys);
+ const planBot = bottomless ? planTop(outer.rings[0], bottoms, xs, ys) : undefined;
  if (!plan && (contours.holes.length > 1)) capStats.global++;
- strips(plan ? outer.rings.slice(0, last) : outer.rings, outer.levels, false);
- if (plan) {
-  const A = outer.rings[last - 1], B = outer.rings[last], z0 = outer.levels[last - 1].z, m = B.length;
+ const emitOuterStrip = (l: number, insBot?: Map<number, Pt[]>, insTop?: Map<number, Pt[]>) => {
+  const A = outer.rings[l], B = outer.rings[l + 1], z0 = outer.levels[l].z, z1 = outer.levels[l + 1].z, m = A.length;
   for (let k = 0; k < m; k++) {
-   const k1 = (k + 1) % m, a = A[k], b = A[k1], a2 = B[k], b2 = B[k1], ins = plan.insert.get(k);
-   if (!ins) { if (!same(a, b)) push(a, z0, b, z0, b2, H); if (!same(a2, b2)) push(a, z0, b2, H, a2, H); continue; }
-   // The side quad is planar and a2 → b2 straight: fans from a and from b over the inserted points, split at the one
-   // nearest the middle, so no triangle reaches far along the edge.
-   const chain = [a2, ...ins, b2], L2 = (b2[0] - a2[0]) ** 2 + (b2[1] - a2[1]) ** 2, t = (q: Pt) => ((q[0] - a2[0]) * (b2[0] - a2[0]) + (q[1] - a2[1]) * (b2[1] - a2[1])) / L2;
-   let sp = 1; for (let i = 2; i < chain.length - 1; i++) if (Math.abs(t(chain[i]) - 0.5) < Math.abs(t(chain[sp]) - 0.5)) sp = i;
-   if (same(a, b)) sp = chain.length - 1; else push(a, z0, b, z0, chain[sp], H);
-   for (let i = 0; i < chain.length - 1; i++) push(i < sp ? a : b, z0, chain[i + 1], H, chain[i], H);
+   const k1 = (k + 1) % m, a = A[k], b = A[k1], a2 = B[k], b2 = B[k1];
+   const ib = insBot?.get(k), it = insTop?.get(k);
+   if (!ib && !it) {
+    if (!same(a, b)) push(a, z0, b, z0, b2, z1);
+    if (!same(a2, b2)) push(a, z0, b2, z1, a2, z1);
+    continue;
+   }
+   if (!ib && it) {
+    const chain = [a2, ...it, b2], L2 = (b2[0] - a2[0]) ** 2 + (b2[1] - a2[1]) ** 2, t = (q: Pt) => ((q[0] - a2[0]) * (b2[0] - a2[0]) + (q[1] - a2[1]) * (b2[1] - a2[1])) / L2;
+    let sp = 1; for (let i = 2; i < chain.length - 1; i++) if (Math.abs(t(chain[i]) - 0.5) < Math.abs(t(chain[sp]) - 0.5)) sp = i;
+    if (same(a, b)) sp = chain.length - 1; else push(a, z0, b, z0, chain[sp], z1);
+    for (let i = 0; i < chain.length - 1; i++) push(i < sp ? a : b, z0, chain[i + 1], z1, chain[i], z1);
+    continue;
+   }
+   if (ib && !it) {
+    const chain = [a, ...ib, b], L2 = (b[0] - a[0]) ** 2 + (b[1] - a[1]) ** 2, t = (q: Pt) => ((q[0] - a[0]) * (b[0] - a[0]) + (q[1] - a[1]) * (b[1] - a[1])) / L2;
+    let sp = 1; for (let i = 2; i < chain.length - 1; i++) if (Math.abs(t(chain[i]) - 0.5) < Math.abs(t(chain[sp]) - 0.5)) sp = i;
+    if (same(a2, b2)) sp = chain.length - 1; else push(chain[sp], z0, b2, z1, a2, z1);
+    for (let i = 0; i < chain.length - 1; i++) push(chain[i], z0, chain[i + 1], z0, i < sp ? a2 : b2, z1);
+    continue;
+   }
+   // Both bottom and top chains subdivided on the same planar quad (only when outer has a single strip, e.g. SHARP bottomless).
+   const bc = same(a, b) ? [a] : [a, ...ib!, b], tc = same(a2, b2) ? [a2] : [a2, ...it!, b2];
+   const bL2 = (b[0] - a[0]) ** 2 + (b[1] - a[1]) ** 2 || 1, tL2 = (b2[0] - a2[0]) ** 2 + (b2[1] - a2[1]) ** 2 || 1;
+   const tb = bc.map(q => ((q[0] - a[0]) * (b[0] - a[0]) + (q[1] - a[1]) * (b[1] - a[1])) / bL2);
+   const tt = tc.map(q => ((q[0] - a2[0]) * (b2[0] - a2[0]) + (q[1] - a2[1]) * (b2[1] - a2[1])) / tL2);
+   let i = 0, j = 0;
+   while (i < bc.length - 1 || j < tc.length - 1) {
+    if (j === tc.length - 1 || (i < bc.length - 1 && tb[i + 1] <= tt[j + 1])) {
+     if (!same(bc[i], bc[i + 1])) push(bc[i], z0, bc[i + 1], z0, tc[j], z1);
+     i++;
+    } else {
+     if (!same(tc[j], tc[j + 1])) push(bc[i], z0, tc[j + 1], z1, tc[j], z1);
+     j++;
+    }
+   }
   }
+ };
+ for (let l = 0; l < last; l++) emitOuterStrip(l, l === 0 ? planBot?.insert : undefined, l === last - 1 ? plan?.insert : undefined);
+ if (bottomless) {
+  if (planBot) for (const c of planBot.cells) cap(pos, c.ring, c.holes, 0, false);
+  else cap(pos, uniq(outer.rings[0]), bottoms, 0, false);
+  for (const p of pockets) strips(p.rings, p.levels, true);
+ } else {
+  cap(pos, uniq(outer.rings[0]), [], 0, false);
+  for (const p of pockets) { strips(p.rings, p.levels, true); cap(pos, uniq(p.rings[0]), [], p.levels[0].z, true); }
  }
- cap(pos, uniq(outer.rings[0]), [], 0, false);
- for (const p of pockets) { strips(p.rings, p.levels, true); cap(pos, uniq(p.rings[0]), [], p.levels[0].z, true); }
  if (plan) for (const c of plan.cells) cap(pos, c.ring, c.holes, H, true);
  else cap(pos, uniq(outer.rings[last]), tops, H, true);
  const geometry = new THREE.BufferGeometry();

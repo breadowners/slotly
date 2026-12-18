@@ -2,14 +2,16 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as THREE from 'three';
 import { unzipSync, strFromU8 } from 'fflate';
-import { buildLevels, defaults, dividerPositions, makeTiles, resolveZones, tileGeometry, tileVolume } from './geometry';
+import { buildLevels, defaults, dividerPositions, makeTiles, resolveZones, tileGeometry, tileHasSolid, tileVolume } from './geometry';
 import { defaultConnection, moduleFootprint } from './connections';
 import { PRINTERS, defaultPrinter } from './printers';
-import { defaultOpenJoint, defaultRodConfig, divideMergedSpace, rodGeometry, rodPrintHeight, seamKey, spaceDividerCount, totalStackHeight, wallLockMetrics, type UpperLevel } from './levels';
-import { planPlates, plate3MF, plateSTL, plateSVG, printPack } from './printing';
+import { defaultOpenJoint, defaultRodConfig, divideMergedSpace, placeSpaceDividers, rodGeometry, rodPrintHeight, seamKey, spaceDividerCoords, spaceDividerCount, totalStackHeight, wallLockMetrics, type UpperLevel } from './levels';
+import { planPlates, plate3MF, plateSTL, plateSVG, placedGeometry, printPack } from './printing';
 import { PROJECT_VERSION, parseProject, serializeProject } from './project';
 import { plateHashes } from './jobs';
 import { planJointSeam, planSpaceDivider, planZoneSeam } from './drag';
+import { DEFAULT_JOINT_TEST_CONFIG, buildJointTestPlate } from './jointTest';
+import { finishPreset } from './finish';
 
 function inspect(g: THREE.BufferGeometry) {
  const p = g.getAttribute('position'), edges = new Map<string, number>(), directed = new Map<string, number>();
@@ -502,4 +504,206 @@ test('planSpaceDivider drags dividers freely across internal open seams from out
  assert.equal(moveH.limit, undefined);
  assert.ok(Math.abs(moveH.position - (s.clearance + 55)) < 0.1);
  assert.deepEqual(moveH.layouts['0-0'].ys, moveH.layouts['0-1'].ys, 'Both tiles move together on continuous horizontal divider');
+});
+
+test('bottomless: multi-level keeps Layer 1 open with rod sockets and Layer 2 floored, merges open seams with wall locks, and builds joint test coupons', () => {
+ const baseOpen = { ...defaults, drawerHeight: 160, height: 42, bottomless: true };
+ const sOpen = { ...baseOpen, finish: finishPreset('standard', baseOpen) };
+ const sFloored = { ...defaults, drawerHeight: 160, height: 42, bottomless: false, finish: sOpen.finish };
+ const upper: UpperLevel[] = [{ id: 'L1', height: 34, lift: 22, layouts: {}, openSeams: [] }];
+
+ // Merged open seams in bottomless mode (2x1, 2x2, L-shape, and 3x3) build cleanly with wall-end lap locks and stay watertight.
+ const cDove = { ...defaultConnection, type: 'dovetail' as const };
+ for (const [label, size, seams, layouts] of [
+  ['2x1', { width: 320, length: 180, maxTile: 180 }, [seamKey('x', 0, 0)], { '0-0': { columns: 1, rows: 2 }, '0-1': { columns: 1, rows: 2 } }],
+  ['2x2', { width: 360, length: 340, maxTile: 200 }, [seamKey('x', 0, 0), seamKey('x', 1, 0), seamKey('y', 0, 0), seamKey('y', 0, 1)], { '0-0': { columns: 1, rows: 1 }, '0-1': { columns: 1, rows: 1 }, '1-0': { columns: 1, rows: 1 }, '1-1': { columns: 1, rows: 1 } }],
+  ['L-shape', { width: 360, length: 340, maxTile: 200 }, [seamKey('x', 0, 0), seamKey('y', 0, 0)], { '0-0': { columns: 1, rows: 1 }, '0-1': { columns: 1, rows: 1 }, '1-0': { columns: 1, rows: 1 }, '1-1': { columns: 2, rows: 1 } }],
+ ] as const) {
+  const sM = { ...sOpen, ...size };
+  const bm = buildLevels(sM, layouts, cDove, defaultPrinter, [...seams], defaultOpenJoint);
+  assert.deepEqual(bm.errors, [], `Bottomless ${label} merged space should have zero errors`);
+  for (const t of bm.allTiles) {
+   const g = tileGeometry(t, sM, cDove, defaultOpenJoint);
+   const v = inspect(g);
+   assert.ok(v > 0, `Bottomless ${label} tile ${t.id} has positive solid volume`);
+   g.dispose();
+  }
+ }
+
+ // 3x3 all-merged bottomless frame: center tile 1-1 has 0 solid geometry and is cleanly omitted from print plates.
+ const s3 = { ...sOpen, width: 540, length: 540, maxTile: 200 };
+ const all3x3Seams = [
+  seamKey('x', 0, 0), seamKey('x', 0, 1), seamKey('x', 1, 0), seamKey('x', 1, 1), seamKey('x', 2, 0), seamKey('x', 2, 1),
+  seamKey('y', 0, 0), seamKey('y', 0, 1), seamKey('y', 0, 2), seamKey('y', 1, 0), seamKey('y', 1, 1), seamKey('y', 1, 2),
+ ];
+ const openLayouts = Object.fromEntries(Array.from({ length: 9 }, (_, i) => [`${Math.floor(i / 3)}-${i % 3}`, { columns: 1, rows: 1 }]));
+ const b3 = buildLevels(s3, openLayouts, defaultConnection, defaultPrinter, all3x3Seams, defaultOpenJoint);
+ assert.deepEqual(b3.errors, []);
+ const plates3 = planPlates(b3.allTiles, s3, defaultConnection, defaultPrinter, defaultOpenJoint);
+ const packedIds = plates3.flatMap(p => p.parts).map(p => p.tile?.id);
+ assert.equal(packedIds.length, 8, 'Empty center tile 1-1 is omitted from print plates');
+ assert.ok(!packedIds.includes('1-1'));
+ for (const p of plates3.flatMap(pl => pl.parts)) {
+  const g = placedGeometry(p, s3, defaultConnection, defaultOpenJoint);
+  inspect(g);
+  g.dispose();
+ }
+
+ // Multi-level stacking with bottomless Layer 1 + floored Layer 2 builds cleanly and stays watertight.
+ const builtOpen = buildLevels(sOpen, {}, defaultConnection, defaultPrinter, [], defaultOpenJoint, upper, defaultRodConfig);
+ const builtFloored = buildLevels(sFloored, {}, defaultConnection, defaultPrinter, [], defaultOpenJoint, upper, defaultRodConfig);
+ assert.deepEqual(builtOpen.errors, []);
+
+ for (let i = 0; i < builtOpen.allTiles.length; i++) {
+  const tOpen = builtOpen.allTiles[i], tFl = builtFloored.allTiles[i];
+  const gOpen = tileGeometry(tOpen, sOpen, defaultConnection, defaultOpenJoint);
+  const gFl = tileGeometry(tFl, sFloored, defaultConnection, defaultOpenJoint);
+  const vOpen = inspect(gOpen), vFl = inspect(gFl);
+  assert.ok(Math.abs(tileVolume(tOpen, sOpen, defaultConnection, defaultOpenJoint) - vOpen) / vOpen < 1e-4);
+  if ((tOpen.level ?? 0) === 0) {
+   assert.ok(vOpen < vFl * 0.85, `Layer 1 module ${tOpen.id} saves floor material (${vOpen} vs ${vFl})`);
+  } else {
+   assert.ok(Math.abs(vOpen - vFl) < 1e-2, `Upper level module ${tOpen.id} stays floored (${vOpen} vs ${vFl})`);
+  }
+  gOpen.dispose(); gFl.dispose();
+ }
+
+ // Design hashes change when toggling bottomless.
+ const platesOpen = planPlates(builtOpen.allTiles, sOpen, defaultConnection, defaultPrinter, defaultOpenJoint, builtOpen.rods);
+ const platesFl = planPlates(builtFloored.allTiles, sFloored, defaultConnection, defaultPrinter, defaultOpenJoint, builtFloored.rods);
+ assert.notDeepEqual(
+  plateHashes({ settings: sOpen, connection: defaultConnection, printer: defaultPrinter }, platesOpen),
+  plateHashes({ settings: sFloored, connection: defaultConnection, printer: defaultPrinter }, platesFl),
+ );
+
+ // Joint fit test coupons stay watertight when bottomless is enabled (wall + rod + open).
+ const testPlate = buildJointTestPlate(
+  sOpen,
+  defaultConnection,
+  defaultOpenJoint,
+  defaultRodConfig,
+  defaultPrinter,
+  builtOpen.allTiles,
+  builtOpen.rods,
+  { ...DEFAULT_JOINT_TEST_CONFIG, include: { wall: true, open: true, rod: true } },
+ );
+ assert.deepEqual(testPlate.errors, []);
+ assert.ok(testPlate.plate);
+ for (const part of testPlate.plate.parts) {
+  const g = placedGeometry(part, sOpen, defaultConnection, defaultOpenJoint);
+  inspect(g);
+  g.dispose();
+ }
+});
+
+test('element deletion: excluding Layer 1 modules removes mating edges, stays watertight, round-trips project, and deleting a space divider preserves others', () => {
+ const c = { ...defaultConnection, type: 'dovetail' as const };
+ // Delete two modules from a 3x2 base organizer -> 4 remaining tiles with clean closed walls facing deleted slots.
+ const excluded = ['0-1', '1-2'];
+ const built = buildLevels(defaults, {}, c, defaultPrinter, [], defaultOpenJoint, [], defaultRodConfig, excluded);
+ assert.deepEqual(built.errors, []);
+ assert.equal(built.levelTiles[0].length, 4);
+ const t00 = built.levelTiles[0].find(t => t.id === '0-0')!;
+ assert.equal(t00.edges?.right, false, 'Edge facing deleted 0-1 becomes a closed outer wall');
+ assert.equal(t00.edges?.back, true, 'Edge facing active 1-0 stays connected');
+ for (const t of built.allTiles) {
+  const g = tileGeometry(t, defaults, c, defaultOpenJoint);
+  inspect(g);
+  g.dispose();
+ }
+
+ // Deleting all Layer 1 modules is rejected by validation.
+ const allIds = ['0-0', '0-1', '0-2', '1-0', '1-1', '1-2'];
+ const empty = buildLevels(defaults, {}, c, defaultPrinter, [], defaultOpenJoint, [], defaultRodConfig, allIds);
+ assert.ok(empty.errors.some(e => /at least one module/i.test(e)));
+
+ // Project v5 round-trips Layer 1 excluded modules and rejects malformed excluded arrays.
+ const saved = JSON.parse(JSON.stringify(serializeProject({ settings: defaults, layouts: {}, connection: c, printer: defaultPrinter, excluded })));
+ const loaded = parseProject(saved);
+ assert.deepEqual(loaded.excluded, excluded);
+ assert.throws(() => parseProject({ ...saved, excluded: '0-1' }));
+ assert.throws(() => parseProject({ ...saved, excluded: [123] }));
+
+ // Deleting a single divider inside a merged space keeps the remaining divider in place and stays watertight.
+ const s = { ...defaults, width: 300, length: 160, maxTile: 160 };
+ const open = [seamKey('x', 0, 0)];
+ const b0 = buildLevels(s, {}, defaultConnection, defaultPrinter, open, defaultOpenJoint);
+ const sp0 = b0.spaces[0][0];
+ const twoDivs = divideMergedSpace(sp0, 'x', 2, s, defaultOpenJoint, {}, defaultPrinter, defaultConnection)!;
+ const b2 = buildLevels(s, twoDivs, defaultConnection, defaultPrinter, open, defaultOpenJoint);
+ const sp2 = b2.spaces[0][0];
+ const coordsBefore = spaceDividerCoords(sp2, 'x');
+ assert.equal(coordsBefore.length, 2);
+ const afterDel = placeSpaceDividers(sp2, 'x', [coordsBefore[1]], s, defaultOpenJoint, twoDivs, defaultPrinter, defaultConnection)!;
+ assert.ok(afterDel);
+ const b1 = buildLevels(s, afterDel.layouts, defaultConnection, defaultPrinter, open, defaultOpenJoint);
+ assert.deepEqual(b1.errors, []);
+ const coordsAfter = spaceDividerCoords(b1.spaces[0][0], 'x');
+ assert.equal(coordsAfter.length, 1);
+ assert.ok(Math.abs(coordsAfter[0] - coordsBefore[1]) < 0.1, 'Remaining divider stayed at its exact coordinate');
+ for (const t of b1.allTiles) {
+  const g = tileGeometry(t, s, defaultConnection, defaultOpenJoint);
+  inspect(g);
+  g.dispose();
+ }
+});
+
+test('per-cell element deletion: removing individual floors and outer walls stays watertight and round-trips project', () => {
+ const c = { ...defaultConnection, type: 'dovetail' as const };
+ const layouts = {
+  '0-0': { columns: 1, rows: 2, bottomless: true, openWalls: ['front' as const] },
+  '0-1': { columns: 2, rows: 1, openWalls: ['front' as const] },
+  '1-0': { columns: 1, rows: 1, bottomless: true },
+  '1-2': { columns: 2, rows: 2, openWalls: ['back' as const, 'right' as const] },
+ };
+ const built = buildLevels(defaults, layouts, c, defaultPrinter, [], defaultOpenJoint);
+ assert.deepEqual(built.errors, []);
+
+ // Every tile (open-front floored, open-front bottomless, bottomless only, two outer walls removed, and untouched) is watertight.
+ const t00 = built.levelTiles[0].find(t => t.id === '0-0')!;
+ const t10 = built.levelTiles[0].find(t => t.id === '1-0')!;
+ const t11 = built.levelTiles[0].find(t => t.id === '1-1')!;
+ for (const t of built.allTiles) {
+  const g = tileGeometry(t, defaults, c, defaultOpenJoint);
+  const v = inspect(g);
+  assert.ok(Math.abs(tileVolume(t, defaults, c, defaultOpenJoint) - v) / v < 1e-4, `Volume matches for ${t.id}`);
+  g.dispose();
+ }
+ // Bottomless 1-0 has strictly smaller volume than an identical floored tile.
+ const v10Open = tileVolume(t10, defaults, c, defaultOpenJoint);
+ const v10Floored = tileVolume({ ...t10, layout: { columns: 1, rows: 1 } }, defaults, c, defaultOpenJoint);
+ assert.ok(v10Open < v10Floored * 0.8, 'Single-cell floor deletion saves floor volume while neighbors keep floors');
+ assert.ok(tileVolume(t11, defaults, c, defaultOpenJoint) > v10Open, 'Neighbor tile kept its floor');
+ assert.ok(tileHasSolid(t00, defaults));
+
+ // Removing all 4 outer walls + floor on a standalone 1x1 tile reports no solid geometry.
+ const lone = makeTiles({ ...defaults, width: 140, length: 140, maxTile: 180 })[0];
+ assert.equal(tileHasSolid({ ...lone, layout: { columns: 1, rows: 1, bottomless: true, openWalls: ['left', 'right', 'front', 'back'] } }, defaults), false);
+ assert.equal(tileHasSolid({ ...lone, layout: { columns: 2, rows: 1, bottomless: true, openWalls: ['left', 'right', 'front', 'back'] } }, defaults), true);
+
+ // Removed outer wall combined with merged open seam omits wall-end lock on the removed wall side and stays watertight.
+ const mergedOpen = buildLevels(
+  { ...defaults, width: 320, length: 180, maxTile: 180 },
+  { '0-0': { columns: 1, rows: 1, openWalls: ['front'] }, '0-1': { columns: 1, rows: 1, openWalls: ['front'] } },
+  defaultConnection, defaultPrinter, [seamKey('x', 0, 0)], defaultOpenJoint,
+ );
+ assert.deepEqual(mergedOpen.errors, []);
+ assert.deepEqual(mergedOpen.levelTiles[0][0].wallLocks?.right, [false, true], 'No wall lock on the removed front wall, wall lock kept on back wall');
+ for (const t of mergedOpen.allTiles) {
+  const g = tileGeometry(t, { ...defaults, width: 320, length: 180, maxTile: 180 }, defaultConnection, defaultOpenJoint);
+  inspect(g);
+  g.dispose();
+ }
+
+ // Flare with removed outer walls is rejected.
+ const badFlare = buildLevels({ ...defaults, flare: 15 }, layouts, c, defaultPrinter);
+ assert.ok(badFlare.errors.some(e => /flare/i.test(e)));
+
+ // Project v5 round-trips per-tile bottomless and openWalls and rejects invalid values.
+ const saved = JSON.parse(JSON.stringify(serializeProject({ settings: defaults, layouts, connection: c, printer: defaultPrinter })));
+ const loaded = parseProject(saved);
+ assert.deepEqual(loaded.layouts['0-0'], { columns: 1, rows: 2, bottomless: true, openWalls: ['front'] });
+ assert.deepEqual(loaded.layouts['1-2'], { columns: 2, rows: 2, openWalls: ['back', 'right'] });
+ assert.throws(() => parseProject({ ...saved, layouts: { '0-0': { columns: 1, rows: 1, openWalls: ['top'] } } }));
+ assert.throws(() => parseProject({ ...saved, layouts: { '0-0': { columns: 1, rows: 1, bottomless: 'yes' } } }));
 });

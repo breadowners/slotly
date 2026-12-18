@@ -139,10 +139,11 @@ function pipSpanY(maxMarks: number): number {
   return (maxMarks - 1) * TEST_MARK_PITCH + TEST_MARK_WIDTH + 6;
 }
 
-function couponSettings(s: Settings, height: number): Settings {
+function couponSettings(s: Settings, height: number, allowBottomless = true): Settings {
   return {
     ...s,
     height,
+    ...(allowBottomless ? {} : { bottomless: false }),
     flare: 0,
     finish: SHARP,
     columnWidths: undefined,
@@ -289,6 +290,7 @@ export function buildJointTestPlate(
 
   // ── 2. Merged-space open-seam joint (floor dovetail + optional wall half-lap) ──
   if (selected.open) {
+    const openTestSettings = couponSettings(s, effectiveHeight, !!openJoint.wallLock);
     const baseOpen: OpenSeamJoint = {
       floorWidth: Math.max(OPEN_JOINT_LIMITS.floorWidth.min, Number.isFinite(openJoint.floorWidth) ? openJoint.floorWidth : defaultOpenJoint.floorWidth),
       floorDepth: Math.max(OPEN_JOINT_LIMITS.floorDepth.min, Number.isFinite(openJoint.floorDepth) ? openJoint.floorDepth : defaultOpenJoint.floorDepth),
@@ -300,16 +302,16 @@ export function buildJointTestPlate(
     const maxTol = tols[tols.length - 1];
     const isSweep = tols.length > 1;
     const maxOj: OpenSeamJoint = { ...baseOpen, tolerance: maxTol };
-    const margin = floorDovetailMargin(baseTestSettings, maxOj);
+    const margin = floorDovetailMargin(openTestSettings, maxOj);
     const fNeck = baseOpen.floorWidth * 0.7;
     const fSlope = (baseOpen.floorWidth - fNeck) / (2 * baseOpen.floorDepth);
     const maxFTipHalf = fNeck / 2 + fSlope * (baseOpen.floorDepth + maxTol) + maxTol * Math.sqrt(1 + fSlope * fSlope);
-    const wlMax = wallLockMetrics(baseTestSettings, maxOj);
+    const wlMax = wallLockMetrics(openTestSettings, maxOj);
     const spanY = Math.ceil(Math.max(28, 2 * margin + maxFTipHalf * 2 + 4, baseOpen.wallLock ? wlMax.bossThick * 2 + 10 : 0, pipSpanY(isSweep ? tols.length : 0)));
 
     // Male open-seam coupon (right open edge with 1 floor dovetail + optional wall lap leaves)
     const keyBodyW = Math.ceil(Math.max(18, s.wall + 14));
-    const keyWl = wallLockMetrics(baseTestSettings, baseOpen);
+    const keyWl = wallLockMetrics(openTestSettings, baseOpen);
     const keyExt = s.gap + Math.max(baseOpen.floorDepth, baseOpen.wallLock ? keyWl.depth : 0);
     const keyTile: Tile = {
       id: 'test-open-key',
@@ -335,7 +337,7 @@ export function buildJointTestPlate(
       length: spanY,
       height: effectiveHeight,
       tile: keyTile,
-      customSettings: baseTestSettings,
+      customSettings: openTestSettings,
       customConnection: noConn,
       customOpenJoint: baseOpen,
       tag: 'SEAM',
@@ -345,7 +347,7 @@ export function buildJointTestPlate(
     tols.forEach((tol, i) => {
       const marks = isSweep ? i + 1 : 0;
       const rxOj: OpenSeamJoint = { ...baseOpen, tolerance: tol };
-      const wl = wallLockMetrics(baseTestSettings, rxOj);
+      const wl = wallLockMetrics(openTestSettings, rxOj);
       const bodyW = Math.ceil(Math.max(20, baseOpen.floorDepth + tol + s.wall + 10, baseOpen.wallLock ? wl.bossLen + s.wall + 4 : 0));
       const id = `test-open-rx-${i + 1}`;
       const tag = shortTolTag(tol, marks);
@@ -374,7 +376,7 @@ export function buildJointTestPlate(
         length: spanY,
         height: effectiveHeight,
         tile: rxTile,
-        customSettings: baseTestSettings,
+        customSettings: openTestSettings,
         customConnection: noConn,
         customOpenJoint: rxOj,
         tag,

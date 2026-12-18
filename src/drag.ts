@@ -12,7 +12,7 @@ import { defaultOpenJoint, defaultRodConfig, openSeamErrors, placeSpaceDividers,
 
 export type EditContext = {
  settings: Settings; layouts: Record<string, Layout>; connection: Connection; printer: Printer;
- openJoint?: OpenSeamJoint; openSeams?: OpenSeam[]; upperLevels?: UpperLevel[]; rodConfig?: RodConfig;
+ openJoint?: OpenSeamJoint; openSeams?: OpenSeam[]; upperLevels?: UpperLevel[]; rodConfig?: RodConfig; excluded?: string[];
 };
 export type LimitKind = 'bed' | 'tile' | 'min' | 'fit';
 /** The binding limit of a drag: `at` is the closest valid value (seam: offset in mm from the start; divider: fraction). `side` is the span that hit it (0 before the handle, 1 after). */
@@ -113,7 +113,7 @@ export function planSeam(ctx: EditContext, axis: Axis, index: number, start: num
  * pieces joined by open-seam floor dovetails + vertical wall-end locks.
  */
 export function planZoneSeam(ctx: EditContext, axis: Axis, index: number, start: number[], delta: number): SeamPlan {
- const { settings: s, layouts, connection: c, printer: p, openJoint = defaultOpenJoint, openSeams = [], upperLevels = [], rodConfig = defaultRodConfig } = ctx;
+ const { settings: s, layouts, connection: c, printer: p, openJoint = defaultOpenJoint, openSeams = [], upperLevels = [], rodConfig = defaultRodConfig, excluded = [] } = ctx;
  const a = start[index], b = start[index + 1], requested: [number, number] = [a + delta, b - delta];
  const minHi = b - MIN_MODULE, minLo = MIN_MODULE - a;
  const sizesAt = (d: number) => start.map((v, i) => i === index ? a + d : i === index + 1 ? b - d : v);
@@ -133,7 +133,7 @@ export function planZoneSeam(ctx: EditContext, axis: Axis, index: number, start:
   const sizes = sizesAt(x);
   const rz = resolveZones({ ...s, [zoneKey]: sizes, [colKey]: undefined }, c, p, openJoint, openSeams.length > 0);
   const testS: Settings = { ...s, ...(rz.hasAutoSplit && (s.flare ?? 0) > 0 ? { flare: 0 } : {}), [zoneKey]: sizes, [colKey]: undefined };
-  return buildLevels(testS, layouts, c, p, openSeams, openJoint, upperLevels, rodConfig).errors[0];
+  return buildLevels(testS, layouts, c, p, openSeams, openJoint, upperLevels, rodConfig, excluded).errors[0];
  };
  const fits = (x: number) => !issueAt(x);
  if (!fits(d)) {
@@ -174,7 +174,7 @@ export function planJointSeam(
  startPieces: number[],
  delta: number,
 ): JointSeamPlan {
- const { settings: s, layouts, connection: c, printer: p, openJoint = defaultOpenJoint, openSeams = [], upperLevels = [], rodConfig = defaultRodConfig } = ctx;
+ const { settings: s, layouts, connection: c, printer: p, openJoint = defaultOpenJoint, openSeams = [], upperLevels = [], rodConfig = defaultRodConfig, excluded = [] } = ctx;
  const limAxis = axisLimits(s, p, c)[axis], source = limitSource(s, c, p, axis);
  const closedExt = c.type !== 'none' ? c.depth + s.gap : 0;
  const openExt = openJoint.floorDepth + s.gap;
@@ -219,7 +219,7 @@ export function planJointSeam(
  const issueAt = (x: number): string | undefined => {
   const fr = fractionsOf(piecesAt(x));
   const nextS: Settings = { ...s, jointSplits: { ...(s.jointSplits || {}), [key]: fr } };
-  return buildLevels(nextS, layouts, c, p, openSeams, openJoint, upperLevels, rodConfig).errors[0];
+  return buildLevels(nextS, layouts, c, p, openSeams, openJoint, upperLevels, rodConfig, excluded).errors[0];
  };
  const fits = (x: number) => !issueAt(x);
  if (!fits(d)) {

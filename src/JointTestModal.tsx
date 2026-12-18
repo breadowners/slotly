@@ -23,9 +23,9 @@ const MODES: { id: SweepMode; label: string }[] = [
 
 const STEPS = [0.05, 0.1];
 
-export default function JointTestModal({ onInspectInSlicing }: { onInspectInSlicing?: () => void }) {
+export default function JointTestModal() {
   const {
-    jointTestOpen, setJointTestOpen, jointTestConfig, setJointTestConfig, jointTest, applyTestTolerance,
+    jointTestOpen, setJointTestOpen, jointTestConfig, setJointTestConfig, jointTest, applyTestTolerance, setSliceTarget,
     settings, connection, openJoint, rodConfig, printer, tiles, design, theme, notify, invalid,
   } = useAppState();
   const { setTab } = useShell();
@@ -105,7 +105,7 @@ export default function JointTestModal({ onInspectInSlicing }: { onInspectInSlic
 
   const handleViewGcode = () => {
     setJointTestOpen(false);
-    onInspectInSlicing?.();
+    setSliceTarget('test');
     setTab('slicing');
   };
 
