@@ -6,6 +6,20 @@ Slotly is an open-source, browser-based 3D CAD configurator and local manufactur
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
+![Slotly 3D drawer organizer configurator with semi-transparent drawer shell and plate badges](docs/screenshots/design-drawer-3d.png)
+
+---
+
+## Screenshots
+
+| Bottomless & Open-Wall Divider Frame | Automatic 2D Hollow-Shape Nesting |
+| --- | --- |
+| ![Bottomless open-wall divider frame in 3D drawer view](docs/screenshots/bottomless-frame-3d.png)<br>Delete floors and outer perimeter walls directly in 3D to cut material by ~60% (570 cm³ → 226 cm³) and collapse 6 plates down to 2. | ![2D shape-nested print plates in the Export modal](docs/screenshots/nested-plates-2d.png)<br>True 2D silhouette nesting (`0° / 90° / 180° / 270°`) interlocks hollow L/U/blade frames inside each other's open cavities with ≥ 6 mm clearance. |
+
+| Multi-Level Stacking with Support Rods | Built-In Joint Fit Test Calibration |
+| --- | --- |
+| ![Two-layer stacked organizer with vertical support rods](docs/screenshots/multilevel-stack-3d.png)<br>Add full or partial upper shelves (`L2`, …) on support-free conical rod sockets with merged front compartments. | ![Joint Fit Test modal with 3-step tolerance sweep](docs/screenshots/joint-fit-test.png)<br>Print compact 14 mm tolerance coupons (`±0.05 mm`) with tactile pips for every active joint type, then apply the winning fit in one click. |
+
 ---
 
 ## Highlights
