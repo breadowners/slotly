@@ -1,94 +1,136 @@
 # Slotly
 
-**Design, nest, slice, and 3D print custom drawer organizers — end to end in the browser.**
-
-Slotly is an open-source, browser-based 3D CAD configurator and local manufacturing studio built with React, TypeScript, Vite, and Three.js. Enter your inside drawer measurements and printer bed size, sculpt compartments directly in 3D, run a quick physical joint-fit calibration test, automatically nest hollow pieces onto minimal print plates, slice via local PrusaSlicer CLI, and send versioned G-code straight to a Klipper / Moonraker printer.
+**Turn inside-drawer measurements into interlocking, zero-glue 3D-printed organizers — designed, calibrated, nested, sliced, and printed from one browser workspace.**
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+![React + TypeScript + Three.js](https://img.shields.io/badge/Stack-React%20%7C%20TypeScript%20%7C%20Three.js-18181b)
+![PrusaSlicer + Klipper](https://img.shields.io/badge/Manufacturing-PrusaSlicer%20CLI%20%7C%20Klipper%2FMoonraker-2563eb)
+
+<br />
 
 ![Slotly 3D drawer organizer configurator with semi-transparent drawer shell and plate badges](docs/screenshots/design-drawer-3d.png)
 
 ---
 
-## Screenshots
+## Why Slotly?
 
-| Bottomless & Open-Wall Divider Frame | Automatic 2D Hollow-Shape Nesting |
-| --- | --- |
-| ![Bottomless open-wall divider frame in 3D drawer view](docs/screenshots/bottomless-frame-3d.png)<br>Delete floors and outer perimeter walls directly in 3D to cut material by ~60% (570 cm³ → 226 cm³) and collapse 6 plates down to 2. | ![2D shape-nested print plates in the Export modal](docs/screenshots/nested-plates-2d.png)<br>True 2D silhouette nesting (`0° / 90° / 180° / 270°`) interlocks hollow L/U/blade frames inside each other's open cavities with ≥ 6 mm clearance. |
+Store-bought drawer trays never match real furniture dimensions. Grid systems eat vertical space with baseplates and force you to assemble dozens of separate CAD files by hand. Static STL generators stop the moment you hit download — leaving you to figure out fit tolerances, bed layout, slicing, and print revisions on your own.
 
-| Multi-Level Stacking with Support Rods | Built-In Joint Fit Test Calibration |
-| --- | --- |
-| ![Two-layer stacked organizer with vertical support rods](docs/screenshots/multilevel-stack-3d.png)<br>Add full or partial upper shelves (`L2`, …) on support-free conical rod sockets with merged front compartments. | ![Joint Fit Test modal with 3-step tolerance sweep](docs/screenshots/joint-fit-test.png)<br>Print compact 14 mm tolerance coupons (`±0.05 mm`) with tactile pips for every active joint type, then apply the winning fit in one click. |
+**Slotly closes the entire loop from tape measure to finished drawer:**
 
----
-
-## Highlights
-
-- **Three integrated workspaces**: **Design** (`#design`), **Slice** (`#slicing`, powered by local PrusaSlicer CLI), and **Print** (`#manufacturing`, direct Klipper / Moonraker WebSocket + webcam + job queue).
-- **Direct 3D CAD editing**:
-  - Drag module seams and interior dividers directly in 3D/Top views with live millimeter callouts, bed-limit ghosts, and `0.5 mm` / `5 mm` / free snapping.
-  - **Click any wall, divider, or floor** in 3D and press **`Delete` / `Backspace`** to remove individual elements (delete a divider wall, delete a shared wall to merge two cells, delete an outer perimeter wall to rest flush against the drawer, or delete a single cell's bottom floor). Full **`Ctrl+Z` / `⌘Z`** undo/redo.
-  - Toggle the **semi-transparent 3D Drawer** shell, **3D plate badges (`P01`, `P02`, …)** linked straight to Slice, exploded view, editable dimensions, and printer build volume.
-- **Bottomless & open-wall material saving**:
-  - Toggle **Bottomless** (or remove individual cell floors and outer walls) to print open divider frames that use the drawer itself as the floor/perimeter — saving ~35–45% filament and print time.
-  - Works seamlessly with merged spaces (joining via full-height stepped half-lap wall locks) and multi-level stacks (Layer 1 open, upper stacked shelves keep solid floors).
-- **Automatic 2D shape nesting (`0° / 90° / 180° / 270°`)**:
-  - Solid trays pack with MaxRects; hollow/bottomless L-shapes, U-shapes, and divider blades nest directly into each other's open cavities using their true 2D wall silhouettes while guaranteeing **≥ 6 mm** clearance everywhere and `5 mm` bed margins (cutting a typical 6-piece divider set from 6 plates down to 2).
-- **Zero-glue interlocking joints & auto-tiling**:
-  - Integral vertical slide-fit **dovetails** or **tongue-and-slot** joints with 45° FDM male tip bevels so acute corners never bulge or jam into female inside corners.
-  - Click any seam (or drag a zone past your printer bed) to merge/auto-tile bigger spaces with flush floor dovetails and stepped half-lap wall locks.
-  - Stack multiple layers (`+ L2`, …) with full or partial coverage on corner/edge rod sockets (45° conical blind roofs for zero supports) and flat-printed 45°-chord rods or store-bought dowels.
-- **Real watertight edge finishes & wall flare**:
-  - True 3D contour-lofted outer corner radii, concentric pocket fillets, floor scoop fillets, top chamfers/fillets, 45° anti-elephant's-foot bottom chamfers, and `0–45°` outward wall flare — every exported STL/3MF is strictly manifold.
-- **Built-in Joint Fit Test calibration**:
-  - Generates compact ~14 mm tolerance-sweep coupons (`±0.05` / `±0.10 mm`) for your active joint types with tactile right-edge pips (`1..N`), slices/prints through the same pipeline, and applies the winning clearance back to your design in one click.
-- **Automatic print versioning (`v1`, `v2`, …)**:
-  - Every slice increments a per-plate version embedded in the G-code filename so re-uploads never overwrite earlier prints on Moonraker.
+- **Exact millimeter fit, no baseplate, no glue.** Enter your drawer's inside width, length, and depth. If the organizer is larger than your print bed, Slotly splits it into slide-fit interlocking modules (dovetail or tongue-and-slot) that lock tightly from the front-left corner.
+- **Direct 3D CAD editing — built for non-CAD users.** Drag walls and dividers directly in 3D, merge bays across module boundaries, stack multi-level shelves, or delete individual floors and outer walls with a single keypress to save up to 60% filament.
+- **Zero-guesswork fit calibration.** Before printing a whole drawer, print a 15-minute tolerance sweep coupon (`±0.05 mm` steps with tactile pips), test the slide fit in your hand, and click **Apply** to propagate that exact clearance to every joint.
+- **Smart 2D nesting + local slicing + direct printing.** Export print-ready 3MF/STL/ZIP files for any slicer — or stay inside Slotly to pack hollow pieces onto fewer plates, slice via local PrusaSlicer CLI with automatic version numbers (`v1`, `v2`, …), and send jobs straight to Klipper / Moonraker.
 
 ---
 
-## Quick Start
+## How It Works (5-Minute Walkthrough)
+
+| Step | What you do | What Slotly handles automatically |
+| :--- | :--- | :--- |
+| **1. Measure** | Enter inside drawer **Width**, **Length**, **Depth**, and choose your **Printer** (or custom bed size). | Calculates the minimum tile grid that fits your bed with safe margins and automatically orients rectangular beds. |
+| **2. Sculpt in 3D** | Drag dividers, click seams to **merge bays**, press **`+ L2`** for stacked upper shelves, or click any wall/floor and hit **`Delete`** to open it up. | Keeps every geometry watertight with 45° FDM tip bevels, floor dovetails, stepped half-lap wall locks, and support-free rod sockets. |
+| **3. Test the Fit** | Click **Test joints** in the top bar and print the compact 14 mm calibration plate. | Generates labeled tolerance coupons (`-0.05` / `0` / `+0.05 mm`) for only the joint types active in your design. |
+| **4. Nest & Slice** | Click **Export** (3MF / STL / SVG / ZIP) or open the **Slice** workspace. | Packs solid trays with MaxRects and interlocks hollow bottomless frames inside each other's cavities (`0° / 90° / 180° / 270°`, ≥ 6 mm clearance). |
+| **5. Print** | Open the **Print** workspace and send versioned plates (`v1`, `v2`, …) to Klipper / Moonraker. | Streams live temperatures, progress, webcam feed, and job queue with confirmation gates on every physical action. |
+
+---
+
+## Feature Showcase
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="docs/screenshots/bottomless-frame-3d.png" alt="Bottomless open-wall divider frame in 3D drawer view" />
+      <br />
+      <strong>Bottomless &amp; Open-Wall Material Saving</strong><br />
+      Click any cell floor or outer perimeter wall in 3D and press <code>Delete</code> (or toggle <strong>Bottomless</strong>) to let the drawer itself serve as the floor and outer walls. Cuts filament by ~35–60% (here <code>570 cm³ → 226 cm³</code>) and shrinks a 6-plate drawer down to 2 plates — while keeping merged bays locked with full-height stepped half-lap wall joints.
+    </td>
+    <td width="50%" valign="top">
+      <img src="docs/screenshots/nested-plates-2d.png" alt="2D shape-nested print plates in the Export modal" />
+      <br />
+      <strong>True 2D Hollow-Shape Nesting</strong><br />
+      Instead of wasting bed space on rectangular bounding boxes, Slotly computes the exact 2D wall silhouette of hollow L-shapes, U-shapes, and divider blades and nests them inside each other's open cavities across <code>0° / 90° / 180° / 270°</code> rotations — guaranteeing <strong>≥ 6 mm</strong> part clearance and <code>5 mm</code> bed margins.
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="docs/screenshots/multilevel-stack-3d.png" alt="Two-layer stacked organizer with vertical support rods" />
+      <br />
+      <strong>Multi-Level Stacking &amp; Deep Drawers</strong><br />
+      Deep drawers shouldn't waste vertical space. Add full or partial upper shelves (<code>+ L2</code>, <code>+ L3</code>) supported by corner or edge rods with 45° conical blind roofs (zero supports required). Print flat 45°-chord rods right alongside your trays or drop in standard store-bought dowels.
+    </td>
+    <td width="50%" valign="top">
+      <img src="docs/screenshots/joint-fit-test.png" alt="Joint Fit Test modal with 3-step tolerance sweep" />
+      <br />
+      <strong>Built-In Joint Fit Test Calibration</strong><br />
+      Every filament and printer holds tolerances slightly differently. Print a single ~14 mm test plate containing 3-step or 5-step clearance coupons for your active joints (wall dovetails, merged seams, rod sockets). Feel the tactile pips on the right edge (<code>•</code> tightest → <code>•••</code> loosest), pick the smoothest fit, and click <strong>Apply</strong>.
+    </td>
+  </tr>
+</table>
+
+---
+
+## Getting Started
+
+### Prerequisites
+
+- **Node.js 20+** and **npm** (required to run Slotly locally)
+- **PrusaSlicer 2.9+** *(optional — only needed if you want one-click in-browser slicing; Export to 3MF/STL/ZIP works without it)*
+- **Klipper + Moonraker** *(optional — only needed for direct printer control; you can also test the Print tab using the bundled mock printer)*
+
+### 1. Run Slotly Locally (2 Minutes)
 
 ```sh
 git clone https://github.com/breadowners/slotly.git
 cd slotly
 npm install
-npm run dev        # development server + local slicer bridge at http://localhost:5173
+npm run dev
 ```
 
-Other scripts:
+Open **`http://localhost:5173`** in your browser.
 
-```sh
-npm start          # production build + preview server at http://localhost:4173
-npm test           # full unit test suite (geometry, nesting, slicer bridge, mock printer)
-npm run build      # TypeScript check + production Vite bundle
-npm run mock:printer  # simulated Moonraker/Klipper printer at http://127.0.0.1:7125
-```
+> **Prefer a production build?** Run `npm start` to build and serve at **`http://localhost:4173`**.
 
-Both `npm run dev` and `npm start` include the local slicer bridge (`/api/slicer/*`), which only answers loopback/same-origin requests from your machine. When hosted as a static site (without the local bridge), **Design** and **Export (3MF / STL / SVG / ZIP)** continue to work fully in the browser.
+Both `npm run dev` and `npm start` automatically start the local slicer bridge (`/api/slicer/*`), which only accepts loopback/same-origin requests from your computer. If you host the static build (`dist/`) on any web server, **Design** and **Export (3MF / STL / SVG / ZIP)** continue to work 100% client-side in the browser.
 
 ---
 
-## Slicing (Local PrusaSlicer CLI)
+### 2. Enable In-Browser Slicing (Optional — Local PrusaSlicer CLI)
 
-Slicing runs the PrusaSlicer 2.9 CLI locally on your computer (with an **Open in PrusaSlicer** button whenever you want the desktop GUI). The bridge auto-detects PrusaSlicer in order: `PRUSASLICER_PATH`, `/Applications/Original Prusa Drivers/PrusaSlicer.app`, `/Applications/PrusaSlicer.app`, other `PrusaSlicer*.app` bundles in `/Applications` and `~/Applications`, Spotlight (`com.prusa3d.slic3r`), then `prusa-slicer` on `PATH`.
+When you switch to the **Slice** workspace, Slotly invokes your local PrusaSlicer CLI (and provides an **Open in PrusaSlicer** button whenever you want to inspect or tweak a plate in the desktop GUI).
+
+Slotly automatically looks for PrusaSlicer in the following order:
+1. `PRUSASLICER_PATH` environment variable
+2. `/Applications/Original Prusa Drivers/PrusaSlicer.app` and `/Applications/PrusaSlicer.app` (macOS)
+3. Any `PrusaSlicer*.app` in `/Applications` or `~/Applications`, or Spotlight (`com.prusa3d.slic3r`)
+4. `prusa-slicer` on your system `PATH` (Linux / Windows / Homebrew)
+
+If PrusaSlicer is installed in a custom location, point Slotly to it on startup:
 
 ```sh
 PRUSASLICER_PATH="/Applications/Original Prusa Drivers/PrusaSlicer.app" npm run dev
 ```
 
-- **Profiles (`slicer/profiles/*.ini`, or `SLOTLY_PROFILES_DIR`)**:
-  - Default: `ender3pro-klipper-fast-draft.ini` — tuned from real Ender-3 Pro Bowden Klipper prints (0.28 mm draft, 220 °C PLA, `SET_PRESSURE_ADVANCE ADVANCE=0.35 SMOOTH_TIME=0.06`, 6 mm retraction @ 45 mm/s, no Z-hop, `avoid_crossing_perimeters = 1`, crisp 45 mm/s outer walls, slow anti-click first layer, supports off, 1 skirt loop).
-  - Baseline: `ender3pro-klipper-calibrated.ini` — conservative calibrated profile, selectable in the profile dropdown.
-- **Filament presets**: auto-loaded from your PrusaSlicer user folder (`~/Library/Application Support/PrusaSlicer/filament` on macOS, or `PRUSASLICER_DATADIR`). Only non-G-code filament keys are merged over the profile.
-- **Safe overrides**: quick overrides and allowlisted advanced `key = value` tuning parameters are bounds-checked; custom G-code, nozzle/filament geometry, and bed shape stay locked.
-- **Exact plate nesting**: slices with `--dont-arrange` to preserve Slotly's 2D nesting, centers the bed onto the profile's printable area, validates non-empty/in-bounds extrusion, and embeds a PNG thumbnail for Moonraker/Mainsail.
+**What the slicer bridge does automatically:**
+- **Preserves your exact 2D plate nesting** (`--dont-arrange`), centers each plate on the profile's printable area, validates non-empty/in-bounds extrusion, and embeds a PNG thumbnail for Moonraker / Mainsail.
+- **Bundled profiles (`slicer/profiles/*.ini`, or `SLOTLY_PROFILES_DIR`):**
+  - `ender3pro-klipper-fast-draft.ini` *(default)* — tuned on real Ender-3 Pro Bowden Klipper prints (0.28 mm draft, 220 °C PLA, Pressure Advance, crisp 45 mm/s outer perimeters, 6 mm retraction, zero supports, 1 skirt loop).
+  - `ender3pro-klipper-calibrated.ini` — conservative calibrated baseline selectable in the profile dropdown.
+- **Auto-loads your filament presets** from PrusaSlicer's user folder (`~/Library/Application Support/PrusaSlicer/filament` on macOS, or `PRUSASLICER_DATADIR`), merging only non-G-code filament keys safely over the active profile.
+- **Automatic print versioning (`v1`, `v2`, …):** every re-slice increments a per-plate version embedded in the G-code filename so new uploads never overwrite earlier prints on your printer.
+- **Safe parameter guardrails:** quick overrides and allowlisted `key = value` advanced overrides are bounds-checked; custom G-code, nozzle/filament geometry, and bed bounds remain protected.
 
 ---
 
-## Manufacturing (Klipper / Moonraker)
+### 3. Connect Your Klipper / Moonraker Printer (Optional)
 
-The **Print** tab connects directly from your browser to Moonraker (default `http://mainsailos.local`, editable and persisted) via JSON-RPC WebSocket with automatic reconnect and HTTP fallback. Allow Slotly's local origin in `moonraker.conf`:
+Open the **Print** workspace and enter your printer's Moonraker URL (defaults to `http://mainsailos.local`, editable and saved locally). Slotly connects directly from your browser over JSON-RPC WebSocket with automatic reconnect and HTTP fallback.
+
+#### Allow Slotly in `moonraker.conf`
+
+Add your local Slotly origin under `[authorization]` in your printer's `moonraker.conf` and restart Moonraker:
 
 ```ini
 [authorization]
@@ -97,72 +139,108 @@ cors_domains:
     http://127.0.0.1:*
 ```
 
-Run Slotly locally over HTTP (an HTTPS page cannot connect to an HTTP LAN printer due to browser mixed-content rules). Every physical action (start, pause, cancel, emergency stop, temperatures, raw G-code) requires confirmation.
+> **Important:** Run Slotly locally over **HTTP** (`http://localhost:5173`) when connecting to a LAN printer. Browsers block HTTPS pages from connecting to HTTP local-network printers (mixed-content security policy). Every physical command (start, pause, cancel, emergency stop, heater targets, raw G-code) requires explicit confirmation.
 
-### Try it without a physical printer
+#### Try the Print Workspace Without a Physical Printer
 
-`tools/mock-moonraker.mjs` simulates a full Klipper/Moonraker printer (WebSocket JSON-RPC, REST endpoints, uploads, job queue, history, temperature curve, layer progress, emergency stop, and webcam stream):
+Slotly ships with a realistic local Moonraker/Klipper simulator (`tools/mock-moonraker.mjs`) featuring WebSocket JSON-RPC, REST uploads, job queue, history, temperature curves, layer progress, emergency stop, and a live webcam stream:
 
 ```sh
-npm run mock:printer                                   # http://127.0.0.1:7125
-npm run mock:printer -- --port 7126 --speed 20 --print-seconds 60
+npm run mock:printer
+# Starts at http://127.0.0.1:7125
+# Optional faster run: npm run mock:printer -- --port 7126 --speed 20 --print-seconds 60
 ```
 
-Enter `http://127.0.0.1:7125` in the **Print** workspace to test the entire workflow end to end.
+Paste `http://127.0.0.1:7125` into the **Print** tab to test uploading, slicing, queueing, and monitoring end to end.
 
 ---
 
-## Design Capabilities & Supported Printers
+## Controls & Design Reference
 
-- **Supported printer presets**: Ender 3 Pro (default), Ender 3 V3 SE, Prusa MINI+, Prusa MK4S, Prusa CORE One, Prusa XL, Bambu Lab A1 mini, Bambu Lab A1 / P1S / X1C, Bambu Lab H2D, Voron 2.4 350, or any custom build volume (`≥ 50 mm` per axis).
-- **Physical-only limits**: organizer height fits up to the printer's build height (and `1 mm` below inside drawer depth). Every module (including joint tabs) fits the bed minus a `5 mm` margin per side; rectangular beds orient long modules along the long bed axis automatically. Physical minimums: `0.8 mm` walls, `0.6 mm` base, `20 mm` modules, `2 mm` compartment openings (preview cap: 2,000 modules).
-- **Exports**:
-  - **Export → Whole organizer (ZIP)**: arranged `.3mf` per plate, alternate combined `.stl` per plate, top-view `.svg` bed maps drawn from the exact exported meshes, `plate-manifest.json`, `project.slotly.json` (v5; v1–v4 migrate cleanly), and `START-HERE.txt`.
-  - **Export → Single tray**: individual binary `.stl` for the selected module.
-- **No glue or baseplate required**: trays print base-down at `Z = 0` in millimeters and slide together vertically from the front-left corner.
+### Direct 3D Editing Shortcuts
+
+| Action | How |
+| :--- | :--- |
+| **Select a tile / zone** | Click any module in the 3D viewport or the right-hand Grid map |
+| **Resize compartments** | Drag divider handles in 3D or Top view (`0.5 mm` / `5 mm` / free snap) |
+| **Delete a single wall, divider, or floor** | Click the specific wall, shared seam, outer wall, or floor in 3D, then press **`Delete`** or **`Backspace`** |
+| **Undo / Redo** | **`Ctrl+Z` / `⌘Z`** and **`Ctrl+Shift+Z` / `⌘Shift+Z`** (or toolbar buttons) |
+| **Inspect inside the drawer** | Toggle **Drawer** in the top viewport bar for a semi-transparent drawer shell |
+| **Jump to a print plate** | Toggle **Plates** in the top viewport bar and click any `P01`, `P02`, … badge |
+| **Check clearance & height** | Toggle **Explode**, **Dims**, or **Bed** in the top viewport bar |
+
+### Supported Printers & Physical Limits
+
+- **Built-in printer presets:** Ender 3 Pro *(default)*, Ender 3 V3 SE, Prusa MINI+, Prusa MK4S, Prusa CORE One, Prusa XL, Bambu Lab A1 mini, Bambu Lab A1 / P1S / X1C, Bambu Lab H2D, Voron 2.4 350 — plus **Custom** for any bed `≥ 50 mm` per axis.
+- **Physical-only guardrails:** organizer height scales up to your printer's Z height (and `1 mm` below inside drawer depth). Physical minimums: `0.8 mm` walls, `0.6 mm` base, `20 mm` modules, `2 mm` compartment openings.
+- **Watertight edge finishes & flare:** contour-lofted outer corner radii, concentric pocket fillets, floor scoop fillets, top chamfers/fillets, 45° anti-elephant's-foot bottom chamfers, and `0–45°` outward wall flare (ideal for EDC entry trays).
+
+### Export Package Contents
+
+- **Export → Whole organizer (ZIP):** arranged `.3mf` per plate, alternate combined `.stl` per plate, top-view `.svg` bed maps rendered from the exact exported meshes, `plate-manifest.json`, `project.slotly.json` (schema v5; v1–v4 migrate automatically), and `START-HERE.txt`.
+- **Export → Single tray:** binary `.stl` for the currently selected module.
+- **Print orientation:** all modules print flat, base-down at `Z = 0` in millimeters — no supports, no rafts, no glue.
 
 ---
 
-## Verification & Geometry Guarantees
+## Available Scripts & Verification
 
-Run `npm test` to verify:
-- Strictly watertight, closed 2-manifold meshes with consistent outward winding and positive signed volume across floored, bottomless, open-outer-wall, flared, edge-finished (`SHARP`, `MACHINED`, `STANDARD`, `SOFT`), dovetail/tongue, open-seam, multi-level rod socket, and joint fit test geometries.
-- 2D shape nesting collision-freedom (verifying exact mesh-to-mesh clearance `≥ 6 mm` and strict bed bounds across `0° / 90° / 180° / 270°` rotations).
-- 3MF / STL / SVG / ZIP export round-trips, project JSON v1–v5 migration, Undo/Redo history, PrusaSlicer bridge guards & config merging, and Moonraker WebSocket/REST client behavior against the mock printer.
+```sh
+npm run dev           # Start Vite dev server + local slicer bridge (http://localhost:5173)
+npm start             # Build + serve production app + local slicer bridge (http://localhost:4173)
+npm run build         # TypeScript type-check + production Vite bundle
+npm test              # Full test suite (112+ geometry/nesting/state tests + slicer bridge + mock printer)
+npm run mock:printer  # Simulated Moonraker/Klipper server at http://127.0.0.1:7125
+```
+
+`npm test` continuously verifies:
+- **Watertight 2-manifold geometry** (closed edges, consistent outward winding, positive signed volume) across floored, bottomless, open-outer-wall, flared, edge-finished (`SHARP`, `MACHINED`, `STANDARD`, `SOFT`), dovetail/tongue, open-seam, multi-level rod socket, and joint fit test meshes.
+- **Collision-free 2D shape nesting** (exact mesh-to-mesh clearance `≥ 6 mm` and strict bed bounds across `0° / 90° / 180° / 270°` rotations).
+- **End-to-end reliability:** 3MF / STL / SVG / ZIP export round-trips, project JSON v1–v5 migration, Undo/Redo history, PrusaSlicer bridge security & INI merging, and Moonraker WebSocket/REST client behavior.
 
 ---
 
-## Architecture & Codebase Map (for Contributors & AI Agents)
+## Architecture & Developer Guide (for Contributors & AI Agents)
 
-- **Core geometry & nesting**:
-  - `src/geometry.ts` — settings, validation, multi-level tile/zone builder (`buildLevels`, `resolveZones`), per-tile `bottomless` & `openWalls` (`tileSettings`, `tileHasSolid`), divider math (`withoutDivider`, `withDivider`), flare warp, `tileGeometry` dispatch, binary STL.
-  - `src/connections.ts` — wall dovetail/tongue contour math, 45° FDM tip bevels (`maleJointPolygon`, `femaleJointPolygon`, `jointTipChamfer`), fit checks, footprints.
-  - `src/finish.ts` — watertight contour-loft mesher for rounded corners, pocket/floor fillets, rim breaks, 45° foot chamfers, and per-compartment bottomless bottom-cap splitting.
-  - `src/levels.ts` & `src/zstack.ts` — open-seam floor dovetails + stepped half-lap wall locks (supporting both floored and bottomless merged spaces), removed outer walls, multi-level rod sockets (45° conical blind roofs), flat-printed 45°-chord rods, and 2.5D harmonized watertight mesher (`zStackTrayGeometry`, plus right-edge tactile pips `testMarks`).
-  - `src/jointTest.ts` & `src/JointTestModal.tsx` — Joint Fit Test coupon generator, tolerance sweep math (`sweepTolerances`), calibration legend, and one-click tolerance apply.
-  - `src/printing.ts` — MaxRects plate packer + true 2D hollow-shape occupancy nester (`packPlatesNested`, `hollowFootprint`), 3MF/STL/SVG exporters, ZIP print pack.
-  - `src/project.ts` — project JSON schema v1–v5 migration and validation (including `bottomless`, `openWalls`, and `excluded`).
-- **3D Viewport, State, Slicing & Manufacturing**:
-  - `src/viewportEngine.ts` & `src/Viewport.tsx` — Three.js stage, semi-transparent 3D Drawer shell (`showDrawer`), 3D plate badges (`showPlates`), handle drag, and 3D element picking/highlighting (`ElementSelection`: dividers, shared walls, outer walls, cell floors).
-  - `src/appState.tsx` — shared React context for Design, Slice, Print, Undo/Redo (`src/history.ts`), and Joint Fit Test state.
-  - `src/design/DesignView.tsx` & `src/design/FinishPanel.tsx` — Design workspace UI, `Delete`/`Backspace` element deletion, `Ctrl/⌘Z` capture-phase Undo/Redo, and technical section drawings (`src/drawings.tsx`).
-  - `src/jobs.ts` — localStorage-backed slicing store (`jobs`, independent `testJob`, monotonic `versions` counter, deterministic `designHash` stale detection).
-  - `server/profiles.ts` & `server/slicer-bridge.ts` — local Vite middleware wrapping PrusaSlicer CLI (`/api/slicer/*`), INI merging, override allowlist/bounds, versioned `gcodeFilename`, PNG thumbnail injection.
-  - `src/slicing/*` — Slicing workspace (`SlicingView.tsx`), sequential client queue (`runner.ts`), Web Worker G-code parser & 3D toolpath preview.
-  - `src/manufacturing/*` — direct Moonraker WebSocket/HTTP client (`moonraker.ts`), live webcam + job strip (`Stage.tsx`), plate/queue/files/history management (`JobsPanel.tsx`), version badge parser (`format.ts`), safety confirmation dialogs.
+<details>
+<summary><strong>Codebase Map &amp; Hardware Calibration Log</strong> (click to expand)</summary>
+
+### Core Geometry, Joints & Nesting
+
+- `src/geometry.ts` — settings, validation, multi-level tile/zone builder (`buildLevels`, `resolveZones`), per-tile `bottomless` & `openWalls` (`tileSettings`, `tileHasSolid`), divider math (`withoutDivider`, `withDivider`), flare warp, `tileGeometry` dispatch, binary STL.
+- `src/connections.ts` — wall dovetail/tongue contour math, 45° FDM tip bevels (`maleJointPolygon`, `femaleJointPolygon`, `jointTipChamfer`), fit checks, footprints.
+- `src/finish.ts` — watertight contour-loft mesher for rounded corners, pocket/floor fillets, rim breaks, 45° foot chamfers, and per-compartment bottomless bottom-cap splitting.
+- `src/levels.ts` & `src/zstack.ts` — open-seam floor dovetails + stepped half-lap wall locks (supporting both floored and bottomless merged spaces), removed outer walls, multi-level rod sockets (45° conical blind roofs), flat-printed 45°-chord rods, and 2.5D harmonized watertight mesher (`zStackTrayGeometry`, plus right-edge tactile pips `testMarks`).
+- `src/jointTest.ts` & `src/JointTestModal.tsx` — Joint Fit Test coupon generator, tolerance sweep math (`sweepTolerances`), calibration legend, and one-click tolerance apply.
+- `src/printing.ts` — MaxRects plate packer + true 2D hollow-shape occupancy nester (`packPlatesNested`, `hollowFootprint`), 3MF/STL/SVG exporters, ZIP print pack.
+- `src/project.ts` — project JSON schema v1–v5 migration and validation (including `bottomless`, `openWalls`, and `excluded`).
+
+### 3D Viewport, State, Slicing & Manufacturing
+
+- `src/viewportEngine.ts` & `src/Viewport.tsx` — Three.js stage, semi-transparent 3D Drawer shell (`showDrawer`), 3D plate badges (`showPlates`), handle drag, and 3D element picking/highlighting (`ElementSelection`: dividers, shared walls, outer walls, cell floors).
+- `src/appState.tsx` — shared React context for Design, Slice, Print, Undo/Redo (`src/history.ts`), and Joint Fit Test state.
+- `src/design/DesignView.tsx` & `src/design/FinishPanel.tsx` — Design workspace UI, `Delete`/`Backspace` element deletion, `Ctrl/⌘Z` capture-phase Undo/Redo, and technical section drawings (`src/drawings.tsx`).
+- `src/jobs.ts` — `localStorage`-backed slicing store (`jobs`, independent `testJob`, monotonic `versions` counter, deterministic `designHash` stale detection).
+- `server/profiles.ts` & `server/slicer-bridge.ts` — local Vite middleware wrapping PrusaSlicer CLI (`/api/slicer/*`), INI merging, override allowlist/bounds, versioned `gcodeFilename`, PNG thumbnail injection.
+- `src/slicing/*` — Slicing workspace (`SlicingView.tsx`), sequential client queue (`runner.ts`), Web Worker G-code parser & 3D toolpath preview.
+- `src/manufacturing/*` — direct Moonraker WebSocket/HTTP client (`moonraker.ts`), live webcam + job strip (`Stage.tsx`), plate/queue/files/history management (`JobsPanel.tsx`), version badge parser (`format.ts`), safety confirmation dialogs.
 
 ### Hardware Calibration Log (Ender-3 Pro Bowden + SKR Mini E3 V3.0 + Klipper)
 
-Notes from physical test prints used to tune the bundled `ender3pro-klipper-fast-draft.ini` profile (helpful context if you fork or adapt the default profile):
+Notes from physical test prints used to tune the bundled `ender3pro-klipper-fast-draft.ini` profile (helpful context when adapting the profile to another printer):
 
-- **Thermistor offset**: On a stock Creality thermistor (`EPCOS 100K B57560G104F`) configured as `ATC Semitec 104GT-2` in Klipper `printer.cfg`, displayed temperature reads ~12–15 °C high (`220 °C` displayed ≈ `~205 °C` real). Adjust `temperature` in the profile if your thermistor is calibrated true-to-spec.
-- **Bowden Pressure Advance**: Direct-drive PA (`0.04`) caused corner dog-ears that blocked dovetails; `SET_PRESSURE_ADVANCE ADVANCE=0.35 SMOOTH_TIME=0.06` in `start_gcode` (with `0.45` in `printer.cfg`) kept corners crisp without extruder torque skips on `2000 mm/s²` infill reversals.
-- **Validated fit clearance**: **`0.20 mm`** tested smooth and snug on chamfered-tip dovetails with `0.28 mm` layer height, `6 mm` retraction @ `45 mm/s`, `retract_lift = 0`, `avoid_crossing_perimeters = 1`, and `45 mm/s` outer perimeters.
+- **Thermistor offset:** On a stock Creality thermistor (`EPCOS 100K B57560G104F`) configured as `ATC Semitec 104GT-2` in Klipper `printer.cfg`, displayed temperature reads ~12–15 °C high (`220 °C` displayed ≈ `~205 °C` real). Lower `temperature` in your profile if your thermistor is calibrated true-to-spec.
+- **Bowden Pressure Advance:** Direct-drive PA (`0.04`) caused corner dog-ears that blocked dovetails; `SET_PRESSURE_ADVANCE ADVANCE=0.35 SMOOTH_TIME=0.06` in `start_gcode` (with `0.45` in `printer.cfg`) kept corners crisp without extruder torque skips on `2000 mm/s²` infill reversals.
+- **Validated fit clearance:** **`0.20 mm`** tested smooth and snug on chamfered-tip dovetails with `0.28 mm` layer height, `6 mm` retraction @ `45 mm/s`, `retract_lift = 0`, `avoid_crossing_perimeters = 1`, and `45 mm/s` outer perimeters.
+
+</details>
 
 ---
 
-## Reference & License
+## Contributing, Reference & License
+
+Contributions, bug reports, new printer presets, and slicing profiles are warmly welcome — see [CONTRIBUTING.md](CONTRIBUTING.md) to get started.
 
 Inspired by [Catch-All Trays / Desk organizer by HribaDesign](https://www.printables.com/model/376225-catch-all-trays-desk-organizer). Slotly generates original tray, dovetail, tongue-and-slot, and half-lap geometry (not dimensionally compatible with that system's connectors).
 
-Released under the [MIT License](LICENSE). Contributions welcome — see [CONTRIBUTING.md](CONTRIBUTING.md).
+Released under the [MIT License](LICENSE).
