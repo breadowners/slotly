@@ -135,10 +135,10 @@ button.gc-row[aria-pressed="true"] .gc-on { background: var(--ink); color: var(-
 .sl-stage-card strong { font-weight: 600; font-size: 12.5px; font-stretch: var(--wide); }
 .sl-stage-card small { color: var(--ink-soft); font-size: 11px; line-height: 1.55; overflow-wrap: anywhere; }
 .sl-stage-card .btn { margin-top: 6px; }
-.issue.stage-issue { top: auto; left: 50%; bottom: auto; top: 52px; transform: translateX(-50%); width: max-content; max-width: min(520px, calc(100% - 140px)); align-items: center; }
+.issue.stage-issue { top: 52px; left: 272px; right: 64px; bottom: auto; transform: none; margin: 0 auto; width: fit-content; max-width: calc(100% - 336px); align-items: center; }
 .issue[data-tone="warn"] { border-color: var(--signal); }
 .issue[data-tone="warn"] .tag { background: var(--signal); color: var(--ink); }
-.stage-issue > div { min-width: 0; }
+.stage-issue > div { min-width: 0; display: grid; gap: 2px; }
 .stage-issue .btn { flex: none; margin-left: 4px; }
 
 /* ---------- Plates panel ---------- */

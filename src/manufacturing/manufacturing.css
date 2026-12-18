@@ -208,7 +208,7 @@
 
 .plate-list, .file-list { list-style: none; margin: 0; padding: 0; }
 .plate-row { display: grid; grid-template-columns: 48px minmax(0, 1fr); grid-template-areas: "thumb text" "thumb actions"; column-gap: 12px; row-gap: 8px; padding: 12px 12px 12px 16px; border-bottom: 1px solid var(--rule); }
-.plate-row:not([data-status="done"]):not([data-status="stale"]) { grid-template-columns: 48px minmax(0, 1fr) auto; grid-template-areas: "thumb text actions"; align-items: center; }
+.plate-row:not(.fit-test-row):not([data-status="done"]):not([data-status="stale"]) { grid-template-columns: 48px minmax(0, 1fr) auto; grid-template-areas: "thumb text actions"; align-items: center; }
 .plate-row:hover { background: var(--paper-2); }
 .plate-thumb { grid-area: thumb; width: 48px; height: 48px; padding: 2px; border: 1px solid var(--ink); background: var(--paper); object-fit: contain; align-self: start; }
 .plate-row[data-status="stale"] .plate-thumb, .plate-row[data-status="idle"] .plate-thumb, .plate-row[data-status="error"] .plate-thumb { opacity: .55; border-color: var(--rule-strong); }
