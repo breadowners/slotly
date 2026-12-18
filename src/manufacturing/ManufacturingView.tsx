@@ -4,6 +4,7 @@
  *   Printer (state, heaters + charts, toolhead) | Webcam + current job + console | Jobs (plates, queue, files, history)
  * Every physical action goes through a confirmation (dialogs.tsx); the emergency stop is press-and-hold.
  */
+import { isOwner } from '../session';
 import { useEffect, useState } from 'react';
 import { StatusbarSlot, statusDotClass } from '../shell';
 import { useAppState } from '../appState';
@@ -39,8 +40,8 @@ function ConnectionBar() {
  return <div className="mfg-conn">
   <div className="mfg-conn-bar">
    <span className="conn-state" title={hint.title}><i className="dot" data-tone={tone} />{label}</span>
-   <form className="conn-form" onSubmit={e => { e.preventDefault(); void printerStore.connect(url); }}>
-    <input className="text-input" aria-label="Printer address (Moonraker)" value={url} onChange={e => setUrl(e.target.value)} placeholder={defaultPrinterUrl()} spellCheck={false} autoComplete="url" />
+   <form id="printer-connect" className="conn-form" onSubmit={e => { e.preventDefault(); void printerStore.connect(url); }}>
+    <input className="text-input" aria-label="Printer address (Moonraker)" value={url} onChange={e => setUrl(e.target.value)} placeholder={isOwner() ? defaultPrinterUrl() : 'https://your-printer'} required spellCheck={false} autoComplete="url" />
     {connected || busy
      ? <>{url.trim() && url.trim().replace(/\/+$/, '') !== p.url && <button type="submit" className="btn secondary">Switch</button>}<button type="button" className="btn ghost" onClick={() => printerStore.disconnect()}>{busy && <i className="busy" />}Disconnect</button></>
      : <button type="submit" className="btn primary">Connect</button>}
@@ -69,23 +70,23 @@ function ConnectionBar() {
 /** Shown in place of the workspace while there is no printer connection. */
 function NotConnected() {
  const p = usePrinter(), https = typeof location !== 'undefined' && location.protocol === 'https:';
- const mixed = https && mixedContent(p.url), busy = p.conn === 'connecting' || p.conn === 'reconnecting';
+ const mixed = https && !!p.url && mixedContent(p.url), busy = p.conn === 'connecting' || p.conn === 'reconnecting';
  const origin = typeof location !== 'undefined' ? location.origin : 'http://localhost:5199';
  return <div className="ws-empty mfg-empty sheet">
   <section className="ws-card crop" aria-labelledby="mfg-empty-title">
    <div><span className="micro">Sheet 03 · Make · Moonraker</span><h2 id="mfg-empty-title">{busy ? `Connecting to ${p.url.replace(/^https?:\/\//, '')}…` : mixed ? 'Run Slotly locally to reach your printer' : p.conn === 'offline' ? 'Printer not reachable' : 'Connect your Klipper printer'}</h2></div>
-   <p>Slotly talks to Moonraker straight from this browser: live state, temperatures and webcam, uploading sliced plates, the job queue and print controls. Every physical action asks first.</p>
-   {mixed && <div className="info-line warn"><span className="tag">Warn</span><span>This page is served over https, so the browser blocks calls to an http printer (mixed content). Run Slotly on your computer with <code>npm run dev</code> and open <code>http://localhost:5199</code>.</span></div>}
+   <p>{isOwner() ? 'Check the Moonraker address above and connect to see printer status, the webcam and print history.' : 'Enter your own HTTPS Moonraker address above. The host printer is private.'} Slotly asks for confirmation before printing.</p>
+   {mixed && <div className="info-line warn"><span className="tag">Warn</span><span>This page is served over https, so the browser blocks calls to an http printer (mixed content). Run Slotly on your computer with <code>npm run private</code> and open <code>http://localhost:5199</code>.</span></div>}
    {!mixed && p.conn === 'offline' && p.error && <div className="info-line warn"><span className="tag">Warn</span><span>{p.error.message}{p.autoConnect ? ' Retrying automatically.' : ''}</span></div>}
    <dl className="ws-kv">
-    <div><dt>Address</dt><dd>{p.url}</dd></div>
+    <div><dt>Address</dt><dd>{p.url || 'Not configured'}</dd></div>
     <div><dt>Status</dt><dd><i className="dot" data-tone={busy ? 'busy' : p.conn === 'offline' ? 'error' : 'idle'} />{CONN_LABEL[p.conn]}</dd></div>
     <div><dt>This page</dt><dd>{origin}</dd></div>
    </dl>
    <div className="info-line"><span className="tag">Note</span><span>If the printer is on but unreachable, allow this page in <code>moonraker.conf</code>: under <code>[authorization]</code> add <code>cors_domains: http://localhost:*</code>, then restart Moonraker.</span></div>
    <footer className="ws-card-foot">
     <span className="readout-note mono">Moonraker API 1.5 · websocket + http</span>
-    {busy ? <span className="busy-label"><i className="busy" />Connecting</span> : !mixed && <button className="btn primary" onClick={() => void printerStore.connect()}>{p.conn === 'offline' ? 'Retry' : 'Connect'} <span className="arrow">→</span></button>}
+    {busy ? <span className="busy-label"><i className="busy" />Connecting</span> : !mixed && <button className="btn primary" type="submit" form="printer-connect">{p.conn === 'offline' ? 'Retry' : 'Connect'} <span className="arrow">→</span></button>}
    </footer>
   </section>
  </div>;
@@ -96,7 +97,7 @@ function Status() {
  const file = p.status.print_stats?.filename, meta = file ? f.meta[file] : undefined, hint = manufacturingHint(p, meta)!;
  const pr = printProgress(p.status, meta), active = isActive(p.status.print_stats?.state);
  return <StatusbarSlot>
-  <span className="status-main" title={hint.title}><i className={statusDotClass(hint.tone)} />{p.printer?.hostname || p.url.replace(/^https?:\/\//, '')} · {hint.text}</span>
+  <span className="status-main" title={hint.title}><i className={statusDotClass(hint.tone)} />{p.printer?.hostname || p.url.replace(/^https?:\/\//, '') || 'Printer'} · {hint.text}</span>
   {active && pr.remaining !== null && <span className="seg">Left <b>{duration(pr.remaining)}</b> · ETA <b>{clockAt(Date.now() + pr.remaining * 1000)}</b></span>}
   {p.status.extruder && <span className="seg">Nozzle <b>{temp(p.status.extruder.temperature)} / {Math.round(p.status.extruder.target)}°</b></span>}
   {p.status.heater_bed && <span className="seg">Bed <b>{temp(p.status.heater_bed.temperature)} / {Math.round(p.status.heater_bed.target)}°</b></span>}

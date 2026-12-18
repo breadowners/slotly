@@ -4,6 +4,7 @@
  * and everything derived from it (levels, tiles, merged spaces, rods, validation errors, print plates),
  * plus theme and toast notifications. Design edits it; Slicing and Manufacturing read it.
  */
+import { storageKey } from './session';
 import React, { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { buildLevels, defaults, type Layout, type Settings, type Tile } from './geometry';
 import { axisLimits, defaultConnection, type Connection } from './connections';
@@ -16,7 +17,7 @@ import { defaultOpenJoint, defaultRodConfig, type LevelData, type MergedSpace, t
 import { buildJointTestPlate, DEFAULT_JOINT_TEST_CONFIG, type JointFamily, type JointTestBuild, type JointTestConfig } from './jointTest';
 import type { Theme } from './Viewport';
 
-const KEY = 'slotly-project-v1', THEME_KEY = 'slotly-theme-v3', NAME_KEY = 'slotly-project-name';
+const KEY = storageKey('slotly-project-v1'), THEME_KEY = 'slotly-theme-v3', NAME_KEY = storageKey('slotly-project-name');
 /** Preview materials (display only). `legacy` maps colors saved by earlier versions. */
 export const COLORS = [
  { name: 'Chalk', hex: '#f0efeb', legacy: ['#ecebe6', '#e6e1d3', '#e8e4d6'] },
@@ -29,7 +30,18 @@ export const COLORS = [
  { name: 'Cobalt', hex: '#3b6fd8', legacy: ['#e35a1e'] },
 ];
 export const pickColor = (c?: string) => COLORS.find(x => x.hex === c || x.legacy.includes(c ?? ''))?.hex || COLORS[0].hex;
-function readSaved() { try { return parseProject(JSON.parse(localStorage.getItem(KEY) || 'null')); } catch { return null; } }
+export function newDrawerId() {
+ // crypto.randomUUID requires HTTPS, while static LAN previews can run over HTTP.
+ if (crypto.randomUUID) return crypto.randomUUID();
+ const hex = Array.from(crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2, '0')).join('');
+ return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join('-');
+}
+function readSaved() {
+ try {
+  const raw = JSON.parse(localStorage.getItem(KEY) || 'null');
+  return { ...parseProject(raw), drawerId: raw.drawerId as string | undefined, revisionId: raw.revisionId as string | undefined, projectName: raw.projectName as string | undefined };
+ } catch { return null; }
+}
 /** Paper is the default; the earlier dark/light preference is not carried over (new key). */
 function readTheme(): Theme { try { return localStorage.getItem(THEME_KEY) === 'graphite' ? 'graphite' : 'paper'; } catch { return 'paper'; } }
 function readName() { try { return localStorage.getItem(NAME_KEY) || 'Drawer 01'; } catch { return 'Drawer 01'; } }
@@ -39,10 +51,11 @@ export const revLetter = (n: number): string => (n >= 26 ? revLetter(Math.floor(
 export type ToastTone = 'ok' | 'error';
 /** Everything one undo step restores. */
 type Snapshot = {
+ drawerId: string; revisionId?: string; projectName: string;
  settings: Settings; layouts: Record<string, Layout>; connection: Connection; printer: Printer; color: string;
  openSeams: OpenSeam[]; excluded: string[]; openJoint: OpenSeamJoint; upperLevels: UpperLevel[]; rodConfig: RodConfig;
 };
-const KEYS = ['settings', 'layouts', 'connection', 'printer', 'color', 'openSeams', 'excluded', 'openJoint', 'upperLevels', 'rodConfig'] as const;
+const KEYS = ['drawerId', 'revisionId', 'projectName', 'settings', 'layouts', 'connection', 'printer', 'color', 'openSeams', 'excluded', 'openJoint', 'upperLevels', 'rodConfig'] as const;
 const same = (a: Snapshot, b: Snapshot) => KEYS.every(k => a[k] === b[k]);
 
 export type AppState = {
@@ -72,7 +85,8 @@ export type AppState = {
  /** Switch printer; maxTile follows the new bed when it was at the old maximum, and is clamped when it no longer fits. */
  choosePrinter: (next: Printer) => void;
  /** Replace the whole design (opened project file). */
- loadProject: (data: Project) => void;
+ loadProject: (data: Project, drawer?: { drawerId: string; name: string; id?: string }) => void;
+ drawerId: string; setDrawerId: (id: string) => void; revisionId?: string; setRevisionId: (id: string | undefined) => void;
  /** Design undo/redo. Edits are recorded automatically; same-field edits in quick succession (slider scrubs) are one step. */
  undo: () => void; redo: () => void; canUndo: boolean; canRedo: boolean;
  /** Group every edit until endGesture into one undo step (a 3D drag). endGesture(false) reverts them (Esc). */
@@ -134,13 +148,16 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
  const [jointTestConfig, setJointTestConfig] = useState<JointTestConfig>(DEFAULT_JOINT_TEST_CONFIG);
  const [jointTestOpen, setJointTestOpen] = useState(false);
  const [sliceTarget, setSliceTarget] = useState<number | 'test' | null>(null);
- const [theme, setTheme] = useState<Theme>(readTheme), [projectName, setName] = useState(readName), [toast, setToast] = useState(''), [toastTone, setToastTone] = useState<ToastTone>('ok');
+ const [theme, setTheme] = useState<Theme>(readTheme), [projectName, setName] = useState(() => saved?.projectName || readName()), [toast, setToast] = useState(''), [toastTone, setToastTone] = useState<ToastTone>('ok');
+
+ const [revisionId, setRevisionId] = useState(saved?.revisionId);
+ const [drawerId, setDrawerId] = useState(() => saved?.drawerId || newDrawerId());
 
  // Clamp activeLevel if upperLevels shrinks (e.g. via undo or removeLevel)
  useEffect(() => { if (activeLevel > upperLevels.length) setActiveLevel(upperLevels.length); }, [activeLevel, upperLevels.length]);
 
  // ── Undo history: every design change is recorded after it renders; gestures and undo/redo steer it. ──
- const snap = useMemo<Snapshot>(() => ({ settings, layouts, connection, printer, color, openSeams, excluded, openJoint, upperLevels, rodConfig }), [settings, layouts, connection, printer, color, openSeams, excluded, openJoint, upperLevels, rodConfig]);
+ const snap = useMemo<Snapshot>(() => ({ drawerId, revisionId, projectName, settings, layouts, connection, printer, color, openSeams, excluded, openJoint, upperLevels, rodConfig }), [drawerId, revisionId, projectName, settings, layouts, connection, printer, color, openSeams, excluded, openJoint, upperLevels, rodConfig]);
  const history = useRef<History<Snapshot>>(emptyHistory()), lastSnap = useRef(snap), applying = useRef<Snapshot | null>(null);
  const gesture = useRef<Snapshot | null>(null), ending = useRef<{ start: Snapshot; commit: boolean } | null>(null);
  // Pointer presses in progress (a slider or label scrub): edits during one press coalesce into one step.
@@ -153,6 +170,7 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
  const [, setHistoryTick] = useState(0), [gestureTick, setGestureTick] = useState(0), bump = () => setHistoryTick(n => n + 1);
  const apply = useCallback((s: Snapshot) => {
   applying.current = s;
+  setDrawerId(s.drawerId); setRevisionId(s.revisionId); setName(s.projectName);
   setSettings(s.settings); setLayouts(s.layouts); setConnection(s.connection);
   setPrinter(s.printer); lastPrinter.current = s.printer; setColor(s.color);
   setOpenSeams(s.openSeams); setExcluded(s.excluded); setOpenJoint(s.openJoint); setUpperLevels(s.upperLevels); setRodConfig(s.rodConfig);
@@ -221,7 +239,7 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
   }
  }, [jointTestConfig.fallbackWallType]);
 
- useEffect(() => { if (!invalid) try { localStorage.setItem(KEY, JSON.stringify(project)); } catch { /* Saving the file remains available. */ } }, [project, invalid]);
+ useEffect(() => { if (!invalid) try { localStorage.setItem(KEY, JSON.stringify({ ...project, drawerId, revisionId, projectName })); } catch { /* Saving the file remains available. */ } }, [project, drawerId, revisionId, projectName, invalid]);
  // Layout effect: the theme attribute is in place before any child effect (the 3D views read the CSS tokens).
  useLayoutEffect(() => { document.documentElement.dataset.theme = theme; document.querySelector('meta[name="theme-color"]')?.setAttribute('content', theme === 'graphite' ? '#111214' : '#f6f6f4'); try { localStorage.setItem(THEME_KEY, theme); } catch { /* Theme stays for this session. */ } }, [theme]);
  const setProjectName = useCallback((name: string) => { setName(name); try { localStorage.setItem(NAME_KEY, name); } catch { /* session only */ } }, []);
@@ -332,7 +350,10 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
   const oldMax = maxTileFor(lastPrinter.current), newMax = maxTileFor(next); lastPrinter.current = next;
   setSettings(s => { const maxTile = s.maxTile >= oldMax - 1e-9 || s.maxTile > newMax ? newMax : s.maxTile; return maxTile === s.maxTile && !s.columnWidths && !s.rowLengths ? s : { ...s, maxTile, columnWidths: undefined, rowLengths: undefined }; });
  }, []);
- const loadProject = useCallback((data: Project) => {
+ const loadProject = useCallback((data: Project, drawer?: { drawerId: string; name: string; id?: string }) => {
+  setDrawerId(drawer?.drawerId || newDrawerId());
+  setRevisionId(drawer?.id);
+  setName(drawer?.name || 'Untitled');
   setPrinter(data.printer); lastPrinter.current = data.printer;
   setSettings(data.settings); setLayouts(data.layouts); setConnection(data.connection);
   setOpenSeams(data.openSeams || []); setExcluded(data.excluded || []); setOpenJoint(data.openJoint || defaultOpenJoint);
@@ -346,13 +367,13 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
   printer, settings, layouts, connection, color, openSeams, excluded, openJoint, upperLevels, rodConfig, activeLevel, setActiveLevel,
   setSettings, setLayouts, setConnection, setOpenSeams, setExcluded, setOpenJoint, setUpperLevels, setRodConfig, setColor,
   setLevelLayout, setLevelLayoutsAll, toggleLevelSeam, addLevel, removeLevel, updateUpperLevel, toggleUpperModule, excludeModules,
-  choosePrinter, loadProject, undo, redo, canUndo, canRedo, beginGesture, endGesture,
+  choosePrinter, loadProject, drawerId, setDrawerId, revisionId, setRevisionId, undo, redo, canUndo, canRedo, beginGesture, endGesture,
   tiles, levelTiles, levels, rods, spaces, errors, invalid, plates, tilePlateIndex, plateFill, bed, design, plateHashes: hashes, project,
   jointTestConfig, setJointTestConfig, jointTest, jointTestOpen, setJointTestOpen, applyTestTolerance, sliceTarget, setSliceTarget,
   theme, setTheme, projectName, setProjectName, drawingNo, revision, notify, toast, toastTone, dismissToast,
  }), [printer, settings, layouts, connection, color, openSeams, excluded, openJoint, upperLevels, rodConfig, activeLevel,
   setLevelLayout, setLevelLayoutsAll, toggleLevelSeam, addLevel, removeLevel, updateUpperLevel, toggleUpperModule, excludeModules,
-  choosePrinter, loadProject, undo, redo, canUndo, canRedo, beginGesture, endGesture,
+  choosePrinter, loadProject, drawerId, setDrawerId, revisionId, setRevisionId, undo, redo, canUndo, canRedo, beginGesture, endGesture,
   tiles, levelTiles, levels, rods, spaces, errors, invalid, plates, tilePlateIndex, plateFill, bed, design, hashes, project,
   jointTestConfig, jointTest, jointTestOpen, applyTestTolerance, sliceTarget,
   theme, projectName, setProjectName, drawingNo, revision, notify, toast, toastTone, dismissToast]);

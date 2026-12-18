@@ -15,7 +15,7 @@ type Props = {
  onSelectElement?: (element: ElementSelection | null) => void;
  color: string; connection: Connection; openJoint?: OpenSeamJoint; rods?: RodPart[]; levels?: LevelData[]; activeLevel?: number;
  theme: Theme; printer: Printer;
- editable?: boolean;
+ editable?: boolean; readOnly?: boolean;
  onLimit?: (message: string) => void;
  onScale?: (text: string) => void;
  children?: ReactNode;
@@ -83,11 +83,11 @@ function EditableDimChip({ chipRef, value, title, ariaLabel, onCommit }: {
  </div>;
 }
 
-export default function Viewport({ settings, tiles, selected, selectedIds, selectedElement, onSelect, onSelectElement, color, connection, openJoint, rods = [], levels = [], activeLevel = 0, theme, printer, editable = false, onLimit, onScale, children }: Props) {
+export default function Viewport({ settings, tiles, selected, selectedIds, selectedElement, onSelect, onSelectElement, color, connection, openJoint, rods = [], levels = [], activeLevel = 0, theme, printer, editable = false, readOnly = false, onLimit, onScale, children }: Props) {
  const app = useAppState();
  const mount = useRef<HTMLDivElement>(null), callouts = useRef<HTMLDivElement>(null), engine = useRef<ViewportEngine | null>(null);
  const labels = useRef<{ width: Label; length: Label; height: Label; bed: Label }>({ width: null, length: null, height: null, bed: null }), axes = useRef<SVGSVGElement>(null);
- const [view, setView] = useState<View>('3d'), [exploded, setExploded] = useState(false), [dimensions, setDimensions] = useState(false), [bed, setBed] = useState(false), [showDrawer, setShowDrawer] = useState(false), [showPlates, setShowPlates] = useState(true), [isolateLevel, setIsolateLevel] = useState(false), [failed, setFailed] = useState(false);
+ const [view, setView] = useState<View>('3d'), [exploded, setExploded] = useState(false), [dimensions, setDimensions] = useState(false), [bed, setBed] = useState(false), [showDrawer, setShowDrawer] = useState(false), [showPlates, setShowPlates] = useState(!readOnly), [isolateLevel, setIsolateLevel] = useState(false), [failed, setFailed] = useState(false);
  const platePartCounts = useMemo(() => {
   const counts: Record<number, number> = {};
   for (const plate of app.plates) counts[plate.index] = plate.parts.filter(p => p.kind === 'module').length;
@@ -161,8 +161,8 @@ export default function Viewport({ settings, tiles, selected, selectedIds, selec
   const e = ViewportEngine.create(host, hooks);
   if (!e) { setFailed(true); return; }
   engine.current = e;
-  if (import.meta.env.DEV) window.__slotlyViewport = { handles: () => e.handleScreens(), state: () => e.testState(), project: (x, y, z) => e.project(x, y, z), look: (eye, at) => e.look(eye, at) };
-  return () => { e.dispose(); engine.current = null; if (import.meta.env.DEV) delete window.__slotlyViewport; };
+  if (!readOnly && import.meta.env.DEV) window.__slotlyViewport = { handles: () => e.handleScreens(), state: () => e.testState(), project: (x, y, z) => e.project(x, y, z), look: (eye, at) => e.look(eye, at) };
+  return () => { e.dispose(); engine.current = null; if (!readOnly && import.meta.env.DEV) delete window.__slotlyViewport; };
  }, []);
  useEffect(() => {
   engine.current?.update({ settings, tiles, selected, selectedIds, selectedElement, color, connection, openJoint, rods, levels, activeLevel, isolateLevel, theme, printer, showBed, showDrawer, exploded, view, editable, dimensions, showPlates, tilePlateIndex: app.tilePlateIndex, platePartCounts });
@@ -213,11 +213,11 @@ export default function Viewport({ settings, tiles, selected, selectedIds, selec
     <button aria-pressed={exploded} onClick={() => setExploded(!exploded)} title="Separate modules and levels">Explode</button>
     {multiLevel && <button aria-pressed={isolateLevel} onClick={() => setIsolateLevel(!isolateLevel)} title="Show only the active level">Solo L{activeLevel + 1}</button>}
     <button aria-pressed={showDrawer} onClick={() => setShowDrawer(!showDrawer)} title="Show semi-transparent drawer walls and bottom">Drawer</button>
-    <button aria-pressed={showPlates} onClick={() => setShowPlates(!showPlates)} title="Show print plate numbers (P01, P02…) on the 3D model">Plates</button>
-    <button aria-pressed={dimensions} onClick={() => setDimensions(!dimensions)} title="Show editable dimensions" aria-label="Toggle dimensions">Dims</button>
+    {!readOnly && <><button aria-pressed={showPlates} onClick={() => setShowPlates(!showPlates)} title="Show print plate numbers (P01, P02…) on the 3D model">Plates</button>
+    <button aria-pressed={dimensions} onClick={() => setDimensions(!dimensions)} title="Show editable dimensions" aria-label="Toggle dimensions">Dims</button></>}
     <button aria-pressed={showBed} disabled={!bedValid} onClick={() => setBed(!bed)} title="Show printer build volume">Bed</button>
    </div>
-   <div className="vp-group" role="group" aria-label="History"><button aria-label="Undo" title={`Undo (${mod}Z)`} disabled={!app.canUndo} onClick={app.undo}>Undo</button><button aria-label="Redo" title={`Redo (${mod === '⌘' ? '⇧⌘Z' : 'Ctrl+Y'})`} disabled={!app.canRedo} onClick={app.redo}>Redo</button></div>
+   {!readOnly && <div className="vp-group" role="group" aria-label="History"><button aria-label="Undo" title={`Undo (${mod}Z)`} disabled={!app.canUndo} onClick={app.undo}>Undo</button><button aria-label="Redo" title={`Redo (${mod === '⌘' ? '⇧⌘Z' : 'Ctrl+Y'})`} disabled={!app.canRedo} onClick={app.redo}>Redo</button></div>}
   </div>
   <div className="vp-readout mono"><span>{fmt(settings.width)} × {fmt(settings.length)} × {fmt(displayHeight)}</span><i>mm</i>{multiLevel && <span className="vp-levels-tag"> · {levels.length} layers</span>}</div>
   <div className="vp-zoom"><button title="Zoom in" aria-label="Zoom in" onClick={() => engine.current?.zoom(0.85)}>+</button><button title="Zoom out" aria-label="Zoom out" onClick={() => engine.current?.zoom(1.15)}>−</button><button className="fit" title="Reset camera" aria-label="Reset camera" onClick={() => pick('3d')}>Fit</button></div>

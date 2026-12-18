@@ -3,7 +3,7 @@
  * the main thread), falling back to the main thread where workers are unavailable. Keeps the last few models.
  */
 import { parseGcode, type GcodeModel } from './gcode';
-import { BridgeError, fetchGcode, gcodeUrl } from './api';
+import { BridgeError, gcodeUrl } from './api';
 
 const CACHE = 4;
 const cache = new Map<string, GcodeModel>();
@@ -28,14 +28,16 @@ const remember = (jobId: string, model: GcodeModel) => { cache.delete(jobId); ca
 export const cachedModel = (jobId: string) => cache.get(jobId) ?? null;
 
 /** Parsed toolpaths of a slice result. Rejects with BridgeError (status 404 = result gone, slice again). */
-export async function loadGcodeModel(jobId: string): Promise<GcodeModel> {
+export async function loadGcodeModel(jobId: string, url = gcodeUrl(jobId, true)): Promise<GcodeModel> {
  const hit = cache.get(jobId); if (hit) return remember(jobId, hit);
  const w = getWorker();
  if (w) {
   try {
-   const model = await new Promise<GcodeModel>((resolve, reject) => { const id = ++seq; pending.set(id, { resolve, reject }); w.postMessage({ id, url: new URL(gcodeUrl(jobId, true), location.href).href }); });
+   const model = await new Promise<GcodeModel>((resolve, reject) => { const id = ++seq; pending.set(id, { resolve, reject }); w.postMessage({ id, url: new URL(url, location.href).href }); });
    return remember(jobId, model);
   } catch (e) { if ((e as Error).message !== 'retry') throw e; }
  }
- return remember(jobId, parseGcode(await fetchGcode(jobId)));
+ const response = await fetch(url);
+ if (!response.ok) throw new BridgeError('Could not load G-code.', response.status);
+ return remember(jobId, parseGcode(await response.text()));
 }

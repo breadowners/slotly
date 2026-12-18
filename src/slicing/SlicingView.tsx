@@ -4,6 +4,7 @@
  *  - Stage: G-code toolpath preview of the selected plate (or its part footprints before slicing).
  *  - Plates: per-plate status, slice / preview / download, Slice all, totals, Send to Manufacturing.
  */
+import { isOwner } from '../session';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useAppState } from '../appState';
 import { StatusbarSlot, TopbarSlot, statusDotClass, useShell, useViewActive } from '../shell';
@@ -74,7 +75,7 @@ function chip(status: SliceStatus, job?: PlateJob): { text: string; tone: string
 }
 
 export default function SlicingView() {
- const { plates, plateHashes: hashes, plateFill, printer, invalid, errors, design, settings, connection, theme, notify, bed: slotlyBed, tiles, jointTest, setJointTestOpen, sliceTarget, setSliceTarget } = useAppState();
+ const { plates, plateHashes: hashes, plateFill, printer, invalid, errors, design, project, projectName, drawerId, revisionId, settings, connection, theme, notify, bed: slotlyBed, tiles, jointTest, setJointTestOpen, sliceTarget, setSliceTarget } = useAppState();
  const finish = useMemo(() => finishName(settings, tiles, connection).toUpperCase(), [settings, tiles, connection]);
  const jobs = useJobs(), run = useSliceRunner(), active = useViewActive(), { setTab } = useShell();
  const [status, setStatus] = useState<SlicerStatus | null>(null), [bridgeError, setBridgeError] = useState<BridgeError | null>(null), [checking, setChecking] = useState(false);
@@ -110,8 +111,9 @@ export default function SlicingView() {
  // A Design bed larger than the profile bed is blocking: PrusaSlicer would silently leave parts out.
  const canSlice = ready && !invalid && !advBlocked && !tooSmall;
  const canSliceTest = ready && !advBlocked && !tooSmall && !!jointTest.plate && jointTest.errors.length === 0;
- const sliceItems = (idx: number[]) => sliceRunner.start(idx.map(i => ({ plate: plates[i], designHash: hashes[i] })), design, cfg);
- const sliceTestPlate = () => { if (jointTest.plate) sliceRunner.startTest({ plate: jointTest.plate, designHash: jointTest.hash }, design, cfg); };
+ const archiveDesign = { ...design, snapshot: { drawerId, revisionId, name: projectName, project } };
+ const sliceItems = (idx: number[]) => sliceRunner.start(idx.map(i => ({ plate: plates[i], designHash: hashes[i] })), archiveDesign, cfg);
+ const sliceTestPlate = () => { if (jointTest.plate) sliceRunner.startTest({ plate: jointTest.plate, designHash: jointTest.hash }, invalid ? design : archiveDesign, cfg); };
  const todo = statuses.map((s, i) => [s, i] as const).filter(([s]) => s === 'idle' || s === 'stale' || s === 'error').map(([, i]) => i);
  const allDone = !todo.length && plates.length > 0 && statuses.every(s => s === 'done');
 
@@ -307,7 +309,7 @@ export default function SlicingView() {
    </div>
    <footer className="inspector-foot">
     <button className="btn ghost small" onClick={resetAll} disabled={!changed.length && !cfg.advanced.length && !cfg.filamentId}>Reset to profile</button>
-    <button className="btn ghost small" onClick={openDesktop} disabled={!ready || !plate || opening} title={plate ? `Open ${selectedLabel} in the PrusaSlicer desktop app` : undefined}>{opening && <i className="busy" />}Open in PrusaSlicer ↗</button>
+    {isOwner() && <button className="btn ghost small" onClick={openDesktop} disabled={!ready || !plate || opening} title={plate ? `Open ${selectedLabel} in the PrusaSlicer desktop app` : undefined}>{opening && <i className="busy" />}Open in PrusaSlicer ↗</button>}
    </footer>
   </aside>
 
