@@ -11,7 +11,7 @@ import type { FileMetadata } from './moonraker';
  * job strip, so the tab, the status bar and the stage always show the same percentage. State words follow print_stats.
  */
 export function manufacturingHint(s: PrinterSnapshot, meta?: FileMetadata | null): TabHint {
- if (s.conn === 'idle' || s.conn === 'closed') return { text: 'Offline', tone: 'idle', title: `Not connected to ${s.url}` };
+ if (s.conn === 'idle' || s.conn === 'closed') return { text: 'Offline', tone: 'idle', title: s.url ? `Not connected to ${s.url}` : 'Connect your printer in Print' };
  if (s.conn === 'connecting' || s.conn === 'reconnecting') return { text: 'Connecting', tone: 'busy', title: `Connecting to ${s.url}` };
  if (s.conn === 'offline') return { text: 'Offline', tone: 'error', title: s.error?.message || `Cannot reach ${s.url}` };
  if (s.klippy !== 'ready') return { text: s.klippy === 'shutdown' ? 'Shutdown' : s.klippy === 'startup' ? 'Starting' : s.klippy === 'unknown' ? 'Connecting' : 'Klippy offline', tone: s.klippy === 'startup' || s.klippy === 'unknown' ? 'busy' : 'error', title: s.klippyMessage };

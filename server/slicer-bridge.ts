@@ -2,6 +2,8 @@
  * Slotly ↔ PrusaSlicer bridge. A Vite plugin (dev and preview servers) that runs the PrusaSlicer CLI
  * on this machine. Every endpoint lives under /api/slicer/* and only answers loopback callers.
  *
+ *  GET  /api/slicer/session         → account namespace for browser storage
+ *  GET  /api/slicer/library         → current account’s designs, slices and prints
  *  GET  /api/slicer/status          → SlicerStatus
  *  POST /api/slicer/slice           ← SliceRequest (JSON, 3MF as base64) → SliceResponse
  *  GET  /api/slicer/gcode/:jobId    → G-code text (Content-Disposition filename; ?inline=1 for inline; HEAD to check it still exists)
@@ -10,6 +12,8 @@
  * Results live in a per-user cache folder (see defaultWorkDir) and survive dev-server restarts; the newest
  * `keepJobs` are kept. A client that disconnects (aborted fetch) drops its queued slice or stops PrusaSlicer.
  */
+import { createAccess, defaultLibraryDir, guardOrigin } from './access.ts';
+import { openLibrary, snapshot, type Snapshot } from './library.ts';
 import { execFile, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { createReadStream, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs';
@@ -38,13 +42,13 @@ export type SliceRequest = {
  /** Extra `key = value` settings; keys must exist in the base profile; G-code/host/output keys are refused. */ advanced?: [string, string][] | Record<string, string>;
  /** The Slotly bed the plate was laid out on (bedFor(printer)); used to center the plate on the profile bed. */ bed?: { width: number; length: number; height?: number };
  name?: string;
- version?: number;
+ version?: number; snapshot?: Snapshot;
 };
-export type SliceResponse = { jobId: string; filename: string; stats: SliceStats; warnings: string[]; log: string; offset: { x: number; y: number }; extents?: { minX: number; minY: number; maxX: number; maxY: number; maxZ: number }; profile: { id: string; bed?: BedRect; maxHeight: number }; durationMs: number };
+export type SliceResponse = { version?: number; jobId: string; filename: string; stats: SliceStats; warnings: string[]; log: string; offset: { x: number; y: number }; extents?: { minX: number; minY: number; maxX: number; maxY: number; maxZ: number }; profile: { id: string; bed?: BedRect; maxHeight: number }; durationMs: number };
 export type OpenRequest = { plate: string; plateIndex?: number; profileId?: string; bed?: { width: number; length: number } };
 
 export type BridgeOptions = {
- profilesDir?: string; userPresetDir?: string | null; binary?: string; keepJobs?: number; timeoutMs?: number;
+ libraryDir?: string; profilesDir?: string; userPresetDir?: string | null; binary?: string; keepJobs?: number; timeoutMs?: number;
  /** Where results are kept (default: per-user cache folder, SLOTLY_SLICER_DIR overrides). */ workDir?: string;
  /** Slices allowed to wait in line before the bridge answers 429. */ maxQueue?: number;
 };
@@ -56,7 +60,6 @@ const JOB_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 /** Per-user cache folder for slice results (private to the user, unlike a shared /tmp on Linux). */
 function defaultWorkDir(): string {
- if (process.env.SLOTLY_SLICER_DIR) return process.env.SLOTLY_SLICER_DIR;
  const home = homedir();
  if (platform() === 'darwin') return join(home, 'Library/Caches/Slotly/slicer');
  if (platform() === 'win32') return join(process.env.LOCALAPPDATA || join(home, 'AppData/Local'), 'Slotly/slicer');
@@ -109,12 +112,70 @@ type Abortable = { signal?: AbortSignal };
 const aborted = () => httpError(499, 'The slice was cancelled.');
 
 export function createSlicerBridge(options: BridgeOptions = {}) {
+ const directory = options.libraryDir || (options.workDir ? join(options.workDir, 'library') : defaultLibraryDir());
+ const accountFor = createAccess(directory);
+ // A separately configured library must never recover a different installation's default cache.
+ const workDir = options.workDir || process.env.SLOTLY_SLICER_DIR || (options.libraryDir || process.env.SLOTLY_LIBRARY_DIR ? join(directory, 'cache') : defaultWorkDir());
+ const owner = createWorkspace({ ...options, workDir, libraryDir: directory });
+ const guests = new Map<string, ReturnType<typeof createWorkspace>>();
+ async function handle(req: IncomingMessage, res: ServerResponse, next: () => void) {
+  try {
+   const url = new URL(req.url || '/', 'http://localhost');
+   if (!url.pathname.startsWith('/api/slicer/')) return next();
+   if (req.method === 'OPTIONS') throw httpError(403, 'Cross-origin requests to the slicer bridge are not allowed.');
+   const account = accountFor(req);
+   requireJson(req);
+   const route = url.pathname.slice('/api/slicer/'.length);
+   if (req.method === 'GET' && route === 'session') return json(res, 200, { account });
+   if (account === 'owner') return await owner.respond(req, res, url, route);
+   if (route === 'open') throw httpError(403, 'Only the owner can open the desktop slicer.');
+   // Both the archive and the rolling cache must be scoped before recovery, slicing or downloads.
+   let guest = guests.get(account);
+   if (!guest) {
+    guest = createWorkspace({ ...options, userPresetDir: null, profilesDir: join(ROOT, 'slicer/profiles'),
+     workDir: join(owner.workRoot, 'accounts', account), libraryDir: join(directory, 'accounts', account) });
+    guests.set(account, guest);
+   }
+   await guest.respond(req, res, url, route, true);
+  } catch (e) {
+   const err = e as BridgeError;
+   if (res.destroyed || res.writableEnded) return;
+   if (req.method === 'HEAD') { if (!res.headersSent) res.writeHead(err.status || 500); return void res.end(); }
+   json(res, err.status || 500, { error: err.message || 'Slicer bridge error.', log: err.log });
+  }
+ }
+ function close() {
+  for (const guest of guests.values()) guest.close();
+  guests.clear();
+  owner.close();
+ }
+ // Only for tests using a throwaway work directory.
+ function cleanup() {
+  close();
+  rmSync(owner.workRoot, { recursive: true, force: true });
+  owner.jobs.clear();
+ }
+ const { status, slice, open, buildConfig, workRoot, jobs } = owner;
+ return { handle, status, slice, open, buildConfig, workRoot, jobs, close, cleanup };
+}
+
+function createWorkspace(options: BridgeOptions & { libraryDir: string; workDir: string }) {
  const profilesDir = options.profilesDir || process.env.SLOTLY_PROFILES_DIR || join(ROOT, 'slicer/profiles');
  const presetDir = options.userPresetDir === undefined ? defaultPresetDir() : options.userPresetDir;
  const keep = options.keepJobs ?? 48, timeoutMs = options.timeoutMs ?? 5 * 60 * 1000, maxQueue = options.maxQueue ?? 64;
- const workRoot = options.workDir || defaultWorkDir();
+ const workRoot = options.workDir;
  mkdirSync(workRoot, { recursive: true, mode: 0o700 });
  const jobs = restoreJobs(workRoot, keep);
+ const directory = options.libraryDir;
+ let archive: ReturnType<typeof openLibrary> | undefined;
+ function library() {
+  if (!archive) {
+   const db = openLibrary(directory);
+   try { db.recover(jobs.values()); archive = db; }
+   catch (e) { db.close(); throw e; }
+  }
+  return archive;
+ }
  let binary: { path: string | null; version: string | null; at: number; error?: string } | null = null;
  let chain: Promise<unknown> = Promise.resolve(), busy = false, queued = 0;
 
@@ -196,6 +257,7 @@ export function createSlicerBridge(options: BridgeOptions = {}) {
  async function slice(req: SliceRequest, { signal }: Abortable = {}): Promise<SliceResponse> {
   if (signal?.aborted) throw aborted();
   checkRequest(req);
+  const design = req.snapshot ? snapshot(req.snapshot) : undefined;
   const bin = await slicer();
   if (!bin.path) throw httpError(503, bin.error || 'PrusaSlicer is not available.');
   const { profile, values, notes } = await buildConfig(req);
@@ -233,10 +295,14 @@ export function createSlicerBridge(options: BridgeOptions = {}) {
   // The CLI renders no previews: embed Slotly's own plate drawing so Moonraker/Mainsail and the job strip show the plate.
   if (parts.length) { gcode = injectThumbnails(gcode, [32, 300].map(n => ({ width: n, height: n, png: encodePng(n, n, plateThumbnail(n, parts, bed), b => deflateSync(b)) }))); await writeFile(output, gcode); }
   for (const line of log.split('\n')) if (/warning/i.test(line) && !warnings.includes(line.trim())) warnings.push(line.trim());
-  const filename = gcodeFilename(plateIndex, values, req.name, req.version);
+  const record = { id, created: Date.now(), filename: gcodeFilename(plateIndex, values, req.name, req.version), source: 'slice' as const, stats, warnings, profile: profile.info.name };
+  try { library().store(record, Buffer.from(gcode), bytes, design); }
+  catch (e) { await rm(dir, { recursive: true, force: true }); throw httpError(500, 'Could not archive this slice. Check library storage and try again.'); }
+  const { filename, created } = record;
+  const version = Number(filename.match(/_v(\d+)_/)?.[1]) || undefined;
   await rm(input, { force: true }); await rm(config, { force: true });
-  await remember({ id, dir, gcode: output, filename, created: Date.now() });
-  return { jobId: id, filename, stats, warnings, log: [...notes, log.trim()].filter(Boolean).join('\n').slice(-20_000), offset: { x: offset.x, y: offset.y }, extents, profile: { id: profile.info.id, bed, maxHeight: profile.info.maxHeight }, durationMs: Date.now() - started };
+  await remember({ id, dir, gcode: output, filename, created });
+  return { jobId: id, filename, version, stats, warnings, log: [...notes, log.trim()].filter(Boolean).join('\n').slice(-20_000), offset: { x: offset.x, y: offset.y }, extents, profile: { id: profile.info.id, bed, maxHeight: profile.info.maxHeight }, durationMs: Date.now() - started };
  }
  /** One PrusaSlicer at a time; requests queue up. */
  function enqueue<T>(task: () => Promise<T>, signal?: AbortSignal): Promise<T> {
@@ -279,46 +345,47 @@ export function createSlicerBridge(options: BridgeOptions = {}) {
   return { available: !!bin.path && !bin.error && profiles.length > 0, binary: bin.path, version: bin.version, error: bin.error || (profiles.length ? undefined : `No slicer profiles found in ${profilesDir}.`), busy, queued, profiles: profiles.map(p => p.info), filaments: filaments.map(f => f.info), defaultProfile: profiles[0]?.info.id ?? null, userPresetDir: presetDir, jobs: jobs.size };
  }
 
- async function handle(req: IncomingMessage, res: ServerResponse, next: () => void) {
-  const url = new URL(req.url || '/', 'http://localhost');
-  if (!url.pathname.startsWith('/api/slicer/')) return next();
-  try {
-   // Preflights are refused here, before any CORS middleware could allow them: only same-origin pages use the bridge.
-   if (req.method === 'OPTIONS') { res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' }); return void res.end('Cross-origin requests to the slicer bridge are not allowed.'); }
-   guard(req);
-   const route = url.pathname.slice('/api/slicer/'.length);
-   if (req.method === 'GET' && route === 'status') return json(res, 200, await status());
-   if (req.method === 'POST' && route === 'slice') {
-    const body = await readJson<SliceRequest>(req), ctrl = new AbortController();
-    res.on('close', () => { if (!res.writableFinished) ctrl.abort(); });
-    return json(res, 200, await enqueue(() => slice(body, { signal: ctrl.signal }), ctrl.signal));
-   }
-   if (req.method === 'POST' && route === 'open') return json(res, 200, await openLimited(await readJson<OpenRequest>(req)));
-   const m = route.match(/^gcode\/([0-9a-f-]{36})$/);
-   if ((req.method === 'GET' || req.method === 'HEAD') && m) {
-    const job = jobs.get(m[1]);
-    if (!job || !existsSync(job.gcode)) throw httpError(404, 'This slice is no longer available. Slice the plate again.');
-    const size = (await stat(job.gcode)).size;
-    res.writeHead(200, { 'Content-Type': 'text/x-gcode; charset=utf-8', 'Content-Length': size, 'Cache-Control': 'no-store', 'X-Slotly-Filename': job.filename, 'Content-Disposition': `${url.searchParams.get('inline') ? 'inline' : 'attachment'}; filename="${job.filename}"` });
-    if (req.method === 'HEAD') return void res.end();
-    const stream = createReadStream(job.gcode);
-    stream.on('error', () => res.destroy());
-    res.on('close', () => stream.destroy());
-    stream.pipe(res);
-    return;
-   }
-   throw httpError(404, `No slicer endpoint ${req.method} /api/slicer/${route}.`);
-  } catch (e) {
-   const err = e as BridgeError;
-   if (res.destroyed || res.writableEnded) return; // client went away (cancelled slice)
-   if (req.method === 'HEAD') { if (!res.headersSent) res.writeHead(err.status || 500); return void res.end(); }
-   json(res, err.status || 500, { error: err.message || 'Slicer bridge error.', log: err.log });
+ async function respond(req: IncomingMessage, res: ServerResponse, url: URL, route: string, guest = false) {
+  if (req.method === 'GET' && route === 'library') return json(res, 200, library().catalog());
+  if (req.method === 'POST' && route === 'library/design') return json(res, 201, { id: library().save(await readJson(req)) });
+  if (req.method === 'POST' && route === 'library/import') return json(res, 201, { id: library().importFile(await readJson(req)) });
+  if (req.method === 'POST' && route === 'library/history') {
+   library().history(await readJson(req)); return json(res, 200, { ok: true });
   }
+  const archived = route.match(/^library\/([0-9a-f-]{36})\/(gcode|3mf)$/);
+  if (req.method === 'GET' && archived) {
+   const { bytes, filename } = library().file(archived[1], archived[2] === '3mf');
+   res.writeHead(200, { 'Content-Type': archived[2] === '3mf' ? 'model/3mf' : 'text/x-gcode', 'Content-Length': bytes.length, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(filename)}` });
+   res.end(bytes); return;
+  }
+  if (req.method === 'GET' && route === 'status') {
+   const info = await status();
+   if (guest && info.binary) info.binary = 'PrusaSlicer';
+   return json(res, 200, info);
+  }
+  if (req.method === 'POST' && route === 'slice') {
+   const body = await readJson<SliceRequest>(req), ctrl = new AbortController();
+   res.on('close', () => { if (!res.writableFinished) ctrl.abort(); });
+   return json(res, 200, await enqueue(() => slice(body, { signal: ctrl.signal }), ctrl.signal));
+  }
+  if (req.method === 'POST' && route === 'open') return json(res, 200, await openLimited(await readJson<OpenRequest>(req)));
+  const m = route.match(/^gcode\/([0-9a-f-]{36})$/);
+  if ((req.method === 'GET' || req.method === 'HEAD') && m) {
+   const job = jobs.get(m[1]);
+   if (!job || !existsSync(job.gcode)) throw httpError(404, 'This slice is no longer available. Slice the plate again.');
+   const size = (await stat(job.gcode)).size;
+   res.writeHead(200, { 'Content-Type': 'text/x-gcode; charset=utf-8', 'Content-Length': size, 'Cache-Control': 'no-store', 'X-Slotly-Filename': job.filename, 'Content-Disposition': `${url.searchParams.get('inline') ? 'inline' : 'attachment'}; filename="${job.filename}"` });
+   if (req.method === 'HEAD') return void res.end();
+   const stream = createReadStream(job.gcode);
+   stream.on('error', () => res.destroy());
+   res.on('close', () => stream.destroy());
+   stream.pipe(res);
+   return;
+  }
+  throw httpError(404, `No slicer endpoint ${req.method} /api/slicer/${route}.`);
  }
-
- /** Remove every stored result and the work folder (tests, or a throwaway workDir). */
- const cleanup = () => { try { rmSync(workRoot, { recursive: true, force: true }); } catch { /* best effort */ } jobs.clear(); };
- return { handle, status, slice: (r: SliceRequest, opts: Abortable = {}) => enqueue(() => slice(r, opts), opts.signal), open, buildConfig, cleanup, workRoot, jobs };
+ function close() { archive?.close(); archive = undefined; }
+ return { respond, status, slice: (r: SliceRequest, opts: Abortable = {}) => enqueue(() => slice(r, opts), opts.signal), open, buildConfig, close, workRoot, jobs };
 }
 
 /** Reload results kept by an earlier run: the newest `keep` survive; older ones and unfinished folders are removed. */
@@ -359,22 +426,11 @@ function checkRequest(req: Partial<SliceRequest>) {
 type BridgeError = Error & { status?: number; log?: string };
 const httpError = (status: number, message: string, log?: string): BridgeError => Object.assign(new Error(message), { status, log });
 const lastError = (log: string) => log.split('\n').map(s => s.trim()).filter(s => /error|failed|cannot|could not|empty|outside/i.test(s)).pop();
-const LOOPBACK = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1']);
-const LOCAL_NAMES = new Set(['localhost', '127.0.0.1', '[::1]', '::1']);
-/** This machine's tailnet name: `tailscale serve` proxies from loopback and keeps it as Host. Tailscale owns ts.net DNS, so no rebinding. */
-const TAILNET_NAME = /^[a-z0-9-]+\.[a-z0-9-]+\.ts\.net$/;
-/**
- * Loopback peers only (the dev script binds 0.0.0.0), loopback or tailnet Host (no DNS rebinding), and a same-origin Origin: a page from
- * another local server (http://localhost:3000, a tool's web UI …) may not drive PrusaSlicer or read results.
- */
 export function guard(req: IncomingMessage) {
- if (!LOOPBACK.has(req.socket.remoteAddress || '')) throw httpError(403, 'The slicer bridge only accepts requests from this computer.');
- const hostHeader = (req.headers.host || '').toLowerCase(), host = hostHeader.replace(/:\d+$/, '');
- if (!LOCAL_NAMES.has(host) && !TAILNET_NAME.test(host)) throw httpError(403, 'Open Slotly via http://localhost to use the slicer.');
- const origin = req.headers.origin;
- if (origin !== undefined) { let ok = false; try { ok = new URL(origin).host.toLowerCase() === hostHeader; } catch { /* invalid or "null" */ } if (!ok) throw httpError(403, 'Cross-origin requests to the slicer bridge are not allowed.'); }
- const site = req.headers['sec-fetch-site'];
- if (site && site !== 'same-origin' && site !== 'none') throw httpError(403, 'Cross-site requests to the slicer bridge are not allowed.');
+ guardOrigin(req);
+ requireJson(req);
+}
+function requireJson(req: IncomingMessage) {
  if (req.method === 'POST' && !String(req.headers['content-type'] || '').startsWith('application/json')) throw httpError(415, 'Send JSON.');
 }
 function json(res: ServerResponse, status: number, body: unknown) {
@@ -396,8 +452,7 @@ function readJson<T>(req: IncomingMessage): Promise<T> {
 export function slicerBridge(options: BridgeOptions = {}): Plugin {
  let bridge: ReturnType<typeof createSlicerBridge> | null = null;
  const get = () => bridge ??= createSlicerBridge(options);
- // Results stay in the cache folder across restarts, so there is nothing to clean up on exit.
- const exit = () => undefined;
+ const exit = () => bridge?.close();
  return {
   name: 'slotly-slicer-bridge',
   configureServer(server) { server.middlewares.use((req, res, next) => void get().handle(req, res, next)); server.httpServer?.once('close', exit); process.once('exit', exit); },

@@ -1,5 +1,5 @@
 /**
- * App shell seams: workspace routing (#design / #slicing / #manufacturing), and portals that let the
+ * App shell seams: workspace routing (#design / #slicing / #manufacturing / #library), and portals that let the
  * active workspace render its own top-bar actions and status-bar segments.
  *
  *   <TopbarSlot>…buttons…</TopbarSlot>       → right side of the top bar (after the workspace tabs)
@@ -8,10 +8,11 @@
  * Views stay mounted after their first visit (state survives tab switches); slots only render for the
  * active view, so inactive views can keep their portals in their JSX unconditionally.
  */
+import { storageKey } from './session';
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 
-export const TABS = ['design', 'slicing', 'manufacturing'] as const;
+export const TABS = ['design', 'slicing', 'manufacturing', 'library'] as const;
 export type TabId = typeof TABS[number];
 export type HintTone = 'idle' | 'ok' | 'busy' | 'warn' | 'error';
 /** Small status shown next to a workspace tab, e.g. "4/6 sliced" or "Printing 42%". Empty text shows just the dot. */
@@ -19,8 +20,8 @@ export type TabHint = { text: string; tone: HintTone; title?: string } | null;
 
 /** Status-bar dot for a tone: accent for ok/busy, amber for warn, red for error (matching the tab hints), grey when idle. */
 export const statusDotClass = (tone: HintTone) => `status-dot${tone === 'warn' ? ' warn' : tone === 'error' ? ' error' : tone === 'idle' ? ' idle' : ''}`;
-const TAB_KEY = 'slotly-tab';
-const TAB_TITLES: Record<TabId, string> = { design: 'Design', slicing: 'Slicing', manufacturing: 'Manufacturing' };
+const TAB_KEY = storageKey('slotly-tab');
+const TAB_TITLES: Record<TabId, string> = { design: 'Design', slicing: 'Slicing', manufacturing: 'Manufacturing', library: 'Library' };
 const isTab = (v: unknown): v is TabId => typeof v === 'string' && (TABS as readonly string[]).includes(v);
 function initialTab(): TabId {
  const hash = typeof location !== 'undefined' ? location.hash.replace(/^#\/?/, '') : '';
@@ -47,11 +48,12 @@ export function useTabRoute(): [TabId, (tab: TabId) => void] {
  return [tab, setTab];
 }
 
-type ShellCtx = { tab: TabId; setTab: (tab: TabId) => void; topbar: HTMLElement | null; status: HTMLElement | null };
-const Shell = createContext<ShellCtx>({ tab: 'design', setTab: () => undefined, topbar: null, status: null });
+export type LibraryTarget = { filter: 'Prints' | 'Designs'; id: string };
+type ShellCtx = { libraryTarget?: LibraryTarget; setLibraryTarget: (target?: LibraryTarget) => void; tab: TabId; setTab: (tab: TabId) => void; topbar: HTMLElement | null; status: HTMLElement | null };
+const Shell = createContext<ShellCtx>({ setLibraryTarget: () => undefined, tab: 'design', setTab: () => undefined, topbar: null, status: null });
 export const ShellProvider = Shell.Provider;
 /** Active workspace and a way to switch (e.g. Slicing → "Send to Manufacturing"). */
-export const useShell = () => { const { tab, setTab } = useContext(Shell); return { tab, setTab }; };
+export const useShell = () => { const { tab, setTab, libraryTarget, setLibraryTarget } = useContext(Shell); return { tab, setTab, libraryTarget, setLibraryTarget }; };
 
 const View = createContext<{ id: TabId; active: boolean }>({ id: 'design', active: true });
 export const ViewProvider = View.Provider;

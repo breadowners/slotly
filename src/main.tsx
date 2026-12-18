@@ -3,7 +3,7 @@ import { createRoot } from 'react-dom/client';
 // Base styles first: the workspace stylesheets (imported by the views) cascade after them.
 import './styles.css';
 import { AppStateProvider, useAppState } from './appState';
-import { ShellProvider, TABS, ViewProvider, useTabRoute, type TabHint, type TabId } from './shell';
+import { ShellProvider, TABS, ViewProvider, useTabRoute, type TabHint, type TabId, type LibraryTarget } from './shell';
 import DesignView from './design/DesignView';
 import SlicingView from './slicing/SlicingView';
 import ManufacturingView from './manufacturing/ManufacturingView';
@@ -11,12 +11,14 @@ import { useSlicingHint } from './slicing/hint';
 import { useManufacturingHint } from './manufacturing/hint';
 import { Glyph } from './ui';
 import { printerStore } from './manufacturing/printer';
+import LibraryView from './library/LibraryView';
 import JointTestModal from './JointTestModal';
 
 const META: Record<TabId, { label: string; View: () => React.ReactNode }> = {
  design: { label: 'Design', View: DesignView },
  slicing: { label: 'Slice', View: SlicingView },
  manufacturing: { label: 'Print', View: ManufacturingView },
+ library: { label: 'Library', View: LibraryView },
 };
 
 function useDesignHint(): TabHint {
@@ -26,13 +28,14 @@ function useDesignHint(): TabHint {
 
 function App() {
  const [tab, setTab] = useTabRoute();
+ const [libraryTarget, setLibraryTarget] = useState<LibraryTarget>();
  const { theme, setTheme, toast, toastTone, dismissToast } = useAppState();
  const [topbar, setTopbar] = useState<HTMLElement | null>(null), [status, setStatus] = useState<HTMLElement | null>(null);
  // Views mount on first visit and then stay mounted, so their state survives tab switches.
  const [visited, setVisited] = useState<Set<TabId>>(() => new Set([tab]));
  useEffect(() => { setVisited(v => v.has(tab) ? v : new Set(v).add(tab)); }, [tab]);
  useEffect(() => { printerStore.init(); }, []);
- const hints: Record<TabId, TabHint> = { design: useDesignHint(), slicing: useSlicingHint(), manufacturing: useManufacturingHint() };
+ const hints: Record<TabId, TabHint> = { design: useDesignHint(), slicing: useSlicingHint(), manufacturing: useManufacturingHint(), library: null };
  const tabRefs = useRef<Partial<Record<TabId, HTMLButtonElement | null>>>({});
  const onTabKey = (e: React.KeyboardEvent) => {
   const i = TABS.indexOf(tab), next = e.key === 'ArrowRight' ? TABS[(i + 1) % TABS.length] : e.key === 'ArrowLeft' ? TABS[(i + TABS.length - 1) % TABS.length] : e.key === 'Home' ? TABS[0] : e.key === 'End' ? TABS[TABS.length - 1] : null;
@@ -40,7 +43,7 @@ function App() {
   e.preventDefault(); setTab(next); tabRefs.current[next]?.focus();
  };
 
- return <ShellProvider value={{ tab, setTab, topbar, status }}>
+ return <ShellProvider value={{ tab, setTab, topbar, status, libraryTarget, setLibraryTarget }}>
   <div className="app" data-tab={tab}>
    <header className="topbar">
     <a className="brand" href="#design" onClick={e => { e.preventDefault(); setTab('design'); }} aria-label="Slotly by Mengxi He">

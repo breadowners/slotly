@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createServer, type IncomingMessage } from 'node:http';
+import { createServer, request, type IncomingMessage } from 'node:http';
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { strFromU8, unzipSync } from 'fflate';
 import { deflateSync } from 'node:zlib';
 import { advancedValueError, encodePng, extentProblems, injectThumbnails, plateThumbnail, gcodeFilename, isAdvancedKey, mergePreset, missingParts, modelFootprints, placementErrors, parseBedShape, parseDuration, parseGcodeStats, parseIni, plateOffset, serializeIni, translateBuildItems, validateAdvanced, validateOverrides } from './profiles';
+import { loginId } from './access';
 import { createSlicerBridge, findPrusaSlicer, guard, type SliceResponse, type SlicerStatus } from './slicer-bridge';
 import { defaults, makeTiles } from '../src/geometry';
 import { defaultConnection } from '../src/connections';
@@ -110,9 +111,9 @@ test('request guard: loopback peers, local Host and same-origin only', () => {
  assert.doesNotThrow(() => guard(req('::ffff:127.0.0.1', { host: '127.0.0.1:4173', origin: 'http://127.0.0.1:4173', 'content-type': 'application/json' }, 'POST')));
  assert.throws(() => guard(req('192.168.1.20')), /only accepts requests from this computer/);
  assert.throws(() => guard(req('127.0.0.1', { host: 'evil.example' })), /localhost/);
- assert.doesNotThrow(() => guard(req('127.0.0.1', { host: 'mac.tail25ad71.ts.net:8443', origin: 'https://mac.tail25ad71.ts.net:8443' })), 'tailscale serve keeps the tailnet name as Host');
+ assert.doesNotThrow(() => guard(req('127.0.0.1', { host: 'mac.example.ts.net:8443', origin: 'https://mac.example.ts.net:8443' })), 'tailscale serve keeps the tailnet name as Host');
  assert.throws(() => guard(req('127.0.0.1', { host: 'evil.ts.net.example' })), /localhost/);
- assert.throws(() => guard(req('100.64.0.2', { host: 'mac.tail25ad71.ts.net' })), /this computer/, 'tailnet peers only via the loopback proxy');
+ assert.throws(() => guard(req('100.64.0.2', { host: 'mac.example.ts.net' })), /this computer/, 'tailnet peers only via the loopback proxy');
  assert.throws(() => guard(req('127.0.0.1', { origin: 'https://evil.example' })), /Cross-origin/);
  assert.throws(() => guard(req('127.0.0.1', { origin: 'http://localhost:3000' }, 'POST')), /Cross-origin/, 'another local server is a different origin');
  assert.throws(() => guard(req('127.0.0.1', { origin: 'null' })), /Cross-origin/);
@@ -282,4 +283,106 @@ test('request shape checks and the open-in-desktop endpoint', async () => {
   assert.equal(big.status, 422); assert.match((await big.json() as { error: string }).error, /larger than this profile/);
   assert.equal(fake.runs().length, runs, 'PrusaSlicer did not run');
  } finally { await close(); bridge.cleanup(); rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('private library persists revisions, slice inputs and exact G-code across cache eviction', async () => {
+ const dir = mkdtempSync(join(tmpdir(), 'slotly-library-')), fake = fakeSlicer(dir);
+ const options = { workDir: join(dir, 'cache'), libraryDir: join(dir, 'archive'), binary: fake.bin, keepJobs: 1 };
+ const bridge = createSlicerBridge(options);
+ const { url, close } = await serve(bridge);
+ const base = url + '/api/slicer/library';
+ const project = { version: 5, settings: defaults, layouts: {}, connection: defaultConnection, printer: defaultPrinter };
+ const snapshot = { drawerId: crypto.randomUUID(), name: 'Desk', project };
+ const save = (data: unknown) => fetch(base + '/design', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) });
+ try {
+  assert.equal((await fetch(base, { headers: { Origin: 'https://other.example' } })).status, 403);
+  assert.equal((await save({ ...snapshot, project: { version: 999 } })).status, 400);
+  const a = await (await save({ ...snapshot, note: 'Original' })).json();
+  const first = await bridge.slice({ ...plateBody(), snapshot, version: 1 });
+  const original = await (await fetch(url + '/api/slicer/gcode/' + first.jobId)).arrayBuffer();
+  const second = await bridge.slice({ ...plateBody(), snapshot, version: 1 });
+  assert.equal(second.version, 2);
+  assert.equal(bridge.jobs.has(first.jobId), false);
+  assert.deepEqual(await (await fetch(base + '/' + first.jobId + '/gcode')).arrayBuffer(), original);
+  const model = await (await fetch(base + '/' + first.jobId + '/3mf')).arrayBuffer();
+  assert.ok(unzipSync(new Uint8Array(model))['3D/3dmodel.model']);
+  await save({ ...snapshot, project: { ...project, color: '#000000' } });
+  const library = await (await fetch(base)).json();
+  assert.equal(library.designs.length, 2);
+  assert.equal(library.designs[0].revision, 2);
+  assert.equal(library.designs[1].note, 'Original');
+  assert.equal(library.slices[0].designId, a.id);
+  assert.equal(library.slices[1].designId, a.id);
+  bridge.cleanup();
+  const restored = createSlicerBridge(options);
+  const server = await serve(restored);
+  try {
+   assert.equal(restored.jobs.size, 0);
+   assert.deepEqual(await (await fetch(server.url + '/api/slicer/library')).json(), library);
+  } finally { await server.close(); restored.cleanup(); }
+ } finally { await close(); rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('private libraries isolate revisions, print history, plate files and cache across logins and restarts', async t => {
+ const configured = process.env.SLOTLY_OWNER_LOGIN;
+ delete process.env.SLOTLY_OWNER_LOGIN;
+ t.after(() => { if (configured !== undefined) process.env.SLOTLY_OWNER_LOGIN = configured; });
+ const dir = mkdtempSync(join(tmpdir(), 'slotly-accounts-'));
+ const options = { libraryDir: dir, workDir: join(dir, 'cache'), binary: fakeSlicer(dir).bin };
+ const owner = 'owner@example.test', guest = 'guest@example.test', other = 'other@example.test';
+ const host = 'slotly.example.ts.net';
+ const empty = { designs: [], slices: [], prints: [] };
+ let bridge = createSlicerBridge(options), server = await serve(bridge);
+ function call(login: string | null, route: string, data?: unknown, method = data ? 'POST' : 'GET') {
+  const headers: Record<string, string> = { host, origin: 'https://' + host, 'content-type': 'application/json' };
+  if (login) headers['tailscale-user-login'] = login;
+  return new Promise<Response>((resolve, reject) => {
+   const req = request(server.url + '/api/slicer/' + route, { headers, method }, res => {
+    const chunks: Buffer[] = [];
+    res.on('data', chunk => chunks.push(chunk));
+    res.on('end', () => resolve(new Response(Buffer.concat(chunks), { status: res.statusCode })));
+   });
+   req.on('error', reject);
+   req.end(JSON.stringify(data));
+  });
+ }
+ async function restart() {
+  await server.close(); bridge.close();
+  bridge = createSlicerBridge(options); server = await serve(bridge);
+ }
+ try {
+  const snapshot = { drawerId: crypto.randomUUID(), name: 'Desk', project: { version: 5 as const, settings: defaults, layouts: {}, connection: defaultConnection, printer: defaultPrinter } };
+  const slice = { ...plateBody(), snapshot, version: 1 };
+  const original = await bridge.slice(slice);
+  assert.deepEqual(await (await call(owner, 'library')).json(), empty, 'no first visitor ownership');
+  assert.equal((await call(null, 'library')).status, 403);
+  assert.equal((await fetch(server.url + '/api/slicer/library', { headers: { 'x-forwarded-for': '10.0.0.1' } })).status, 403);
+  writeFileSync(join(dir, 'owner.sha256'), loginId(owner));
+  await restart();
+  assert.equal((await call(owner, 'library/history', [{ printer: 'p', job: '1', path: 'private.gcode', status: 'completed', started: 1, seconds: 2 }])).status, 200);
+  const local = await (await fetch(server.url + '/api/slicer/library')).json();
+  assert.equal(local.prints.length, 1);
+  assert.deepEqual(await (await call(owner.toUpperCase(), 'library')).json(), local);
+  assert.deepEqual(await (await call(guest, 'library?account=owner')).json(), empty);
+  assert.equal((await call(guest, 'open', slice)).status, 403);
+  for (const route of ['gcode/' + original.jobId, 'library/' + original.jobId + '/3mf', 'library/' + original.jobId + '/gcode']) {
+   assert.equal((await call(guest, route)).status, 404);
+   assert.equal((await call(owner, route)).status, 200);
+  }
+  assert.equal((await call(guest, 'gcode/' + original.jobId, undefined, 'HEAD')).status, 404);
+  const saved = await (await call(guest, 'slice', { ...slice, account: 'owner' })).json();
+  assert.equal(saved.version, 1);
+  assert.notEqual(saved.jobId, original.jobId);
+  await restart();
+  const catalog = await (await call(guest, 'library')).json();
+  assert.equal(catalog.designs.length, 1);
+  assert.equal(catalog.designs[0].revision, 1);
+  assert.deepEqual(catalog.slices.map((s: { id: string }) => s.id), [saved.jobId]);
+  assert.equal((await call(guest, 'gcode/' + saved.jobId)).status, 200);
+  assert.equal((await call(owner, 'library/' + saved.jobId + '/gcode')).status, 404);
+  assert.deepEqual(await (await call(owner, 'library')).json(), local);
+  assert.deepEqual(await (await call(other, 'library')).json(), empty);
+ } finally {
+  await server.close(); bridge.close(); rmSync(dir, { recursive: true, force: true });
+ }
 });

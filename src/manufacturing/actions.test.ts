@@ -125,6 +125,21 @@ test('manufacturing workspace flows against the mock printer', async t => {
   await feed(s => s.files, f => !f!.some(x => x.path.endsWith('plate-01_0.28mm_PLA_ENDER3PRO.gcode')), 'file removed');
  });
 
+ await t.test('an archived reprint preserves current slice markers and requires the same idle printer', async () => {
+  const client = actions.liveClient(), before = jobsStore.getState(), blob = prepared().blob;
+  const id = crypto.randomUUID();
+  await actions.reprintArchive(client, id, blob);
+  await until(status, s => s.print_stats?.state === 'printing', 4000, 'archive reprint');
+  assert.ok(status().print_stats?.filename.startsWith('slotly/reprint-' + id + '-'));
+  assert.equal(jobsStore.getState(), before);
+  await assert.rejects(actions.reprintArchive(client, id, blob), /printing/);
+  await actions.cancelPrint();
+  await until(status, s => s.print_stats?.state === 'cancelled', 4000, 'cancelled');
+  await printerStore.connect(mock.url);
+  await assert.rejects(actions.reprintArchive(client, id, blob), /Printer changed/);
+  await until(() => printerStore.getState().klippy, k => k === 'ready', 4000, 'reconnected');
+ });
+
  await t.test('emergency stop shuts Klipper down; firmware restart recovers', async () => {
   await actions.emergencyStop();
   await until(() => printerStore.getState().klippy, k => k === 'shutdown', 4000, 'shutdown');

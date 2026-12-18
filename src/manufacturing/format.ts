@@ -48,7 +48,7 @@ export const dirname = (path: string) => path.includes('/') ? path.slice(0, path
 /** Extract a print version label like "v2" from a filename (e.g. `slotly-plate-01_v2_0.28mm_PLA.gcode`), or null. */
 export function fileVersion(path: string | null | undefined): string | null {
  if (!path) return null;
- const m = basename(path).match(/(?:^|[_-])v(\d+)(?:[_.-]|$)/i);
+ const m = basename(path).match(/-plate-\d+_v(\d+)_/i) || basename(path).match(/(?:^|[_-])v(\d+)(?:[_.-]|$)/i);
  return m ? `v${Number(m[1])}` : null;
 }
 
