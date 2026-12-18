@@ -3,6 +3,7 @@
  * The bridge only exists when Slotly runs locally (npm run dev / npm start); on a static host
  * every call reports `unavailable` instead of throwing at import time.
  */
+import type { Snapshot } from '../../server/library';
 import type { Settings } from '../geometry';
 import type { Connection } from '../connections';
 import type { Printer } from '../printers';
@@ -53,13 +54,13 @@ export function toBase64(bytes: Uint8Array): string {
  return btoa(s);
 }
 
-export type PlateDesign = { settings: Settings; connection: Connection; printer: Printer; openJoint?: OpenSeamJoint };
+export type PlateDesign = { snapshot?: Snapshot; settings: Settings; connection: Connection; printer: Printer; openJoint?: OpenSeamJoint };
 /** Slice one plate: builds its 3MF client-side (plate3MF) and runs PrusaSlicer with the given config. */
 export function slicePlate(plate: PrintPlate, design: PlateDesign, config: SliceConfig, opts: { name?: string; version?: number; signal?: AbortSignal } = {}): Promise<SliceResponse> {
  const body = {
   plate: toBase64(plate3MF(plate, design.settings, design.connection, design.printer, design.openJoint)), plateIndex: plate.index,
   profileId: config.profileId ?? undefined, filamentId: config.filamentId, overrides: config.overrides, advanced: config.advanced.filter(([k]) => k.trim()),
-  bed: bedFor(design.printer), name: opts.name, version: opts.version,
+  bed: bedFor(design.printer), snapshot: design.snapshot, name: opts.name, version: opts.version,
  };
  return request<SliceResponse>('/slice', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal: opts.signal });
 }
@@ -73,7 +74,7 @@ export async function slicePlateIntoStore(plate: PrintPlate, design: PlateDesign
  jobsStore.setJob(plate.index, { designHash, configHash: cfg, status: 'slicing', error: undefined, warnings: undefined });
  try {
   const r = await slicePlate(plate, design, config, opts);
-  jobsStore.setJob(plate.index, { designHash, configHash: cfg, status: 'done', jobId: r.jobId, stats: r.stats, filename: r.filename, warnings: r.warnings, error: undefined, uploaded: undefined });
+  jobsStore.setJob(plate.index, { designHash, configHash: cfg, status: 'done', version: r.version, jobId: r.jobId, stats: r.stats, filename: r.filename, warnings: r.warnings, error: undefined, uploaded: undefined });
   return r;
  } catch (e) {
   jobsStore.setJob(plate.index, { designHash, configHash: cfg, status: 'error', error: (e as Error).message });

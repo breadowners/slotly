@@ -8,7 +8,8 @@ import { PRINTERS, BED_MARGIN, PART_GAP, customPrinter, maxTileFor, printerError
 import { parseProject } from '../project';
 import { planDivider, planJointSeam, planSpaceDivider, type DividerPlan, type SpaceDividerPlan } from '../drag';
 import { DimField, MiniTile, NumField, Range, Stepper, fmt, mm, pad } from '../ui';
-import { COLORS, useAppState } from '../appState';
+import { COLORS, newDrawerId, useAppState } from '../appState';
+import SaveDialog from '../library/SaveDialog';
 import FinishPanel from './FinishPanel';
 import { clampFinish, finishName, finishable, fittedPreset, followFinish, resolveFinish, type FinishPreset } from '../finish';
 import { defaultOpenJoint, defaultRodConfig, divideMergedSpace, placeSpaceDividers, OPEN_JOINT_LIMITS, ROD_LIMITS, seamKey, spaceDividerCoords, spaceDividerCount, totalStackHeight, type MergedSpace, type OpenSeamJoint, type RodConfig, type RodPlacement } from '../levels';
@@ -85,7 +86,7 @@ export default function DesignView() {
   printer, settings, layouts, connection, color, openSeams, excluded, openJoint, upperLevels, rodConfig, activeLevel, setActiveLevel,
   setSettings, setLayouts, setConnection, setOpenSeams, setExcluded, setOpenJoint, setUpperLevels, setRodConfig, setColor,
   setLevelLayout, setLevelLayoutsAll, toggleLevelSeam, addLevel, removeLevel, updateUpperLevel, toggleUpperModule,
-  choosePrinter, loadProject, tiles, levelTiles, levels, rods, spaces, errors: allErrors, invalid, plates, tilePlateIndex, plateFill, project, theme, notify, undo, redo, projectName, jointTestOpen, setJointTestOpen, setSliceTarget,
+  choosePrinter, loadProject, setDrawerId, setRevisionId, setProjectName, tiles, levelTiles, levels, rods, spaces, errors: allErrors, invalid, plates, tilePlateIndex, plateFill, project, theme, notify, undo, redo, projectName, jointTestOpen, setJointTestOpen, setSliceTarget,
  } = useAppState();
  const { setTab } = useShell();
  const jumpToPlate = (plateIndex: number) => {
@@ -95,6 +96,7 @@ export default function DesignView() {
  const active = useViewActive(), [flash, setFlash] = useState('');
  const [selectedIds, setSelectedIds] = useState<string[]>(['0-0']);
  const [selectedElement, setSelectedElement] = useState<ElementSelection | null>(null);
+ const [saveOpen, setSaveOpen] = useState(false);
  const [exportOpen, setExportOpen] = useState(false), [helpOpen, setHelpOpen] = useState(false), [exportScope, setExportScope] = useState('all');
  const input = useRef<HTMLInputElement>(null);
 
@@ -148,7 +150,7 @@ export default function DesignView() {
  useEffect(() => { if (!exportOpen && !helpOpen) return; const listener = (e: KeyboardEvent) => { if (e.key === 'Escape') { setExportOpen(false); setHelpOpen(false); } }; window.addEventListener('keydown', listener); return () => window.removeEventListener('keydown', listener); }, [exportOpen, helpOpen]);
  useEffect(() => { if (!flash) return; const timer = setTimeout(() => setFlash(''), 6000); return () => clearTimeout(timer); }, [flash]);
  useEffect(() => {
-  if (!active || exportOpen || helpOpen || jointTestOpen) return;
+  if (!active || saveOpen || exportOpen || helpOpen || jointTestOpen) return;
   const onKey = (e: KeyboardEvent) => {
    if (!(e.metaKey || e.ctrlKey) || e.altKey) return;
    const k = e.key.toLowerCase();
@@ -162,7 +164,7 @@ export default function DesignView() {
   };
   window.addEventListener('keydown', onKey, { capture: true });
   return () => window.removeEventListener('keydown', onKey, { capture: true });
- }, [active, exportOpen, helpOpen, jointTestOpen, undo, redo]);
+ }, [active, saveOpen, exportOpen, helpOpen, jointTestOpen, undo, redo]);
 
  const finishRef = useRef(settings); if (finishable(settings)) finishRef.current = settings;
  const update = (key: keyof Settings, value: number) => {
@@ -324,7 +326,7 @@ export default function DesignView() {
   else notify('Click a wall, divider, or floor in 3D first to delete it.');
  };
  useEffect(() => {
-  if (!active || exportOpen || helpOpen || jointTestOpen) return;
+  if (!active || saveOpen || exportOpen || helpOpen || jointTestOpen) return;
   const onKey = (e: KeyboardEvent) => {
    if (e.metaKey || e.ctrlKey || e.altKey) return;
    if (e.key === 'Escape' && liveSelectedElement) {
@@ -340,7 +342,7 @@ export default function DesignView() {
   };
   window.addEventListener('keydown', onKey);
   return () => window.removeEventListener('keydown', onKey);
- }, [active, exportOpen, helpOpen, jointTestOpen, liveSelectedElement]);
+ }, [active, saveOpen, exportOpen, helpOpen, jointTestOpen, liveSelectedElement]);
  const setLayout = (next: Layout) => {
   if (!current) return;
   if (!activeSpace) { setLevelLayout(activeLevel, current.id, next); return; }
@@ -613,8 +615,9 @@ export default function DesignView() {
  };
 
  const saveProject = () => { download(JSON.stringify(project, null, 2), `${projectName.trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'my-drawer'}.slotly.json`, 'application/json'); notify('Project saved.'); };
- const importProject = async (file: File) => { try { loadProject(parseProject(JSON.parse(await file.text()))); setSelectedIds(['0-0']); setSelectedElement(null); notify('Project opened.'); } catch { notify('Could not open this file. Choose a valid Slotly project.', 'error'); } };
+ const importProject = async (file: File) => { try { loadProject(parseProject(JSON.parse(await file.text())), { drawerId: newDrawerId(), name: file.name.replace(/(\.slotly)?\.json$/i, '').slice(0, 40) || 'Untitled' }); setSelectedIds(['0-0']); setSelectedElement(null); notify('Project opened.'); } catch { notify('Could not open this file. Choose a valid Slotly project.', 'error'); } };
  const startFresh = () => {
+  setDrawerId(newDrawerId()); setRevisionId(undefined); setProjectName('Untitled');
   setSettings(printerErrors(printer).length ? defaults : { ...defaults, maxTile: tileLimit });
   setLayouts({}); setConnection(defaultConnection);
   setOpenSeams([]); setExcluded([]); setOpenJoint(defaultOpenJoint);
@@ -692,7 +695,7 @@ export default function DesignView() {
     <button className="btn ghost" title="Quick guide" onClick={() => setHelpOpen(true)}>Guide</button>
     <button className="btn ghost" title="Open project" onClick={() => input.current?.click()}>Open</button>
     <input type="file" ref={input} hidden accept=".json" onChange={e => { const f = e.target.files?.[0]; if (f) void importProject(f); e.target.value = ''; }} />
-    <button className="btn secondary" title="Save project" onClick={saveProject} disabled={invalid}>Save</button>
+    <button className="btn secondary" title="Save project" onClick={() => setSaveOpen(true)} disabled={invalid}>Save</button>
     <button className="btn secondary" title="Print compact tolerance test coupons for your joints" onClick={() => setJointTestOpen(true)}>Test joints</button>
     <button className="btn primary" onClick={() => setExportOpen(true)} disabled={invalid}>Export</button>
    </nav>
@@ -1117,6 +1120,7 @@ export default function DesignView() {
    <span className="seg mono">{printer.name}</span>
   </StatusbarSlot>
 
+  {saveOpen && <SaveDialog close={() => setSaveOpen(false)} download={saveProject} />}
   {exportOpen && <div className="modal-backdrop" onClick={() => setExportOpen(false)}><section className="modal export-modal" role="dialog" aria-modal="true" aria-labelledby="export-title" onClick={e => e.stopPropagation()}>
    <header className="modal-head"><div><span className="micro">{printer.name}</span><h2 id="export-title">Export for printing</h2></div><button className="icon-btn" aria-label="Close export" onClick={() => setExportOpen(false)}>×</button></header>
    <div className="modal-body">

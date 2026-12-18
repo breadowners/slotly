@@ -3,6 +3,7 @@
  * Slicing writes it, Manufacturing reads finished results. A result is STALE when the plate's design hash
  * or the slicing config changed after it was sliced. Persisted in localStorage (memory-only where unavailable).
  */
+import { storageKey } from './session';
 import { useSyncExternalStore } from 'react';
 import type { Settings } from './geometry';
 import { resolveFinish } from './finish';
@@ -40,7 +41,7 @@ export type JobsState = { config: SliceConfig; jobs: Record<number, PlateJob>; t
 export type DesignInput = { settings: Settings; connection: Connection; printer: Printer; openJoint?: OpenSeamJoint };
 
 export const DEFAULT_SLICE_CONFIG: SliceConfig = { profileId: null, filamentId: null, overrides: {}, advanced: [] };
-const KEY = 'slotly-slicing-v1';
+const KEY = storageKey('slotly-slicing-v1');
 
 // ---------- Hashing ----------
 /** Deterministic JSON: sorted keys, numbers rounded to 1e-6, undefined dropped. */
@@ -150,6 +151,10 @@ export const jobsStore = {
   commit({ ...state, testJob });
  },
  clearTestJob() { if (!state.testJob) return; const { testJob: _drop, ...rest } = state; commit(rest); },
+ /** Another device may already have used the requested version. */
+ recordVersion(key: string, version: number) {
+  if (version > (state.versions?.[key] ?? 0)) commit({ ...state, versions: { ...state.versions, [key]: version } });
+ },
  /** Increment and persist the slice version counter for a plate key ('test' or plate index). */
  nextVersion(key: string): number {
   const cur = state.versions?.[key] ?? 0;
