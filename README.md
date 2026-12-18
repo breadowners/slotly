@@ -42,6 +42,20 @@ Store-bought drawer trays never match real furniture dimensions. Grid systems ea
 <table>
   <tr>
     <td width="50%" valign="top">
+      <img src="docs/screenshots/slice-workspace.png" alt="Slotly Slice workspace with 3D G-code toolpath preview and PrusaSlicer CLI profiles" />
+      <br />
+      <strong>02 · Slice — Local PrusaSlicer CLI &amp; 3D Toolpaths</strong><br />
+      Slice every nested plate without leaving the browser. Inspect exact 3D extrusion toolpaths, layer counts, print time, and filament cost, tweak safe quick overrides (layer height, walls, infill, brim, temps), and automatically tag each slice with a monotonic version (<code>v1</code>, <code>v2</code>, …).
+    </td>
+    <td width="50%" valign="top">
+      <img src="docs/screenshots/print-workspace.png" alt="Slotly Print workspace connected to Klipper and Moonraker with live webcam and temperatures" />
+      <br />
+      <strong>03 · Print — Direct Klipper / Moonraker Control</strong><br />
+      Upload versioned G-code over Wi-Fi, manage Moonraker's job queue, monitor live nozzle/bed temperature curves, toolhead XYZ, layer progress, and webcam feed — with built-in bed-clear confirmations and a press-and-hold <strong>E-STOP</strong>.
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
       <img src="docs/screenshots/bottomless-frame-3d.png" alt="Bottomless open-wall divider frame in 3D drawer view" />
       <br />
       <strong>Bottomless &amp; Open-Wall Material Saving</strong><br />
@@ -127,6 +141,19 @@ PRUSASLICER_PATH="/Applications/Original Prusa Drivers/PrusaSlicer.app" npm run 
 ### 3. Connect Your Klipper / Moonraker Printer (Optional)
 
 Open the **Print** workspace and enter your printer's Moonraker URL (defaults to `http://mainsailos.local`, editable and saved locally). Slotly connects directly from your browser over JSON-RPC WebSocket with automatic reconnect and HTTP fallback.
+
+#### Reference Hardware Setup (Modified Ender-3 Pro)
+
+> **Using a stock printer (Marlin, Prusa, Bambu Lab, etc.)?** No hardware modifications are required to use Slotly — **Design**, **Joint Fit Test**, **2D Nesting**, **Export (3MF / STL / ZIP)**, and **Local PrusaSlicer CLI Slicing** work with any 3D printer.
+
+The wireless **Print** workspace and bundled default slicing profile were built and tested on a **modified Creality Ender-3 Pro** upgraded for Klipper over Wi-Fi:
+
+| Component | Hardware / Software | Role |
+| :--- | :--- | :--- |
+| **3D Printer** | Creality **Ender-3 Pro** *(stock Bowden extruder, hotend & thermistor)* | Prints all trays flat at `Z = 0` without supports |
+| **Upgraded Motherboard** | **BIGTREETECH SKR Mini E3 V3.0** *(32-bit, silent TMC2209 drivers)* | Replaces the stock Creality board to run **Klipper** firmware |
+| **Host Computer** | **Raspberry Pi** running **MainsailOS** *(Klipper + Moonraker + webcam)* | Drives Klipper over USB and exposes the Moonraker WebSocket/REST API |
+| **Network** | Connected to **home Wi-Fi** (`http://mainsailos.local`) | Enables completely wireless G-code upload, queueing, and live monitoring from your browser |
 
 #### Allow Slotly in `moonraker.conf`
 
