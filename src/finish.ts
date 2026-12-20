@@ -180,9 +180,11 @@ export function finishName(s: Settings, tiles: Tile[], c: Connection = defaultCo
 // ── Contour loft ──
 type Pt = [number, number];
 /** A ring prepared for offsetting: CCW base points, vertex radii, per-edge lean (1 on a leaning wall face), per-edge offset weights [lower zone, top zone]. */
-type Ring = { p: Pt[]; r: number[]; lean: number[]; w: [number[], number[]]; u: Pt[]; n: Pt[]; turn: number[]; tanHalf: number[]; complex: boolean };
+export type LoftRing = { p: Pt[]; r: number[]; lean: number[]; w: [number[], number[]]; u: Pt[]; n: Pt[]; turn: number[]; tanHalf: number[]; complex: boolean };
 /** One z-level: d = signed offset for weight 1 (+ grows the ring's region), k = which edge weights apply. */
-type Level = { z: number; d: number; k: 0 | 1 };
+export type LoftLevel = { z: number; d: number; k: 0 | 1 };
+type Ring = LoftRing;
+type Level = LoftLevel;
 const MERGE = 5e-3, GAP = 2e-3, EDGE_MERGE = 0.02;
 function cleanRing(ring: Pt[]): Pt[] {
  let p = ring.filter((q, i) => { const o = ring[(i + ring.length - 1) % ring.length]; return Math.hypot(q[0] - o[0], q[1] - o[1]) > 1e-9; });
@@ -196,12 +198,13 @@ function cleanRing(ring: Pt[]): Pt[] {
  const area = p.reduce((n, q, i) => { const o = p[(i + 1) % p.length]; return n + q[0] * o[1] - o[0] * q[1]; }, 0);
  return area < 0 ? p.reverse() : p;
 }
-function prepare(p: Pt[], r: number[], lean: number[], w: [number[], number[]]): Ring {
+export function prepareRing(p: Pt[], r: number[], lean: number[], w: [number[], number[]]): Ring {
  const m = p.length, u: Pt[] = [], n: Pt[] = [], turn: number[] = [], tanHalf: number[] = [];
  for (let i = 0; i < m; i++) { const a = p[i], b = p[(i + 1) % m], dx = b[0] - a[0], dy = b[1] - a[1], l = Math.hypot(dx, dy); u.push([dx / l, dy / l]); n.push([dy / l, -dx / l]); }
  for (let i = 0; i < m; i++) { const a = u[(i + m - 1) % m], b = u[i], t = Math.atan2(a[0] * b[1] - a[1] * b[0], a[0] * b[0] + a[1] * b[1]); turn.push(t); tanHalf.push(Math.tan(Math.abs(t) / 2)); }
  return { p, r, lean, w, u, n, turn, tanHalf, complex: m > 4 };
 }
+const prepare = prepareRing;
 /** Arc segments for a fillet of radius r turning `angle`: chord tolerance, facets ≤ MAX_FACET (45° below nozzle resolution), at most 24 per 90°. */
 export function arcSegments(r: number, angle: number): number {
  const a = Math.abs(angle);
@@ -227,12 +230,16 @@ function corners(R: Ring, lv: Level, a: number, k: number[]): Corners {
 function corner(R: Ring, lv: Level, a: number, k: number[], i: number): { V: Pt; r: number; t: number; q: number } {
  const m = R.p.length, j = (i + m - 1) % m, d0 = lv.d * R.w[lv.k][j], d1 = lv.d * R.w[lv.k][i], o0 = d0 - a * R.lean[j], o1 = d1 - a * R.lean[i], u0 = R.u[j], u1 = R.u[i], n0 = R.n[j], n1 = R.n[i], P = R.p[i];
  const ax = P[0] + o0 * n0[0], ay = P[1] + o0 * n0[1], bx = P[0] + o1 * n1[0], by = P[1] + o1 * n1[1];
- const s = ((bx - ax) * u1[1] - (by - ay) * u1[0]) / (u0[0] * u1[1] - u0[1] * u1[0]);
+ const det = u0[0] * u1[1] - u0[1] * u1[0];
+ let V: Pt;
+ if (o0 === 0 && o1 === 0) V = [P[0], P[1]];
+ else if (Math.abs(det) < 1e-6) V = [P[0] + ((o0 + o1) / 2) * n0[0], P[1] + ((o0 + o1) / 2) * n0[1]];
+ else { const s = ((bx - ax) * u1[1] - (by - ay) * u1[0]) / det; V = [ax + s * u0[0], ay + s * u0[1]]; }
  // The radius changes by the offset both faces share (concentric); the leaning face's excess moves the corner with it.
  // True offset: a corner growing on its convex side rounds (radius + offset); one shrinking stays sharp (miter).
  const common = R.lean[j] !== R.lean[i] ? (R.lean[j] ? o1 : o0) : o0 * o1 > 0 ? Math.sign(o0) * Math.min(Math.abs(o0), Math.abs(o1)) : 0;
  const q = R.r[i] * k[i] + Math.sign(R.turn[i]) * common, r = Math.max(0, q);
- return { V: [ax + s * u0[0], ay + s * u0[1]], r, t: r * R.tanHalf[i], q };
+ return { V, r, t: r * R.tanHalf[i], q };
 }
 /** Every edge (or just edge `only`) keeps its direction and room for both its end fillets. */
 function budgetsOk(R: Ring, C: Corners, only?: number, margin = -1e-7): boolean {
@@ -268,7 +275,8 @@ function tessellate(R: Ring, C: Corners, N: number[]): Pt[] {
  for (let k = out.length - 1; k > 0 && out[k] !== out[0] && Math.hypot(out[k][0] - out[0][0], out[k][1] - out[0][1]) < MERGE; k--) out[k] = out[0];
  return out;
 }
-const uniq = (q: Pt[]) => q.filter((p, i) => { const o = q[(i + q.length - 1) % q.length]; return p[0] !== o[0] || p[1] !== o[1]; });
+export const uniqRing = (q: Pt[]) => q.filter((p, i) => { const o = q[(i + q.length - 1) % q.length]; return p[0] !== o[0] || p[1] !== o[1]; });
+const uniq = uniqRing;
 const segDist = (a: Pt, b: Pt, c: Pt, d: Pt) => {
  const orient = (p: Pt, q: Pt, r: Pt) => (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0]);
  const o1 = orient(a, b, c), o2 = orient(a, b, d), o3 = orient(c, d, a), o4 = orient(c, d, b);
@@ -317,7 +325,7 @@ function refine(R: Ring, levels: Level[], shift: (z: number) => number, k: numbe
  return { levels: out, C };
 }
 /** Rings for every (refined) level, or undefined when this scale/offset set does not fit the ring. */
-function loft(R: Ring, base: Level[], shift: (z: number) => number, k: number[]): { rings: Pt[][]; levels: Level[] } | undefined {
+export function loftRing(R: Ring, base: Level[], shift: (z: number) => number, k: number[]): { rings: Pt[][]; levels: Level[] } | undefined {
  const { levels, C } = refine(R, base, shift, k);
  if (!C.every(c => budgetsOk(R, c))) return;
  const N = R.p.map((_, i) => arcSegments(Math.max(...C.map(c => c.r[i])), R.turn[i]));
@@ -326,20 +334,22 @@ function loft(R: Ring, base: Level[], shift: (z: number) => number, k: number[])
  if (R.complex) for (let l = 0; l < levels.length; l++) if (profileEnd(levels, l) && !ringSimple(rings[l])) return;
  return { rings, levels };
 }
+const loft = loftRing;
 const profileEnd = (levels: Level[], l: number) => l === 0 || l === levels.length - 1 || levels[l].d === 0;
 /** loft(...) !== undefined, tessellating only the levels that are checked (the fit searches call this many times). */
-function fits(R: Ring, base: Level[], shift: (z: number) => number, k: number[]): boolean {
+export function fitsRing(R: Ring, base: Level[], shift: (z: number) => number, k: number[]): boolean {
  const { levels, C } = refine(R, base, shift, k);
  if (!C.every(c => budgetsOk(R, c))) return false;
  if (!R.complex) return true;
  const N = R.p.map((_, i) => arcSegments(Math.max(...C.map(c => c.r[i])), R.turn[i]));
  return levels.every((_, l) => !profileEnd(levels, l) || ringSimple(tessellate(R, C[l], N)));
 }
+const fits = fitsRing;
 /**
  * Per-vertex radius scales so every edge has room for both end fillets at every level. On an edge that is too short,
  * vertices without priority give way first (priority: pocket corners concentric with the module corner).
  */
-function fitRadii(R: Ring, levels: Level[], shift: (z: number) => number, prio: boolean[]): number[] {
+export function fitRingRadii(R: Ring, levels: Level[], shift: (z: number) => number, prio: boolean[]): number[] {
  const m = R.p.length, k = R.p.map(() => 1), at = levels.map(lv => shift(lv.z));
  // Edge i → i+1 keeps its direction and room for both end fillets at every level (budgetsOk for one edge, margin 1e-5).
  const edgeOk = (ks: number[], i: number) => levels.every((lv, l) => {
@@ -362,15 +372,17 @@ function fitRadii(R: Ring, levels: Level[], shift: (z: number) => number, prio: 
  }
  return k;
 }
+const fitRadii = fitRingRadii;
 /** Largest x in [0, hi] with ok(x) (ok(0) assumed), by bisection. */
-function largest(ok: (x: number) => boolean, hi: number): number {
+export function largestFit(ok: (x: number) => boolean, hi: number): number {
  if (ok(hi)) return hi;
  let lo = 0;
  for (let k = 0; k < 14; k++) { const m = (lo + hi) / 2; if (ok(m)) lo = m; else hi = m; }
  return lo;
 }
+const largest = largestFit;
 /** Edge profile levels: offset 0 at z0 to offset sign·size at z1 (quarter-round or 45° chamfer); exact end heights. */
-function profile(kind: Rim, size: number, z0: number, z1: number, sign: number, k: 0 | 1): Level[] {
+export function edgeProfile(kind: Rim, size: number, z0: number, z1: number, sign: number, k: 0 | 1): Level[] {
  const n = kind === 'chamfer' ? 1 : arcSegments(size, Math.PI / 2), out: Level[] = [];
  for (let i = 0; i <= n; i++) {
   const phi = Math.PI / 2 * i / n, d = kind === 'chamfer' ? i / n : 1 - Math.cos(phi), h = kind === 'chamfer' ? i / n : Math.sin(phi);
@@ -378,7 +390,9 @@ function profile(kind: Rim, size: number, z0: number, z1: number, sign: number, 
  }
  return out;
 }
-const sortLevels = (l: Level[]) => l.sort((a, b) => a.z - b.z).filter((v, i, a) => i === 0 || v.z - a[i - 1].z > 1e-9);
+const profile = edgeProfile;
+export const sortLoftLevels = (l: Level[]) => l.sort((a, b) => a.z - b.z).filter((v, i, a) => i === 0 || v.z - a[i - 1].z > 1e-9);
+const sortLevels = sortLoftLevels;
 /**
  * Effective finish values used by the mesher (below FINISH_EPS → 0; a full-round rim leaves RIM_LAND). A foot chamfer
  * below FINISH_RESOLUTION is not modelled: it prints as the sharp edge it is (and sub-layer foot levels would only
