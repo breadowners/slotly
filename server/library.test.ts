@@ -101,3 +101,35 @@ test('numbering belongs to a saved revision and plate, including when two revisi
  assert.equal(slice(separate).designId, second, 'a version from another drawer cannot hijack a slice');
  assert.equal(db.catalog().designs.length, 3);
 });
+
+test('gcode is stored gzip-compressed transparently and legacy uncompressed rows compact cleanly', t => {
+ const dir = mkdtempSync(join(tmpdir(), 'slotly-gzip-'));
+ const db = openLibrary(dir);
+ t.after(() => { db.close(); rmSync(dir, { recursive: true, force: true }); });
+ const gcode = Buffer.from('M83\n' + 'G1 X10.00 Y20.00 E0.0500\n'.repeat(2000));
+ const model = Buffer.from('PK\x03\x04fake-3mf-zip');
+ const stats = { printTimeSeconds: 60, printTimeText: '1m', filamentGrams: 5, filamentMm: 100, filamentCm3: 4, layers: 10, maxZ: 3 };
+ const id = crypto.randomUUID();
+ db.store({ id, filename: 'tray-plate-01_v1_0.28mm_PLA.gcode', created: 1, source: 'slice', stats }, gcode, model);
+ const entry = db.catalog().slices.find(s => s.id === id)!;
+ assert.equal(entry.size, gcode.byteLength);
+ assert.deepEqual(Buffer.from(db.file(id).bytes), gcode);
+ assert.deepEqual(Buffer.from(db.file(id, true).bytes), model);
+ const raw = new DatabaseSync(join(dir, 'library.sqlite'));
+ t.after(() => raw.close());
+ const stored = raw.prepare('SELECT gcode FROM slices WHERE id=?').get(id)!.gcode as Uint8Array;
+ assert.equal(stored[0], 0x1f); assert.equal(stored[1], 0x8b);
+ assert.ok(stored.byteLength < gcode.byteLength / 4, `expected >4x compression, got ${stored.byteLength} vs ${gcode.byteLength}`);
+
+ const legacyId = crypto.randomUUID();
+ raw.prepare('INSERT INTO slices VALUES (?,?,?,?,?)').run(
+  legacyId, 2, JSON.stringify({ id: legacyId, filename: 'legacy.gcode', created: 2, size: gcode.byteLength, source: 'printer', stats, sha256: entry.sha256, hasModel: false }), gcode, null
+ );
+ assert.deepEqual(Buffer.from(db.file(legacyId).bytes), gcode);
+ const first = db.compact();
+ assert.equal(first.compressed, 1);
+ assert.equal(first.bytesBefore, gcode.byteLength);
+ assert.ok(first.bytesAfter < gcode.byteLength / 4);
+ assert.deepEqual(Buffer.from(db.file(legacyId).bytes), gcode);
+ assert.equal(db.compact().compressed, 0);
+});
