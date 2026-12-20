@@ -4,6 +4,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { gunzipSync, gzipSync } from 'node:zlib';
 import { parseProject, serializeProject, type Project } from '../src/project.ts';
 import { parseGcodeStats, type SliceStats } from './profiles.ts';
 
@@ -19,6 +20,9 @@ export type Catalog = { designs: Revision[]; slices: Artifact[]; prints: PrintRe
 type CacheEntry = { id: string; filename: string; created: number; gcode: string };
 const invalid = (message: string) => Object.assign(new Error(message), { status: 400 });
 const digest = (data: Uint8Array) => createHash('sha256').update(data).digest('hex');
+const isGzip = (data: Uint8Array) => data.byteLength >= 2 && data[0] === 0x1f && data[1] === 0x8b;
+const packGcode = (data: Uint8Array) => isGzip(data) ? data : gzipSync(data, { level: 6 });
+const unpackGcode = (data: Uint8Array) => isGzip(data) ? gunzipSync(data) : data;
 
 export function snapshot(input: Snapshot): Snapshot {
  if (typeof input?.name !== 'string' || !input.name.trim() || input.name.length > 80 ||
@@ -131,7 +135,7 @@ export function openLibrary(directory: string) {
    const designId = design ? revision(snapshot(design), true) : undefined;
    const meta: Artifact = { ...data, size: gcode.byteLength, designId, sha256, hasModel: !!model };
    if (data.source === 'slice') { numberSlice(meta); data.filename = meta.filename; }
-   db.prepare('INSERT INTO slices VALUES (?,?,?,?,?)').run(data.id, data.created, JSON.stringify(meta), gcode, model ?? null);
+   db.prepare('INSERT INTO slices VALUES (?,?,?,?,?)').run(data.id, data.created, JSON.stringify(meta), packGcode(gcode), model ?? null);
    return data.id;
   });
  }
@@ -172,7 +176,26 @@ export function openLibrary(directory: string) {
   const row = db.prepare('SELECT meta, ' + (model ? 'model' : 'gcode') + ' AS bytes FROM slices WHERE id=?').get(id);
   if (!row?.bytes) throw Object.assign(new Error('File unavailable in this library.'), { status: 404 });
   const meta: Artifact = JSON.parse(String(row.meta));
-  return { filename: model ? meta.filename.replace(/\.gcode$/i, '.3mf') : meta.filename, bytes: row.bytes as Uint8Array };
+  const raw = row.bytes as Uint8Array;
+  return { filename: model ? meta.filename.replace(/\.gcode$/i, '.3mf') : meta.filename, bytes: model ? raw : unpackGcode(raw) };
  }
- return { catalog, history, restoreDesign, save: (data: Snapshot) => transaction(() => revision(snapshot(data), false)), store, recover, file, importFile, close: () => db.close() };
+ function compact() {
+  const ids = db.prepare("SELECT id FROM slices WHERE substr(gcode, 1, 2) != X'1F8B'").all().map(r => String(r.id));
+  const select = db.prepare('SELECT gcode FROM slices WHERE id=?');
+  const update = db.prepare('UPDATE slices SET gcode=? WHERE id=?');
+  let bytesBefore = 0, bytesAfter = 0;
+  for (const id of ids) {
+   const row = select.get(id);
+   if (!row?.gcode) continue;
+   const raw = row.gcode as Uint8Array;
+   if (isGzip(raw)) continue;
+   const packed = packGcode(raw);
+   bytesBefore += raw.byteLength;
+   bytesAfter += packed.byteLength;
+   update.run(packed, id);
+  }
+  if (ids.length) db.exec('VACUUM');
+  return { compressed: ids.length, bytesBefore, bytesAfter };
+ }
+ return { catalog, history, restoreDesign, save: (data: Snapshot) => transaction(() => revision(snapshot(data), false)), store, recover, file, importFile, compact, close: () => db.close() };
 }

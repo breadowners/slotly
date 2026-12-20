@@ -29,6 +29,7 @@
     "private": "npm run build && vite preview --host localhost --port 5199 --strictPort",
     "restore:projects": "tsx tools/restore-projects.ts",
     "import:history": "tsx tools/import-history.ts",
+    "compact:library": "tsx tools/compact-library.ts",
     "mock:printer": "node tools/mock-moonraker.mjs"
   },
   "dependencies": {
