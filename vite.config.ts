@@ -9,7 +9,7 @@ import { slicerBridge } from './server/slicer-bridge.ts';
 const printer = process.env.SLOTLY_PRINTER || 'http://mainsailos.local';
 const accountFor = createAccess();
 function stripIdentity(r: ClientRequest) {
- for (const key of r.getHeaderNames()) if (/^(authorization$|origin$|forwarded$|x-forwarded-|tailscale-|x-slotly-)/.test(key)) r.removeHeader(key);
+ for (const key of r.getHeaderNames()) if (/^(authorization$|cookie$|origin$|forwarded$|x-forwarded-|tailscale-|x-slotly-)/.test(key)) r.removeHeader(key);
 }
 const moonraker: Record<string, ProxyOptions> = {
  '/moonraker': {

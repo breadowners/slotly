@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { strFromU8, unzipSync } from 'fflate';
 import { deflateSync } from 'node:zlib';
 import { advancedValueError, encodePng, extentProblems, injectThumbnails, plateThumbnail, gcodeFilename, isAdvancedKey, mergePreset, missingParts, modelFootprints, placementErrors, parseBedShape, parseDuration, parseGcodeStats, parseIni, plateOffset, serializeIni, translateBuildItems, validateAdvanced, validateOverrides } from './profiles';
-import { createAccess, loginId } from './access';
+import { createAccess, hashPassword, loginId, SESSION_COOKIE, signSession, verifyPassword } from './access';
 import { createSlicerBridge, findPrusaSlicer, guard, type SliceResponse, type SlicerStatus } from './slicer-bridge';
 import { defaults, makeTiles } from '../src/geometry';
 import { defaultConnection } from '../src/connections';
@@ -141,6 +141,36 @@ test('trusted local reverse proxy requires allowed host, loopback peer, same-ori
  assert.throws(() => access(req('127.0.0.1', { host: 'homesrv.fritz.box', origin: 'https://evil.example', 'x-slotly-proxy-secret': secret })), /Cross-origin/);
  process.env.SLOTLY_PROXY_SECRET = 'too-short';
  assert.throws(() => access(req('127.0.0.1', { host: 'homesrv.fritz.box', 'x-slotly-proxy-secret': 'too-short' })), /localhost/);
+});
+
+test('cookie session auth requires valid signed cookie alongside proxy secret and verifies scrypt passwords', t => {
+ const prev = {
+  hosts: process.env.SLOTLY_ALLOWED_HOSTS, secret: process.env.SLOTLY_PROXY_SECRET,
+  user: process.env.SLOTLY_AUTH_USER, hash: process.env.SLOTLY_AUTH_HASH, sess: process.env.SLOTLY_SESSION_SECRET,
+ };
+ t.after(() => {
+  for (const [k, v] of [['SLOTLY_ALLOWED_HOSTS', prev.hosts], ['SLOTLY_PROXY_SECRET', prev.secret], ['SLOTLY_AUTH_USER', prev.user], ['SLOTLY_AUTH_HASH', prev.hash], ['SLOTLY_SESSION_SECRET', prev.sess]] as const) {
+   if (v === undefined) delete process.env[k]; else process.env[k] = v;
+  }
+ });
+ const hash = hashPassword('correct horse battery staple');
+ assert.equal(verifyPassword('correct horse battery staple', hash), true);
+ assert.equal(verifyPassword('wrong password', hash), false);
+ const proxySecret = 'a'.repeat(32), sessSecret = 'b'.repeat(32);
+ process.env.SLOTLY_ALLOWED_HOSTS = 'slotly.local';
+ process.env.SLOTLY_PROXY_SECRET = proxySecret;
+ process.env.SLOTLY_AUTH_USER = 'slotly';
+ process.env.SLOTLY_AUTH_HASH = hash;
+ process.env.SLOTLY_SESSION_SECRET = sessSecret;
+ const access = createAccess(join(tmpdir(), 'slotly-cookie-' + crypto.randomUUID()));
+ const req = (headers: Record<string, string>) => ({ socket: { remoteAddress: '127.0.0.1' }, headers, method: 'GET' }) as unknown as IncomingMessage;
+ assert.throws(() => access(req({ host: 'slotly.local', 'x-slotly-proxy-secret': proxySecret })), /Sign in to use Slotly/);
+ const good = signSession('slotly', sessSecret);
+ assert.equal(access(req({ host: 'slotly.local', 'x-slotly-proxy-secret': proxySecret, cookie: `${SESSION_COOKIE}=${good}` })), 'owner');
+ assert.throws(() => access(req({ host: 'slotly.local', 'x-slotly-proxy-secret': proxySecret, cookie: `${SESSION_COOKIE}=${good}x` })), /Sign in to use Slotly/);
+ const expired = signSession('slotly', sessSecret, -10);
+ assert.throws(() => access(req({ host: 'slotly.local', 'x-slotly-proxy-secret': proxySecret, cookie: `${SESSION_COOKIE}=${expired}` })), /Sign in to use Slotly/);
+ assert.equal(access(req({ host: 'localhost:5199' })), 'owner', 'Direct localhost keeps owner access');
 });
 
 test('bridge config: profile + filament preset + overrides', async () => {

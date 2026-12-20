@@ -12,10 +12,10 @@
  * Results live in a per-user cache folder (see defaultWorkDir) and survive dev-server restarts; the newest
  * `keepJobs` are kept. A client that disconnects (aborted fetch) drops its queued slice or stops PrusaSlicer.
  */
-import { createAccess, defaultLibraryDir, guardOrigin } from './access.ts';
+import { createAccess, defaultLibraryDir, guardOrigin, isProxyHostRequest, SESSION_COOKIE, SESSION_MAX_AGE, sessionAuthConfig, signSession, verifyPassword, verifyProxySecret, verifySessionCookie } from './access.ts';
 import { openLibrary, snapshot, type Snapshot } from './library.ts';
 import { execFile, spawn } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
+import { randomUUID, timingSafeEqual } from 'node:crypto';
 import { createReadStream, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs';
 import { access, mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import type { IncomingMessage, ServerResponse } from 'node:http';
@@ -118,9 +118,60 @@ export function createSlicerBridge(options: BridgeOptions = {}) {
  const workDir = options.workDir || process.env.SLOTLY_SLICER_DIR || (options.libraryDir || process.env.SLOTLY_LIBRARY_DIR ? join(directory, 'cache') : defaultWorkDir());
  const owner = createWorkspace({ ...options, workDir, libraryDir: directory });
  const guests = new Map<string, ReturnType<typeof createWorkspace>>();
+ const loginFails = new Map<string, number[]>();
+ const safeNext = (v: string | null) => v && /^\/(?!\/)/.test(v) ? v : '/';
+ const esc = (s: string) => s.replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]!));
+ const sendLogin = (res: ServerResponse, status: number, nextPath: string, error = '') => {
+  const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Sign in · Slotly</title><style>:root{color-scheme:light dark;--bg:#f6f6f4;--card:#fff;--fg:#18181b;--muted:#64748b;--border:#e4e4e7;--accent:#2563eb;--err:#dc2626}@media(prefers-color-scheme:dark){:root{--bg:#0f1115;--card:#181b22;--fg:#f4f4f5;--muted:#9ca3af;--border:#272b36;--accent:#60a5fa;--err:#f87171}}*{box-sizing:border-box}body{margin:0;min-height:100vh;display:grid;place-items:center;padding:24px;font:15px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;background:var(--bg);color:var(--fg)}form{width:100%;max-width:360px;background:var(--card);border:1px solid var(--border);border-radius:14px;padding:28px;display:grid;gap:14px}h1{margin:0;font-size:20px;letter-spacing:-.02em}p{margin:0;font-size:13px;color:var(--muted)}label{display:grid;gap:6px;font-size:13px;font-weight:500}input{font:inherit;padding:10px 12px;border-radius:8px;border:1px solid var(--border);background:transparent;color:inherit}input:focus{outline:2px solid var(--accent);outline-offset:1px}button{font:inherit;font-weight:600;padding:10px 14px;border:0;border-radius:8px;background:var(--accent);color:#fff;cursor:pointer}.err{color:var(--err);font-size:13px}</style></head><body><form method="POST" action="/auth/login"><div><h1>Slotly</h1><p>Sign in once — stays signed in for 30 days.</p></div>${error ? `<p class="err" role="alert">${esc(error)}</p>` : ''}<input type="hidden" name="next" value="${esc(nextPath)}"><label>Username<input name="username" autocomplete="username" required autofocus></label><label>Password<input type="password" name="password" autocomplete="current-password" required></label><button type="submit">Sign in</button></form></body></html>`;
+  res.writeHead(status, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'Content-Length': Buffer.byteLength(html) });
+  res.end(html);
+ };
+ async function handleSessionAuth(req: IncomingMessage, res: ServerResponse, url: URL): Promise<boolean> {
+  const cfg = sessionAuthConfig();
+  if (!cfg || !isProxyHostRequest(req)) return false;
+  if (!verifyProxySecret(req)) throw httpError(403, 'Sign in through the configured reverse proxy to use Slotly.');
+  if (url.pathname === '/auth/login') {
+   const nextPath = safeNext(url.searchParams.get('next'));
+   if (req.method === 'GET' || req.method === 'HEAD') {
+    if (verifySessionCookie(req)) { res.writeHead(303, { Location: nextPath, 'Cache-Control': 'no-store' }); res.end(); return true; }
+    sendLogin(res, 200, nextPath); return true;
+   }
+   if (req.method === 'POST') {
+    guardOrigin(req);
+    const ip = String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || '').split(',')[0].trim();
+    const now = Date.now(), recent = (loginFails.get(ip) || []).filter(t => now - t < 15 * 60_000);
+    if (recent.length >= 10) { sendLogin(res, 429, nextPath, 'Too many sign-in attempts. Try again in a few minutes.'); return true; }
+    const raw = await readForm(req);
+    const form = new URLSearchParams(raw), dest = safeNext(form.get('next'));
+    const uA = Buffer.from((form.get('username') || '').trim()), uB = Buffer.from(cfg.user);
+    const okUser = uA.length === uB.length && timingSafeEqual(uA, uB);
+    if (!okUser || !verifyPassword(form.get('password') || '', cfg.hash)) {
+     recent.push(now); loginFails.set(ip, recent);
+     sendLogin(res, 401, dest, 'Invalid username or password.'); return true;
+    }
+    loginFails.delete(ip);
+    const token = signSession(cfg.user, cfg.secret);
+    res.writeHead(303, { 'Set-Cookie': `${SESSION_COOKIE}=${token}; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=${SESSION_MAX_AGE}`, Location: dest, 'Cache-Control': 'no-store' });
+    res.end(); return true;
+   }
+  }
+  if (url.pathname === '/auth/logout' && req.method === 'POST') {
+   guardOrigin(req);
+   res.writeHead(303, { 'Set-Cookie': `${SESSION_COOKIE}=; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=0`, Location: '/auth/login', 'Cache-Control': 'no-store' });
+   res.end(); return true;
+  }
+  if (url.pathname.startsWith('/api/slicer/')) return false;
+  if (verifySessionCookie(req)) return false;
+  if (req.method === 'GET' || req.method === 'HEAD') {
+   const dest = url.pathname === '/' && !url.search ? '/auth/login' : '/auth/login?next=' + encodeURIComponent(url.pathname + url.search);
+   res.writeHead(302, { Location: dest, 'Cache-Control': 'no-store' }); res.end(); return true;
+  }
+  throw httpError(401, 'Sign in to use Slotly.');
+ }
  async function handle(req: IncomingMessage, res: ServerResponse, next: () => void) {
   try {
    const url = new URL(req.url || '/', 'http://localhost');
+   if (await handleSessionAuth(req, res, url)) return;
    if (!url.pathname.startsWith('/api/slicer/')) return next();
    if (req.method === 'OPTIONS') throw httpError(403, 'Cross-origin requests to the slicer bridge are not allowed.');
    const account = accountFor(req);
@@ -438,6 +489,14 @@ function json(res: ServerResponse, status: number, body: unknown) {
  const text = JSON.stringify(body);
  res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'Content-Length': Buffer.byteLength(text) });
  res.end(text);
+}
+function readForm(req: IncomingMessage): Promise<string> {
+ return new Promise((ok, fail) => {
+  const chunks: Buffer[] = []; let size = 0;
+  req.on('data', (c: Buffer) => { size += c.length; if (size > 4096) { fail(httpError(413, 'Request too large.')); req.destroy(); } else chunks.push(c); });
+  req.on('end', () => ok(Buffer.concat(chunks).toString('utf8')));
+  req.on('error', fail);
+ });
 }
 function readJson<T>(req: IncomingMessage): Promise<T> {
  return new Promise((ok, fail) => {
