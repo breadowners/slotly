@@ -14,15 +14,159 @@ import * as THREE from 'three';
 import polygonClipping, { type MultiPolygon, type Polygon, type Ring as ClipRing } from 'polygon-clipping';
 import { dividerPositions, type Settings, type Side, type Tile } from './geometry';
 import { defaultConnection, femaleJointPolygon, maleJointPolygon, type Connection } from './connections';
-import { cap, Soup } from './finish';
+import { cap, edgeProfile, FINISH_EPS, finishParams, fitRingRadii, fitsRing, largestFit, loftRing, prepareRing, sortLoftLevels, Soup, uniqRing, type LoftLevel, type Rim } from './finish';
 import { defaultOpenJoint, resolveSeamTeeth, wallLockMetrics, type OpenSeamJoint, type RodSocket } from './levels';
 
 type Pt = [number, number];
 type CleanPoly = { outer: Pt[]; holes: Pt[][] };
+type Box = [number, number, number, number];
 
 const Q = 1e5;
 const snap = (n: number) => Math.round(n * Q) / Q;
 const rect = (x0: number, y0: number, x1: number, y1: number): Polygon => [[[x0, y0], [x1, y0], [x1, y1], [x0, y1]]];
+const near = (a: number, b: number, tol = 0.02) => Math.abs(a - b) < tol;
+const addBox = (list: Box[], x0: number, y0: number, x1: number, y1: number, m = 0.05) => {
+ list.push([Math.min(x0, x1) - m, Math.min(y0, y1) - m, Math.max(x0, x1) + m, Math.max(y0, y1) + m]);
+};
+const inBox = (p: Pt, b: Box) => p[0] >= b[0] && p[0] <= b[2] && p[1] >= b[1] && p[1] <= b[3];
+const ptProtected = (p: Pt, boxes: Box[]) => boxes.some(b => inBox(p, b));
+const segProtected = (a: Pt, b: Pt, boxes: Box[]) => {
+ const mid: Pt = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
+ return ptProtected(mid, boxes) || (ptProtected(a, boxes) && ptProtected(b, boxes));
+};
+
+function emitStrips(pos: Soup, rings: Pt[][], levels: LoftLevel[], hole: boolean) {
+ const same = (a: Pt, b: Pt) => a === b || (a[0] === b[0] && a[1] === b[1]);
+ for (let l = 0; l < rings.length - 1; l++) {
+  const A = rings[l], B = rings[l + 1], z0 = levels[l].z, z1 = levels[l + 1].z, m = A.length;
+  for (let k = 0; k < m; k++) {
+   const k1 = (k + 1) % m, a = A[k], b = A[k1], a2 = B[k], b2 = B[k1];
+   if (!same(a, b)) {
+    if (hole) pos.tri(a[0], a[1], z0, b2[0], b2[1], z1, b[0], b[1], z0);
+    else pos.tri(a[0], a[1], z0, b[0], b[1], z0, b2[0], b2[1], z1);
+   }
+   if (!same(a2, b2)) {
+    if (hole) pos.tri(a[0], a[1], z0, a2[0], a2[1], z1, b2[0], b2[1], z1);
+    else pos.tri(a[0], a[1], z0, b2[0], b2[1], z1, a2[0], a2[1], z1);
+   }
+  }
+ }
+}
+
+type LoftResult = { rings: Pt[][]; levels: LoftLevel[]; rim: number; foot: number };
+const zeroShift = () => 0;
+
+function loftSafe(
+ ringCCW: Pt[],
+ r: number[],
+ prio: boolean[],
+ w0: number[],
+ w1: number[],
+ z0: number,
+ z1: number,
+ footReq: number,
+ rimReq: number,
+ rimKind: Rim,
+ isHole: boolean,
+): LoftResult {
+ const makeLevels = (foot: number, rim: number): LoftLevel[] => sortLoftLevels([
+  ...(foot >= FINISH_EPS ? [{ z: z0, d: isHole ? foot : -foot, k: 0 as const }, { z: z0 + foot, d: 0, k: 0 as const }] : [{ z: z0, d: 0, k: 0 as const }]),
+  ...(rim >= FINISH_EPS ? edgeProfile(rimKind, rim, z1 - rim, z1, isHole ? 1 : -1, 1) : [{ z: z1, d: 0, k: 1 as const }]),
+ ]);
+ const R = prepareRing(ringCCW, r, ringCCW.map(() => 0), [w0, w1]);
+ const tryFit = (foot: number, rim: number): LoftResult | undefined => {
+  const levels = makeLevels(foot, rim);
+  let k = fitRingRadii(R, levels, zeroShift, prio);
+  let lofted = loftRing(R, levels, zeroShift, k);
+  if (!lofted && fitsRing(R, levels, zeroShift, k.map(() => 0))) {
+   const x = largestFit(v => fitsRing(R, levels, zeroShift, k.map(c => c * v)), 1);
+   k = k.map(c => c * x);
+   lofted = loftRing(R, levels, zeroShift, k);
+  }
+  return lofted ? { ...lofted, rim, foot } : undefined;
+ };
+ const direct = tryFit(footReq, rimReq);
+ if (direct) return direct;
+ if (footReq > 0 || rimReq > 0) {
+  const zeros = r.map(() => 0);
+  const scale = largestFit(v => fitsRing(R, makeLevels(footReq * v >= FINISH_EPS ? footReq * v : 0, rimReq * v >= FINISH_EPS ? rimReq * v : 0), zeroShift, zeros), 1);
+  const f = footReq * scale >= FINISH_EPS ? footReq * scale : 0;
+  const rm = rimReq * scale >= FINISH_EPS ? rimReq * scale : 0;
+  const scaled = tryFit(f, rm);
+  if (scaled) return scaled;
+ }
+ const flat = tryFit(0, 0);
+ if (flat) return flat;
+ return { rings: [ringCCW, ringCCW], levels: [{ z: z0, d: 0, k: 0 }, { z: z1, d: 0, k: 1 }], rim: 0, foot: 0 };
+}
+
+function cornerRadii(
+ ringCCW: Pt[],
+ isHole: boolean,
+ boxes: Box[],
+ W: number,
+ L: number,
+ wall: number,
+ F: { corner: number; pocket: number },
+ outerOnly = false,
+ minConvex = 0,
+): { r: number[]; prio: boolean[] } {
+ const m = ringCCW.length;
+ const r = new Array<number>(m).fill(0);
+ const prio = new Array<boolean>(m).fill(false);
+ const concentric = Math.max(F.pocket, Math.max(0, F.corner - wall));
+ const isModuleCorner = (p: Pt) => (near(p[0], 0) || near(p[0], W)) && (near(p[1], 0) || near(p[1], L));
+ const isInnerModuleCorner = (p: Pt) => (near(p[0], wall) || near(p[0], W - wall)) && (near(p[1], wall) || near(p[1], L - wall));
+ for (let i = 0; i < m; i++) {
+  const prev = ringCCW[(i + m - 1) % m], curr = ringCCW[i], next = ringCCW[(i + 1) % m];
+  if (ptProtected(curr, boxes) || segProtected(prev, curr, boxes) || segProtected(curr, next, boxes)) continue;
+  const ux = curr[0] - prev[0], uy = curr[1] - prev[1], vx = next[0] - curr[0], vy = next[1] - curr[1];
+  const lu = Math.hypot(ux, uy), lv = Math.hypot(vx, vy);
+  if (lu < 1e-4 || lv < 1e-4) continue;
+  const turn = Math.atan2(ux * vy - uy * vx, ux * vx + uy * vy);
+  if (Math.abs(turn) < 0.25) continue;
+  if (outerOnly) {
+   if (!isHole && turn > 0 && isModuleCorner(curr) && F.corner >= minConvex) { r[i] = F.corner; prio[i] = true; }
+   continue;
+  }
+  if (!isHole) {
+   if (turn > 0) {
+    const target = isModuleCorner(curr) ? F.corner : Math.min(F.corner, wall / 2);
+    if (target >= minConvex) { r[i] = target; prio[i] = isModuleCorner(curr); }
+   } else {
+    r[i] = isInnerModuleCorner(curr) ? concentric : F.pocket;
+    prio[i] = isInnerModuleCorner(curr);
+   }
+  } else {
+   if (turn > 0) {
+    r[i] = isInnerModuleCorner(curr) ? concentric : F.pocket;
+    prio[i] = isInnerModuleCorner(curr);
+   } else {
+    r[i] = Math.min(F.pocket, wall / 2);
+   }
+  }
+ }
+ return { r, prio };
+}
+
+function round2DRing(
+ ringCCW: Pt[],
+ isHole: boolean,
+ boxes: Box[],
+ W: number,
+ L: number,
+ wall: number,
+ F: { corner: number; pocket: number },
+ outerOnly = false,
+ minConvex = 0,
+): Pt[] {
+ const { r, prio } = cornerRadii(ringCCW, isHole, boxes, W, L, wall, F, outerOnly, minConvex);
+ if (!r.some(v => v >= FINISH_EPS)) return ringCCW;
+ const zeros = ringCCW.map(() => 0);
+ const res = loftSafe(ringCCW, r, prio, zeros, zeros, 0, 1, 0, 0, 'none', isHole);
+ const out = uniqRing(res.rings[0]).map(([x, y]): Pt => [snap(x), snap(y)]);
+ return out.length >= 3 ? out : ringCCW;
+}
 
 function signedArea(r: Pt[]): number {
  let a = 0;
@@ -205,6 +349,12 @@ export function zStackTrayGeometry(
  const wallAdd: Polygon[] = [];
  const bothAdd: Polygon[] = [];
  const bothSub: Polygon[] = [];
+ const wallProtect: Box[] = [];
+ const floorProtect: Box[] = [];
+ const F = tile.testCoupon || (tile.testMarks ?? 0) > 0
+  ? { corner: 0, pocket: 0, floor: 0, rim: 0, rimKind: 'none' as Rim, foot: 0 }
+  : finishParams({ ...s, height: H, bottomless });
+ const hasFinish = F.corner > 0 || F.pocket > 0 || F.rim > 0 || F.foot > 0;
 
  // Closed outer walls (extending across `bridge` on perpendicular positive open sides so outer walls meet with exact `tol` clearance)
  const removedWalls = new Set(tile.layout.openWalls || []);
@@ -236,8 +386,14 @@ export function zStackTrayGeometry(
     const center = (span * i) / (c.count + 1);
     if (positive) {
      bothAdd.push([maleJointPolygon(center, neck, c.width, c.depth, s.gap, eps).map(([u, v]) => map(u, v))]);
+     const p0 = map(0, center - tipHalf), p1 = map(s.gap + c.depth, center + tipHalf);
+     addBox(wallProtect, p0[0], p0[1], p1[0], p1[1]);
+     addBox(floorProtect, p0[0], p0[1], p1[0], p1[1]);
     } else {
      bothSub.push([femaleJointPolygon(center, neck, c.width, c.depth, c.tolerance, eps).map(([u, v]) => map(u, v))]);
+     const p0 = map(0, center - tipHalf), p1 = map(c.depth + c.tolerance, center + tipHalf);
+     addBox(wallProtect, p0[0], p0[1], p1[0], p1[1]);
+     addBox(floorProtect, p0[0], p0[1], p1[0], p1[1]);
      // Solid wall keepout around receiver socket
      wallAdd.push(vertical
       ? rect(0, center - tipHalf - s.wall, c.depth + c.tolerance + s.wall, center + tipHalf + s.wall)
@@ -257,6 +413,13 @@ export function zStackTrayGeometry(
   const positive = side === 'right' || side === 'back';
   const span = vertical ? L : W;
   const map = (u: number, v: number): Pt => vertical ? [positive ? W + u : u, v] : [v, positive ? L + u : u];
+
+  // Protect open-seam wall terminations and floor dovetail regions from edge rounding/offsets
+  const seamU = positive ? bridge : trim;
+  const wp0 = map(seamU, 0), wp1 = map(seamU, span);
+  addBox(wallProtect, wp0[0], wp0[1], wp1[0], wp1[1]);
+  const fp0 = map(0, 0), fp1 = map(positive ? Math.max(bridge, s.gap + fDepth) : trim + fDepth + tol, span);
+  addBox(floorProtect, fp0[0], fp0[1], fp1[0], fp1[1]);
 
   // Floor bridge on positive side (or trim on negative side when s.gap < tol)
   if (positive && bridge > 1e-6) {
@@ -293,6 +456,9 @@ export function zStackTrayGeometry(
      // Flush outer half-lap leaf extending cleanly across the seam
      const [v0, v1] = vRange(0, wl.leaf);
      bothAdd.push([[map(-eps, v0), map(s.gap + wl.depth, v0), map(s.gap + wl.depth, v1), map(-eps, v1)]]);
+     const lp0 = map(0, v0), lp1 = map(s.gap + wl.depth, v1);
+     addBox(wallProtect, lp0[0], lp0[1], lp1[0], lp1[1]);
+     addBox(floorProtect, lp0[0], lp0[1], lp1[0], lp1[1]);
     } else {
      // Matching stepped inner half-lap leaf + full-wall transition bridge + flush outer recess
      const [i0, i1] = vRange(wl.leaf + tol, wl.bossThick);
@@ -301,6 +467,9 @@ export function zStackTrayGeometry(
      bothAdd.push([[map(trim, i0), map(wl.bossLen, i0), map(wl.bossLen, i1), map(trim, i1)]]);
      bothAdd.push([[map(wl.depth + tol, b0), map(wl.bossLen, b0), map(wl.bossLen, b1), map(wl.depth + tol, b1)]]);
      bothSub.push([[map(-eps, r0), map(wl.depth + tol, r0), map(wl.depth + tol, r1), map(-eps, r1)]]);
+     const lp0 = map(trim, b0), lp1 = map(wl.bossLen, b1);
+     addBox(wallProtect, lp0[0], lp0[1], lp1[0], lp1[1]);
+     addBox(floorProtect, lp0[0], lp0[1], lp1[0], lp1[1]);
     }
    }
   }
@@ -308,7 +477,11 @@ export function zStackTrayGeometry(
 
  // Corner rod bosses (full height z = 0..H)
  const sockets = tile.sockets ?? [];
- for (const sk of sockets) bothAdd.push(bossPolygon(sk, W, L));
+ for (const sk of sockets) {
+  bothAdd.push(bossPolygon(sk, W, L));
+  addBox(wallProtect, sk.x - sk.bossR, sk.y - sk.bossR, sk.x + sk.bossR, sk.y + sk.bossR, 0.1);
+  addBox(floorProtect, sk.x - sk.bossR, sk.y - sk.bossR, sk.x + sk.bossR, sk.y + sk.bossR, 0.1);
+ }
 
  // Tactile index pips on the free right outer wall (for joint tolerance test coupons)
  const marks = tile.testMarks ?? 0;
@@ -326,9 +499,42 @@ export function zStackTrayGeometry(
  if (wallMP.length && bothSub.length) wallMP = polygonClipping.difference(wallMP, ...bothSub);
 
  const P1 = extractPolys(wallMP);
+ const tanLines: number[] = [], tanTiers: number[] = [];
+ const emitTan = (q: Pt[], z: number, tier: number) => {
+  const u = uniqRing(q);
+  u.forEach((a, i) => { const b = u[(i + 1) % u.length]; tanLines.push(a[0], a[1], z, b[0], b[1], z); tanTiers.push(tier); });
+ };
+ const recordRimTan = (res: LoftResult) => {
+  if (F.rimKind !== 'fillet' || res.rim < FINISH_EPS) return;
+  const top = res.levels.findIndex(v => Math.abs(v.z - H) < 1e-9);
+  const low = res.levels.findIndex(v => Math.abs(v.z - (H - res.rim)) < 1e-9);
+  if (top >= 0) emitTan(res.rings[top], res.levels[top].z, 1);
+  if (low >= 0) emitTan(res.rings[low], res.levels[low].z, 0);
+ };
+
  if (bottomless) {
   const pos = new Soup();
   const sockSegs = 24;
+  const loftedP1 = hasFinish
+   ? P1.map(p => {
+     const wOuter = p.outer.map((a, i) => segProtected(a, p.outer[(i + 1) % p.outer.length], wallProtect) ? 0 : 1);
+     const oc = cornerRadii(p.outer, false, wallProtect, W, L, s.wall, F);
+     const outerLoft = loftSafe(p.outer, oc.r, oc.prio, wOuter, wOuter, 0, H, F.foot, F.rim, F.rimKind, false);
+     const holeLofts = p.holes.map(h => {
+      const hCCW = [...h].reverse();
+      const wHole = hCCW.map((a, i) => segProtected(a, hCCW[(i + 1) % hCCW.length], wallProtect) ? 0 : 1);
+      const hc = cornerRadii(hCCW, true, wallProtect, W, L, s.wall, F);
+      return loftSafe(hCCW, hc.r, hc.prio, hCCW.map(() => 0), wHole, 0, H, 0, F.rim, F.rimKind, true);
+     });
+     return { outer: outerLoft, holes: holeLofts };
+    })
+   : undefined;
+  const botPolys: CleanPoly[] = loftedP1
+   ? loftedP1.map(lp => ({ outer: uniqRing(lp.outer.rings[0]), holes: lp.holes.map(h => uniqRing(h.rings[0]).reverse()) }))
+   : P1;
+  const topPolys: CleanPoly[] = loftedP1
+   ? loftedP1.map(lp => ({ outer: uniqRing(lp.outer.rings[lp.outer.rings.length - 1]), holes: lp.holes.map(h => uniqRing(h.rings[h.rings.length - 1]).reverse()) }))
+   : P1;
   const botExtra = P1.map(() => [] as Pt[][]);
   const topExtra = P1.map(() => [] as Pt[][]);
   for (const sk of sockets) {
@@ -336,11 +542,11 @@ export function zStackTrayGeometry(
    const needBot = sk.bottomDepth > 0 || sk.through;
    const needTop = sk.topDepth > 0 || sk.through;
    if (needBot) {
-    const idx = P1.findIndex(p => pointInPoly([sk.x, sk.y], p));
+    const idx = botPolys.findIndex(p => pointInPoly([sk.x, sk.y], p));
     if (idx >= 0) botExtra[idx].push(holeCW);
    }
    if (needTop) {
-    const idx = P1.findIndex(p => pointInPoly([sk.x, sk.y], p));
+    const idx = topPolys.findIndex(p => pointInPoly([sk.x, sk.y], p));
     if (idx >= 0) topExtra[idx].push(holeCW);
    }
    if (sk.through) {
@@ -365,13 +571,24 @@ export function zStackTrayGeometry(
     }
    }
   }
-  P1.forEach((p, i) => cap(pos, p.outer, [...p.holes, ...botExtra[i]], 0, false));
-  extrudePolys(pos, P1, 0, H);
-  P1.forEach((p, i) => cap(pos, p.outer, [...p.holes, ...topExtra[i]], H, true));
+  botPolys.forEach((p, i) => cap(pos, p.outer, [...p.holes, ...botExtra[i]], 0, false));
+  if (loftedP1) {
+   for (const lp of loftedP1) {
+    emitStrips(pos, lp.outer.rings, lp.outer.levels, false);
+    recordRimTan(lp.outer);
+    for (const h of lp.holes) {
+     emitStrips(pos, h.rings, h.levels, true);
+     recordRimTan(h);
+    }
+   }
+  } else {
+   extrudePolys(pos, P1, 0, H);
+  }
+  topPolys.forEach((p, i) => cap(pos, p.outer, [...p.holes, ...topExtra[i]], H, true));
   const geometry = new THREE.BufferGeometry();
   geometry.setAttribute('position', new THREE.BufferAttribute(pos.done(), 3));
-  geometry.userData.tangentEdges = new Float32Array(0);
-  geometry.userData.tangentTiers = new Uint8Array(0);
+  geometry.userData.tangentEdges = new Float32Array(tanLines);
+  geometry.userData.tangentTiers = new Uint8Array(tanTiers);
   return geometry;
  }
 
@@ -379,35 +596,89 @@ export function zStackTrayGeometry(
  let floorMP: MultiPolygon = polygonClipping.union(floorParts[0], ...floorParts.slice(1));
  const allFloorSub = [...floorSub, ...bothSub];
  if (allFloorSub.length) floorMP = polygonClipping.difference(floorMP, ...allFloorSub);
+ if (hasFinish && (F.corner > 0 || F.pocket > 0)) {
+  const minConvexWall = F.rim > 0 ? F.rim + 0.08 : 0;
+  const minConvexFloor = F.foot > 0 ? Math.min(F.foot, base) + 0.08 : 0;
+  const wallRounded = P1.map(p => [
+   round2DRing(p.outer, false, wallProtect, W, L, s.wall, F, false, minConvexWall),
+   ...p.holes.map(h => round2DRing([...h].reverse(), true, wallProtect, W, L, s.wall, F, false, 0).reverse()),
+  ] as Polygon);
+  if (wallRounded.length) wallMP = polygonClipping.union(wallRounded[0], ...wallRounded.slice(1));
+  const floorRounded = extractPolys(floorMP).map(p => [
+   round2DRing(p.outer, false, floorProtect, W, L, s.wall, F, true, minConvexFloor),
+   ...p.holes,
+  ] as Polygon);
+  if (floorRounded.length) floorMP = polygonClipping.union(floorRounded[0], ...floorRounded.slice(1));
+ }
  // Guarantee P_1 ⊆ P_0 (re-union wallMP into floorMP so no wall ever overhangs floor)
  if (wallMP.length) floorMP = polygonClipping.union(floorMP, wallMP);
 
  const exposedMP: MultiPolygon = wallMP.length ? polygonClipping.difference(floorMP, wallMP) : floorMP;
 
  const P0 = extractPolys(floorMP);
+ const P1F = extractPolys(wallMP);
  const exposed = extractPolys(exposedMP);
 
- // Harmonize vertices across P0, P1, and exposed at z = base so zero T-junctions exist anywhere
- harmonize(P0, P1, exposed);
+ // Harmonize vertices across P0, P1F, and exposed at z = base so zero T-junctions exist anywhere
+ harmonize(P0, P1F, exposed);
 
  // ── 3. Build watertight triangle soup ──
  const pos = new Soup();
  const sockSegs = 24;
 
+ const footEff = hasFinish && F.foot >= FINISH_EPS && base > F.foot + 0.05 ? F.foot : 0;
+ const rimEff = hasFinish && F.rim >= FINISH_EPS && H - base > F.rim + 0.05 ? F.rim : 0;
+ const isPerimEdge = (a: Pt, b: Pt) =>
+  (near(a[0], 0) && near(b[0], 0)) || (near(a[0], W) && near(b[0], W)) ||
+  (near(a[1], 0) && near(b[1], 0)) || (near(a[1], L) && near(b[1], L));
+
+ const loftedP0 = footEff > 0
+  ? P0.map(p => {
+    const w0 = p.outer.map((a, i) => {
+     const b = p.outer[(i + 1) % p.outer.length];
+     return isPerimEdge(a, b) && !segProtected(a, b, floorProtect) ? 1 : 0;
+    });
+    const zeros = p.outer.map(() => 0);
+    return loftSafe(p.outer, zeros, p.outer.map(() => false), w0, zeros, 0, base, footEff, 0, 'none', false);
+   })
+  : undefined;
+
+ const loftedP1F = rimEff > 0
+  ? P1F.map(p => {
+    const wOuter = p.outer.map((a, i) => segProtected(a, p.outer[(i + 1) % p.outer.length], wallProtect) ? 0 : 1);
+    const zOuter = p.outer.map(() => 0);
+    const outerLoft = loftSafe(p.outer, zOuter, p.outer.map(() => false), zOuter, wOuter, base, H, 0, rimEff, F.rimKind, false);
+    const holeLofts = p.holes.map(h => {
+     const hCCW = [...h].reverse();
+     const wHole = hCCW.map((a, i) => segProtected(a, hCCW[(i + 1) % hCCW.length], wallProtect) ? 0 : 1);
+     const zHole = hCCW.map(() => 0);
+     return loftSafe(hCCW, zHole, hCCW.map(() => false), zHole, wHole, base, H, 0, rimEff, F.rimKind, true);
+    });
+    return { outer: outerLoft, holes: holeLofts };
+   })
+  : undefined;
+
+ const botPolysF: CleanPoly[] = loftedP0
+  ? P0.map((p, i) => ({ outer: uniqRing(loftedP0[i].rings[0]), holes: p.holes }))
+  : P0;
+ const topPolysF: CleanPoly[] = loftedP1F
+  ? loftedP1F.map(lp => ({ outer: uniqRing(lp.outer.rings[lp.outer.rings.length - 1]), holes: lp.holes.map(h => uniqRing(h.rings[h.rings.length - 1]).reverse()) }))
+  : P1F;
+
  // Prepare bottom cap holes (bottom rod sockets) and top cap holes (top rod sockets)
  const botExtra = P0.map(() => [] as Pt[][]);
- const topExtra = P1.map(() => [] as Pt[][]);
+ const topExtra = P1F.map(() => [] as Pt[][]);
 
  for (const sk of sockets) {
   const holeCW = circleRing(sk.x, sk.y, sk.holeR, sockSegs, false);
   const needBot = sk.bottomDepth > 0 || sk.through;
   const needTop = sk.topDepth > 0 || sk.through;
   if (needBot) {
-   const idx = P0.findIndex(p => pointInPoly([sk.x, sk.y], p));
+   const idx = botPolysF.findIndex(p => pointInPoly([sk.x, sk.y], p));
    if (idx >= 0) botExtra[idx].push(holeCW);
   }
   if (needTop) {
-   const idx = P1.findIndex(p => pointInPoly([sk.x, sk.y], p));
+   const idx = topPolysF.findIndex(p => pointInPoly([sk.x, sk.y], p));
    if (idx >= 0) topExtra[idx].push(holeCW);
   }
   if (sk.through) {
@@ -437,19 +708,37 @@ export function zStackTrayGeometry(
  }
 
  // Bottom cap (z = 0, normal -Z)
- P0.forEach((p, i) => cap(pos, p.outer, [...p.holes, ...botExtra[i]], 0, false));
+ botPolysF.forEach((p, i) => cap(pos, p.outer, [...p.holes, ...botExtra[i]], 0, false));
  // Slab 0 side walls (z = 0..base)
- extrudePolys(pos, P0, 0, base);
+ if (loftedP0) {
+  P0.forEach((p, i) => {
+   emitStrips(pos, loftedP0[i].rings, loftedP0[i].levels, false);
+   for (const h of p.holes) extrudeRing(pos, h, 0, base);
+  });
+ } else {
+  extrudePolys(pos, P0, 0, base);
+ }
  // Exposed floor cap at z = base (normal +Z)
  for (const p of exposed) cap(pos, p.outer, p.holes, base, true);
  // Slab 1 side walls (z = base..H)
- extrudePolys(pos, P1, base, H);
+ if (loftedP1F) {
+  for (const lp of loftedP1F) {
+   emitStrips(pos, lp.outer.rings, lp.outer.levels, false);
+   recordRimTan(lp.outer);
+   for (const h of lp.holes) {
+    emitStrips(pos, h.rings, h.levels, true);
+    recordRimTan(h);
+   }
+  }
+ } else {
+  extrudePolys(pos, P1F, base, H);
+ }
  // Top wall cap (z = H, normal +Z)
- P1.forEach((p, i) => cap(pos, p.outer, [...p.holes, ...topExtra[i]], H, true));
+ topPolysF.forEach((p, i) => cap(pos, p.outer, [...p.holes, ...topExtra[i]], H, true));
 
  const geometry = new THREE.BufferGeometry();
  geometry.setAttribute('position', new THREE.BufferAttribute(pos.done(), 3));
- geometry.userData.tangentEdges = new Float32Array(0);
- geometry.userData.tangentTiers = new Uint8Array(0);
+ geometry.userData.tangentEdges = new Float32Array(tanLines);
+ geometry.userData.tangentTiers = new Uint8Array(tanTiers);
  return geometry;
 }

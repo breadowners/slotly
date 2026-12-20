@@ -707,3 +707,78 @@ test('per-cell element deletion: removing individual floors and outer walls stay
  assert.throws(() => parseProject({ ...saved, layouts: { '0-0': { columns: 1, rows: 1, openWalls: ['top'] } } }));
  assert.throws(() => parseProject({ ...saved, layouts: { '0-0': { columns: 1, rows: 1, bottomless: 'yes' } } }));
 });
+
+test('edge finishes apply cleanly to open-wall, bottomless, open-seam and socket tiles while keeping coupons sharp', () => {
+ const base = { ...defaults, width: 420, length: 300, height: 47.3, wall: 2, base: 1.6, maxTile: 180 };
+ const drawer02Layouts = {
+  '0-0': { columns: 2, rows: 2, split: 50, bottomless: true, openWalls: ['front' as const, 'left' as const] },
+  '0-1': { columns: 1, rows: 2, split: 50, bottomless: true, openWalls: ['front' as const] },
+  '0-2': { columns: 1, rows: 1, split: 50, bottomless: true, openWalls: ['front' as const, 'right' as const] },
+  '1-0': { columns: 1, rows: 1, bottomless: true, openWalls: ['back' as const, 'left' as const] },
+  '1-1': { columns: 1, rows: 1, bottomless: true, openWalls: ['back' as const] },
+  '1-2': { columns: 1, rows: 1, split: 50, bottomless: true, openWalls: ['back' as const, 'right' as const] },
+ };
+ const sharpCounts = new Map<string, number>();
+ const hasIntermediateZ = (g: THREE.BufferGeometry, lo: number, hi: number) => {
+  const p = g.getAttribute('position');
+  for (let i = 0; i < p.count; i++) { const z = p.getZ(i); if (z > lo + 1e-3 && z < hi - 1e-3) return true; }
+  return false;
+ };
+ for (const preset of ['sharp', 'machined', 'standard', 'soft'] as const) {
+  const s = { ...base, finish: finishPreset(preset, base) };
+  const built = buildLevels(s, drawer02Layouts, defaultConnection, defaultPrinter);
+  assert.deepEqual(built.errors, []);
+  for (const t of built.allTiles) {
+   const g = tileGeometry(t, s, defaultConnection, defaultOpenJoint);
+   inspect(g);
+   const count = g.getAttribute('position').count;
+   if (preset === 'sharp') {
+    sharpCounts.set(t.id, count);
+    assert.equal((g.userData.tangentEdges as Float32Array).length, 0);
+   } else {
+    assert.ok(count > sharpCounts.get(t.id)!, `${preset} adds rounded/beveled geometry on ${t.id}`);
+    if (preset === 'standard' || preset === 'soft') {
+     assert.ok((g.userData.tangentEdges as Float32Array).length > 0, `${preset} emits rim fillet tangent edges on ${t.id}`);
+     assert.ok(hasIntermediateZ(g, s.height - 2, s.height), `${preset} produces real top rim fillet vertices on ${t.id}`);
+    }
+    if (preset === 'machined' || preset === 'standard' || preset === 'soft') {
+     assert.ok(hasIntermediateZ(g, 0, 1.5), `${preset} produces real bottom foot chamfer vertices on ${t.id}`);
+    }
+   }
+   g.dispose();
+  }
+ }
+
+ // Floored open-wall + open-seam + multi-level rod-socket tiles stay watertight across all presets.
+ const upper: UpperLevel[] = [{ id: 'L2', height: 35, lift: 5, layouts: {}, openSeams: [] }];
+ const stackedBase = { ...defaults, width: 320, length: 180, drawerHeight: 100, height: 40, maxTile: 180 };
+ const stackedLayouts = { '0-0': { columns: 2, rows: 1, openWalls: ['front' as const] }, '0-1': { columns: 1, rows: 1, openWalls: ['front' as const] } };
+ for (const preset of ['sharp', 'machined', 'standard', 'soft'] as const) {
+  for (const bottomless of [false, true]) {
+   const s = { ...stackedBase, bottomless, finish: finishPreset(preset, { ...stackedBase, bottomless }) };
+   const built = buildLevels(s, stackedLayouts, defaultConnection, defaultPrinter, [seamKey('x', 0, 0)], defaultOpenJoint, upper, defaultRodConfig);
+   assert.deepEqual(built.errors, []);
+   for (const t of built.allTiles) {
+    const g = tileGeometry(t, s, defaultConnection, defaultOpenJoint);
+    inspect(g);
+    if (preset === 'standard' || preset === 'soft') {
+     assert.ok((g.userData.tangentEdges as Float32Array).length > 0, `${preset} emits rim fillet tangent edges on stacked ${t.id} (bottomless=${bottomless})`);
+    }
+    g.dispose();
+   }
+  }
+ }
+
+ // Test coupons remain sharp regardless of finish preset.
+ const softS = { ...defaults, finish: finishPreset('soft', defaults) };
+ const sharpS = { ...defaults, finish: finishPreset('sharp', defaults) };
+ const couponBuild = buildLevels(softS, {}, defaultConnection, defaultPrinter, [seamKey('x', 0, 0)], defaultOpenJoint, upper, defaultRodConfig);
+ const couponSoft = buildJointTestPlate(softS, defaultConnection, defaultOpenJoint, defaultRodConfig, defaultPrinter, couponBuild.allTiles, couponBuild.rods, DEFAULT_JOINT_TEST_CONFIG);
+ const couponSharp = buildJointTestPlate(sharpS, defaultConnection, defaultOpenJoint, defaultRodConfig, defaultPrinter, couponBuild.allTiles, couponBuild.rods, DEFAULT_JOINT_TEST_CONFIG);
+ assert.equal(couponSoft.volumeCm3, couponSharp.volumeCm3, 'Joint test coupons stay sharp');
+ const sampleCoupon = { ...couponBuild.allTiles[0], testCoupon: true };
+ const gSoftCoupon = tileGeometry(sampleCoupon, softS, defaultConnection, defaultOpenJoint);
+ const gSharpCoupon = tileGeometry(sampleCoupon, sharpS, defaultConnection, defaultOpenJoint);
+ assert.equal(gSoftCoupon.getAttribute('position').count, gSharpCoupon.getAttribute('position').count, 'testCoupon flag skips finish');
+ gSoftCoupon.dispose(); gSharpCoupon.dispose();
+});
