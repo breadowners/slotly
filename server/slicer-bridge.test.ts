@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { strFromU8, unzipSync } from 'fflate';
 import { deflateSync } from 'node:zlib';
 import { advancedValueError, encodePng, extentProblems, injectThumbnails, plateThumbnail, gcodeFilename, isAdvancedKey, mergePreset, missingParts, modelFootprints, placementErrors, parseBedShape, parseDuration, parseGcodeStats, parseIni, plateOffset, serializeIni, translateBuildItems, validateAdvanced, validateOverrides } from './profiles';
-import { loginId } from './access';
+import { createAccess, loginId } from './access';
 import { createSlicerBridge, findPrusaSlicer, guard, type SliceResponse, type SlicerStatus } from './slicer-bridge';
 import { defaults, makeTiles } from '../src/geometry';
 import { defaultConnection } from '../src/connections';
@@ -119,6 +119,28 @@ test('request guard: loopback peers, local Host and same-origin only', () => {
  assert.throws(() => guard(req('127.0.0.1', { origin: 'null' })), /Cross-origin/);
  assert.throws(() => guard(req('127.0.0.1', { 'sec-fetch-site': 'same-site' })), /Cross-site/);
  assert.throws(() => guard(req('127.0.0.1', { 'content-type': 'text/plain' }, 'POST')), /JSON/);
+});
+
+test('trusted local reverse proxy requires allowed host, loopback peer, same-origin and exact secret', t => {
+ const prevHosts = process.env.SLOTLY_ALLOWED_HOSTS, prevSecret = process.env.SLOTLY_PROXY_SECRET;
+ t.after(() => {
+  if (prevHosts === undefined) delete process.env.SLOTLY_ALLOWED_HOSTS; else process.env.SLOTLY_ALLOWED_HOSTS = prevHosts;
+  if (prevSecret === undefined) delete process.env.SLOTLY_PROXY_SECRET; else process.env.SLOTLY_PROXY_SECRET = prevSecret;
+ });
+ const secret = '0123456789abcdef0123456789abcdef';
+ process.env.SLOTLY_ALLOWED_HOSTS = 'homesrv.fritz.box, 192.168.178.53';
+ process.env.SLOTLY_PROXY_SECRET = secret;
+ const access = createAccess(join(tmpdir(), 'slotly-no-owner-' + crypto.randomUUID()));
+ const req = (remote: string, headers: Record<string, string>) => ({ socket: { remoteAddress: remote }, headers, method: 'GET' }) as unknown as IncomingMessage;
+ assert.equal(access(req('127.0.0.1', { host: 'homesrv.fritz.box', origin: 'https://homesrv.fritz.box', 'x-forwarded-for': '192.168.178.22', 'x-slotly-proxy-secret': secret })), 'owner');
+ assert.equal(access(req('::1', { host: '192.168.178.53:443', origin: 'https://192.168.178.53:443', 'x-slotly-proxy-secret': secret })), 'owner');
+ assert.throws(() => access(req('127.0.0.1', { host: 'homesrv.fritz.box' })), /reverse proxy/);
+ assert.throws(() => access(req('127.0.0.1', { host: 'homesrv.fritz.box', 'x-slotly-proxy-secret': 'wrong-secret-0123456789abcdef012' })), /reverse proxy/);
+ assert.throws(() => access(req('192.168.178.22', { host: 'homesrv.fritz.box', 'x-slotly-proxy-secret': secret })), /this computer/);
+ assert.throws(() => access(req('127.0.0.1', { host: 'other.fritz.box', 'x-slotly-proxy-secret': secret })), /localhost/);
+ assert.throws(() => access(req('127.0.0.1', { host: 'homesrv.fritz.box', origin: 'https://evil.example', 'x-slotly-proxy-secret': secret })), /Cross-origin/);
+ process.env.SLOTLY_PROXY_SECRET = 'too-short';
+ assert.throws(() => access(req('127.0.0.1', { host: 'homesrv.fritz.box', 'x-slotly-proxy-secret': 'too-short' })), /localhost/);
 });
 
 test('bridge config: profile + filament preset + overrides', async () => {
