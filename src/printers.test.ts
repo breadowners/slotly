@@ -5,7 +5,7 @@ import { defaults, makeTiles, validate } from './geometry';
 import { defaultConnection, connectionErrors, moduleFootprint, MAX_MODULES, axisLimits } from './connections';
 import { bedFor, packPlates, planPlates, plate3MF, plateSVG, printPack, printPackName, type Bed, type PrintPart } from './printing';
 import { PRINTERS, bedLimits, defaultPrinter, customPrinter, maxTileFor, parsePrinter, printerErrors } from './printers';
-import { PROJECT_VERSION, parseProject, serializeProject } from './project';
+import { LATEST_PROJECT_VERSION, PROJECT_VERSION, parseProject, serializeProject } from './project';
 const xl=PRINTERS.find(p=>p.id==='prusaxl')!,mk4s=PRINTERS.find(p=>p.id==='prusamk4s')!;
 
 test('printer presets have sensible build volumes and derived tile limits',()=>{
@@ -88,7 +88,7 @@ test('version 1 projects load with the default printer and version 2 keeps the p
  const saved=JSON.parse(JSON.stringify(serializeProject({settings:tall,layouts:{'0-0':{columns:12,rows:1,split:50}},connection:defaultConnection,color:'#e8e4d6',printer:xl})));
  assert.equal(saved.version,PROJECT_VERSION);const v2=parseProject({...saved,version:2});assert.equal(v2.printer.id,'prusaxl');assert.equal(v2.layouts['0-0'].columns,12);
  const custom=parseProject({...saved,printer:customPrinter(400,300,500)});assert.equal(custom.printer.width,400);
- for(const bad of [{...saved,version:PROJECT_VERSION+1},{...saved,printer:{id:'unknown'}},{...saved,printer:customPrinter(30,300,300)},{...saved,layouts:{'0-0':{columns:0,rows:1,split:50}}},{...saved,layouts:{'0-0':{columns:2,rows:1,split:100}}},{...saved,layouts:{'0-0':{columns:1.5,rows:1,split:50}}},{...saved,settings:{...tall,height:400}},null,'text'])assert.throws(()=>parseProject(bad));
+ for(const bad of [{...saved,version:LATEST_PROJECT_VERSION+1},{...saved,printer:{id:'unknown'}},{...saved,printer:customPrinter(30,300,300)},{...saved,layouts:{'0-0':{columns:0,rows:1,split:50}}},{...saved,layouts:{'0-0':{columns:2,rows:1,split:100}}},{...saved,layouts:{'0-0':{columns:1.5,rows:1,split:50}}},{...saved,settings:{...tall,height:400}},null,'text'])assert.throws(()=>parseProject(bad));
 });
 test('exports name the selected printer and its build volume',()=>{
  const s={...defaults,drawerHeight:400,height:300},tiles=makeTiles(s,{},defaultConnection,xl),plates=planPlates(tiles,s,defaultConnection,xl);

@@ -5,15 +5,23 @@
  * A plan always carries a valid value to commit plus what the pointer asked for, so the view can show
  * the over-limit request without ever committing it.
  */
-import { buildLevels, validate, makeTiles, layoutIssue, dividerFractions, dividerRange, minSpan, withDivider, flareOf, resolveZones, type Axis, type Layout, type Settings, type Tile } from './geometry';
+import { buildLevels, validate, makeTiles, layoutIssue, dividerFractions, dividerRange, minSpan, withDivider, flareOf, type Axis, type Layout, type Settings, type Tile } from './geometry';
 import { axisLimits, connectionErrors, type Connection } from './connections';
 import { BED_MARGIN, bedLimits, type Printer } from './printers';
-import { defaultOpenJoint, defaultRodConfig, openSeamErrors, placeSpaceDividers, spaceDividerCoords, type MergedSpace, type OpenSeam, type OpenSeamJoint, type RodConfig, type UpperLevel } from './levels';
+import { layerGrid, withLayerGrid, type Stack } from './stack';
+import { defaultOpenJoint, defaultRodConfig, openSeamErrors, placeSpaceDividers, spaceDividerCoords, type LevelGrid, type MergedSpace, type OpenSeam, type OpenSeamJoint, type RodConfig, type UpperLevel } from './levels';
 
 export type EditContext = {
  settings: Settings; layouts: Record<string, Layout>; connection: Connection; printer: Printer;
  openJoint?: OpenSeamJoint; openSeams?: OpenSeam[]; upperLevels?: UpperLevel[]; rodConfig?: RodConfig; excluded?: string[];
+ /** Layer being edited (absent = 0). `settings` and `layouts` above are that layer's; `base` holds Layer 1's. */
+ level?: number; base?: { settings: Settings; layouts: Record<string, Layout> };
 };
+const stackOf = (ctx: EditContext): Stack => ({
+ settings: ctx.base?.settings ?? ctx.settings, layouts: ctx.base?.layouts ?? ctx.layouts, connection: ctx.connection, printer: ctx.printer,
+ openSeams: ctx.openSeams ?? [], excluded: ctx.excluded ?? [], groups: [], openJoint: ctx.openJoint ?? defaultOpenJoint, upperLevels: ctx.upperLevels ?? [], rodConfig: ctx.rodConfig ?? defaultRodConfig,
+});
+const stackIssue = (d: Stack): string | undefined => buildLevels(d.settings, d.layouts, d.connection, d.printer, d.openSeams, d.openJoint, d.upperLevels, d.rodConfig, d.excluded).errors[0];
 export type LimitKind = 'bed' | 'tile' | 'min' | 'fit';
 /** The binding limit of a drag: `at` is the closest valid value (seam: offset in mm from the start; divider: fraction). `side` is the span that hit it (0 before the handle, 1 after). */
 export type Limit = { kind: LimitKind; side: 0 | 1; label: string; message: string; at: number; max?: number };
@@ -113,7 +121,7 @@ export function planSeam(ctx: EditContext, axis: Axis, index: number, start: num
  * pieces joined by open-seam floor dovetails + vertical wall-end locks.
  */
 export function planZoneSeam(ctx: EditContext, axis: Axis, index: number, start: number[], delta: number): SeamPlan {
- const { settings: s, layouts, connection: c, printer: p, openJoint = defaultOpenJoint, openSeams = [], upperLevels = [], rodConfig = defaultRodConfig, excluded = [] } = ctx;
+ const stack = stackOf(ctx), level = ctx.level ?? 0;
  const a = start[index], b = start[index + 1], requested: [number, number] = [a + delta, b - delta];
  const minHi = b - MIN_MODULE, minLo = MIN_MODULE - a;
  const sizesAt = (d: number) => start.map((v, i) => i === index ? a + d : i === index + 1 ? b - d : v);
@@ -128,12 +136,9 @@ export function planZoneSeam(ctx: EditContext, axis: Axis, index: number, start:
  }
 
  const zoneKey = axis === 'x' ? 'zoneWidths' : 'zoneLengths';
- const colKey = axis === 'x' ? 'columnWidths' : 'rowLengths';
  const issueAt = (x: number): string | undefined => {
-  const sizes = sizesAt(x);
-  const rz = resolveZones({ ...s, [zoneKey]: sizes, [colKey]: undefined }, c, p, openJoint, openSeams.length > 0);
-  const testS: Settings = { ...s, ...(rz.hasAutoSplit && (s.flare ?? 0) > 0 ? { flare: 0 } : {}), [zoneKey]: sizes, [colKey]: undefined };
-  return buildLevels(testS, layouts, c, p, openSeams, openJoint, upperLevels, rodConfig, excluded).errors[0];
+  const next = withLayerGrid(stack, level, { [zoneKey]: sizesAt(x) });
+  return stackIssue((next.settings.flare ?? 0) > 0 && layerGrid(next, level).rz.hasAutoSplit ? { ...next, settings: { ...next.settings, flare: 0 } } : next);
  };
  const fits = (x: number) => !issueAt(x);
  if (!fits(d)) {
@@ -147,7 +152,7 @@ export function planZoneSeam(ctx: EditContext, axis: Axis, index: number, start:
  }
 
  const committed = sizesAt(d);
- const rz = resolveZones({ ...s, [zoneKey]: committed, [colKey]: undefined }, c, p, openJoint, openSeams.length > 0);
+ const { rz } = layerGrid(withLayerGrid(stack, level, { [zoneKey]: committed }), level);
  const pcs = axis === 'x' ? rz.piecesX : rz.piecesY;
  const notes: [string | undefined, string | undefined] = [
   pcs[index] > 1 ? `auto-tiled · ${pcs[index]} pcs` : undefined,
@@ -174,11 +179,11 @@ export function planJointSeam(
  startPieces: number[],
  delta: number,
 ): JointSeamPlan {
- const { settings: s, layouts, connection: c, printer: p, openJoint = defaultOpenJoint, openSeams = [], upperLevels = [], rodConfig = defaultRodConfig, excluded = [] } = ctx;
+ const { connection: c, printer: p, openJoint = defaultOpenJoint } = ctx, stack = stackOf(ctx), level = ctx.level ?? 0;
+ const { frame, rz: rz0 } = layerGrid(stack, level), s = frame.settings;
  const limAxis = axisLimits(s, p, c)[axis], source = limitSource(s, c, p, axis);
  const closedExt = c.type !== 'none' ? c.depth + s.gap : 0;
  const openExt = openJoint.floorDepth + s.gap;
- const rz0 = resolveZones(s, c, p, openJoint, openSeams.length > 0);
  const zoneCount = (axis === 'x' ? rz0.zonesX : rz0.zonesY).length;
  const k = startPieces.length;
  const maxA = limAxis - openExt;
@@ -218,8 +223,7 @@ export function planJointSeam(
  const key = `${axis}:${zoneIndex}`;
  const issueAt = (x: number): string | undefined => {
   const fr = fractionsOf(piecesAt(x));
-  const nextS: Settings = { ...s, jointSplits: { ...(s.jointSplits || {}), [key]: fr } };
-  return buildLevels(nextS, layouts, c, p, openSeams, openJoint, upperLevels, rodConfig, excluded).errors[0];
+  return stackIssue(withLayerGrid(stack, level, { jointSplits: { ...(s.jointSplits || {}), [key]: fr } }));
  };
  const fits = (x: number) => !issueAt(x);
  if (!fits(d)) {
@@ -234,6 +238,41 @@ export function planJointSeam(
 
  const committed = piecesAt(d);
  return { sizes: committed, fractions: fractionsOf(committed), requested, errors, limit, marks };
+}
+
+export type EdgePlan = {
+ /** Footprint change to commit: always valid. */ grid: Pick<LevelGrid, 'width' | 'length' | 'x' | 'y'>;
+ /** Committed footprint along the axis, drawer mm. */ span: [number, number];
+ /** Drawer coordinate the pointer asks for. */ requested: number;
+ errors: [string | undefined, string | undefined]; limit?: Limit; marks: Mark[];
+};
+/** Resize a stacked layer by dragging its low (0) or high (1) outer edge by `delta` mm; its columns or rows scale with it. */
+export function planLayerEdge(ctx: EditContext, axis: Axis, side: 0 | 1, delta: number): EdgePlan {
+ const stack = stackOf(ctx), level = ctx.level ?? 0, { frame, rz } = layerGrid(stack, level), isX = axis === 'x', { clearance, gap } = frame.settings;
+ const full = (isX ? stack.settings.width : stack.settings.length) - 2 * clearance, from = isX ? frame.dx : frame.dy, to = from + (isX ? frame.width : frame.length);
+ const count = (isX ? rz.zonesX : rz.zonesY).length, least = Math.min(to - from, count * MIN_MODULE + (count - 1) * gap);
+ const start = side ? to : from, lo = side ? from + least : 0, hi = side ? full : to - least, want = start + delta;
+ const spanAt = (at: number): [number, number] => side ? [from, at] : [at, to];
+ const gridAt = (at: number): EdgePlan['grid'] => {
+  const [u0, u1] = spanAt(at), whole = u0 < 1e-6 && u1 > full - 1e-6, size = whole ? undefined : u1 - u0, pos = u0 < 1e-6 ? undefined : u0;
+  return isX ? { width: size, x: pos } : { length: size, y: pos };
+ };
+ let at = Math.min(hi, Math.max(lo, want)), limit: Limit | undefined;
+ const errors: EdgePlan['errors'] = [undefined, undefined], marks: Mark[] = [], name = `Layer ${level + 1}`;
+ // Reaching the drawer's edge is the normal way to end a drag, not an error.
+ if (side ? want < lo - EPS : want > hi + EPS) {
+  errors[0] = `BELOW MIN ${n1(least)} mm`; marks.push({ at: at - start, kind: 'min', label: `MIN ${n1(least)} mm` });
+  limit = { kind: 'min', side, at: at - start, label: errors[0], message: `${name} stopped at ${n1(least)} mm: each of its ${count} ${isX ? 'columns' : 'rows'} needs ${MIN_MODULE} mm. Use fewer to go smaller.` };
+ }
+ const issueAt = (v: number) => stackIssue(withLayerGrid(stack, level, gridAt(v))), fits = (v: number) => !issueAt(v);
+ if (!fits(at)) {
+  const far = at; at = fits(start) ? backOff(fits, start, at) : start;
+  const message = issueAt(at + Math.sign(far - at) * 0.02) || issueAt(far) || 'Does not fit.';
+  errors[0] = fitLabel(message); marks.push({ at: at - start, kind: 'fit', label: 'FIT LIMIT' });
+  limit = { kind: 'fit', side, at: at - start, label: errors[0], message: `${name} stopped at ${n1(spanAt(at)[1] - spanAt(at)[0])} mm. ${message}` };
+ }
+ const [u0, u1] = spanAt(at);
+ return { grid: gridAt(at), span: [u0 + clearance, u1 + clearance], requested: want + clearance, errors, limit, marks };
 }
 
 /** Clear openings (top, inside the walls) of every compartment along the axis for these divider fractions. */

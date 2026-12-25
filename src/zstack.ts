@@ -23,6 +23,19 @@ type Box = [number, number, number, number];
 
 const Q = 1e5;
 const snap = (n: number) => Math.round(n * Q) / Q;
+/**
+ * polygon-clipping can throw on edges that differ only by floating-point noise. The exact inputs are tried first (so
+ * every result that worked before is unchanged), then the same shapes on progressively coarser grids, 0.01 µm to 1 µm.
+ */
+function sturdy(op: (first: Polygon | MultiPolygon, ...rest: (Polygon | MultiPolygon)[]) => MultiPolygon) {
+ const onGrid = (g: Polygon | MultiPolygon, q: number): Polygon | MultiPolygon => JSON.parse(JSON.stringify(g), (_, v) => typeof v === 'number' ? Math.round(v * q) / q : v);
+ return (first: Polygon | MultiPolygon, ...rest: (Polygon | MultiPolygon)[]): MultiPolygon => {
+  let failure: unknown;
+  for (const q of [0, 1e5, 1e4, 1e3]) try { return q ? op(onGrid(first, q), ...rest.map(g => onGrid(g, q))) : op(first, ...rest); } catch (e) { failure ??= e; }
+  throw failure;
+ };
+}
+const clipUnion = sturdy((a, ...b) => polygonClipping.union(a, ...b)), clipDifference = sturdy((a, ...b) => polygonClipping.difference(a, ...b));
 const rect = (x0: number, y0: number, x1: number, y1: number): Polygon => [[[x0, y0], [x1, y0], [x1, y1], [x0, y1]]];
 const near = (a: number, b: number, tol = 0.02) => Math.abs(a - b) < tol;
 const addBox = (list: Box[], x0: number, y0: number, x1: number, y1: number, m = 0.05) => {
@@ -292,14 +305,55 @@ function circleRing(cx: number, cy: number, r: number, segs: number, ccw: boolea
  return pts;
 }
 
-/** Corner boss polygon flush with the corner's two outer walls and smoothly rounded on the interior. */
-function bossPolygon(sk: RodSocket, W: number, L: number): Polygon {
+/** Convex hull, counter-clockwise, without collinear points (Andrew's monotone chain). */
+function convexHull(points: Pt[]): Pt[] {
+ const p = [...points].sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+ const half = (list: Pt[]) => {
+  const out: Pt[] = [];
+  for (const q of list) {
+   while (out.length > 1) { const a = out[out.length - 2], b = out[out.length - 1]; if ((b[0] - a[0]) * (q[1] - a[1]) - (b[1] - a[1]) * (q[0] - a[0]) > 1e-9) break; out.pop(); }
+   out.push(q);
+  }
+  return out.slice(0, -1);
+ };
+ return [...half(p), ...half(p.reverse())];
+}
+/** Narrowest slot left open beside a rod boss; anything tighter is filled solid. */
+const BOSS_SLOT = 2.5;
+/**
+ * Rod boss polygon: flush with the corner's two outer walls and rounded on the interior, or, away from a corner,
+ * a post joined to any wall or divider it nearly touches. `tie` always joins it to the nearest one (a post in an
+ * open-bottom tray has no floor to stand on).
+ */
+function bossPolygon(sk: RodSocket, W: number, L: number, walls: { axis: 'x' | 'y'; lo: number; hi: number }[], wall: number, tie: boolean): Polygon {
  const r = sk.bossR, segs = 24;
  const disk: Polygon = [circleRing(sk.x, sk.y, r, segs, true)];
+ if (!sk.corner) {
+  const near_ = walls.map(w => {
+   const at = w.axis === 'x' ? sk.x : sk.y, mid = (w.lo + w.hi) / 2;
+   return { ...w, mid, at, slot: Math.max(w.lo - (at + r), at - r - w.hi) };
+  }).sort((a, b) => a.slot - b.slot);
+  // Points of the joined outline. Its convex hull is the boss drawn out to the wall in one clean shape: no tangent
+  // edges for the polygon union to trip over.
+  const pts: Pt[] = [...disk[0] as Pt[]];
+  /** To the wall's far face when the boss is flush with it, else into the middle of the wall. */
+  const reach = (w: typeof near_[number]) => w.at > w.mid ? (w.at - r <= w.lo + 1e-6 ? w.lo : w.mid) : (w.at + r >= w.hi - 1e-6 ? w.hi : w.mid);
+  const joined = near_.filter(w => w.slot < BOSS_SLOT && Math.abs(w.at - w.mid) > 1e-6);
+  for (const w of joined) for (const side of [-r, r]) pts.push(w.axis === 'x' ? [snap(reach(w)), snap(sk.y + side)] : [snap(sk.x + side), snap(reach(w))]);
+  // Beside two walls that meet: fill the corner too.
+  for (const a of joined) for (const b of joined) if (a.axis === 'x' && b.axis === 'y') pts.push([snap(reach(a)), snap(reach(b))]);
+  const body: Polygon = joined.length ? [convexHull(pts)] : disk;
+  const tieTo = near_[0];
+  if (tie && tieTo && tieTo.slot >= BOSS_SLOT) {
+   const half = Math.max(wall, 1.2) / 2, u0 = snap(Math.min(tieTo.at, tieTo.mid)), u1 = snap(Math.max(tieTo.at, tieTo.mid));
+   return clipUnion(body, tieTo.axis === 'x' ? rect(u0, snap(sk.y - half), u1, snap(sk.y + half)) : rect(snap(sk.x - half), u0, snap(sk.x + half), u1))[0];
+  }
+  return body;
+ }
  // Flush corner fill so no narrow crevice forms between the round boss and the outer corner
  const x0 = sk.corner[0] === 'l' ? 0 : W - r, x1 = sk.corner[0] === 'l' ? r : W;
  const y0 = sk.corner[1] === 'f' ? 0 : L - r, y1 = sk.corner[1] === 'f' ? r : L;
- const mp = polygonClipping.union(disk, rect(x0, y0, x1, y1));
+ const mp = clipUnion(disk, rect(x0, y0, x1, y1));
  return mp[0];
 }
 
@@ -336,6 +390,37 @@ export function zStackTrayGeometry(
  c: Connection = defaultConnection,
  oj: OpenSeamJoint = defaultOpenJoint,
 ): THREE.BufferGeometry {
+ // A rod post can stand anywhere, so it may leave a web of wall too thin for a rounded edge on both sides. Ease the
+ // edge breaks on that tray until the two no longer meet.
+ if (tile.sockets?.some(k => !k.corner)) for (const ease of [1, 0.5, 0.25]) { const g = buildZStack(tile, s, c, oj, ease, true); if (g) return g; }
+ return buildZStack(tile, s, c, oj, tile.sockets?.some(k => !k.corner) ? 0 : 1, false)!;
+}
+/** True when two rings of one cap touch or cross (each ring on its own is already checked by the loft). */
+function ringsMeet(polys: CleanPoly[], extra: Pt[][][]): boolean {
+ const side = (a: Pt, b: Pt, p: Pt) => (b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0]);
+ const box = (r: Pt[]): Box => [Math.min(...r.map(p => p[0])), Math.min(...r.map(p => p[1])), Math.max(...r.map(p => p[0])), Math.max(...r.map(p => p[1]))];
+ const apart = (a: Box, b: Box) => a[0] > b[2] + 1e-6 || b[0] > a[2] + 1e-6 || a[1] > b[3] + 1e-6 || b[1] > a[3] + 1e-6;
+ return polys.some((poly, i) => {
+  const rings = [poly.outer, ...poly.holes, ...extra[i]], boxes = rings.map(box);
+  for (let m = 0; m < rings.length; m++) for (let n = m + 1; n < rings.length; n++) {
+   if (apart(boxes[m], boxes[n])) continue;
+   for (let j = 0; j < rings[m].length; j++) {
+    const a = rings[m][j], b = rings[m][(j + 1) % rings[m].length], ab = box([a, b]);
+    if (apart(ab, boxes[n])) continue;
+    for (let k = 0; k < rings[n].length; k++) {
+     const p = rings[n][k], q = rings[n][(k + 1) % rings[n].length];
+     if (!apart(ab, box([p, q])) && side(a, b, p) * side(a, b, q) <= 1e-9 && side(p, q, a) * side(p, q, b) <= 1e-9) return true;
+    }
+   }
+   // One hole inside another, or a hole that left the outline.
+   const inside = pointInRing(rings[n][0], rings[m]);
+   if (m === 0 ? !inside : inside || pointInRing(rings[m][0], rings[n])) return true;
+  }
+  return false;
+ });
+}
+/** `ease` scales the foot and rim edge breaks. With `check`, returns undefined when they make two rings of a cap meet. */
+function buildZStack(tile: Tile, s: Settings, c: Connection, oj: OpenSeamJoint, ease: number, check: boolean): THREE.BufferGeometry | undefined {
  const W = tile.width, L = tile.length, H = tile.height ?? s.height, bottomless = !!s.bottomless, base = bottomless ? 0 : s.base;
  const open = tile.openEdges ?? { left: false, right: false, front: false, back: false };
  const tol = oj.tolerance;
@@ -354,6 +439,7 @@ export function zStackTrayGeometry(
  const F = tile.testCoupon || (tile.testMarks ?? 0) > 0
   ? { corner: 0, pocket: 0, floor: 0, rim: 0, rimKind: 'none' as Rim, foot: 0 }
   : finishParams({ ...s, height: H, bottomless });
+ if (ease < 1) { F.rim = F.rim * ease >= FINISH_EPS ? F.rim * ease : 0; F.foot = F.foot * ease >= FINISH_EPS ? F.foot * ease : 0; if (!F.rim) F.rimKind = 'none'; }
  const hasFinish = F.corner > 0 || F.pocket > 0 || F.rim > 0 || F.foot > 0;
 
  // Closed outer walls (extending across `bridge` on perpendicular positive open sides so outer walls meet with exact `tol` clearance)
@@ -475,12 +561,21 @@ export function zStackTrayGeometry(
   }
  }
 
- // Corner rod bosses (full height z = 0..H)
+ // Rod bosses (full height z = 0..H)
  const sockets = tile.sockets ?? [];
+ const wallLines = [
+  ...(['left', 'right'] as const).filter(side => !wallMissing(side)).map(side => ({ axis: 'x' as const, lo: side === 'left' ? 0 : W - s.wall, hi: side === 'left' ? s.wall : W })),
+  ...(['front', 'back'] as const).filter(side => !wallMissing(side)).map(side => ({ axis: 'y' as const, lo: side === 'front' ? 0 : L - s.wall, hi: side === 'front' ? s.wall : L })),
+  ...dividerPositions(tile, 'x').map(p => ({ axis: 'x' as const, lo: p - s.wall / 2, hi: p + s.wall / 2 })),
+  ...dividerPositions(tile, 'y').map(p => ({ axis: 'y' as const, lo: p - s.wall / 2, hi: p + s.wall / 2 })),
+ ];
  for (const sk of sockets) {
-  bothAdd.push(bossPolygon(sk, W, L));
-  addBox(wallProtect, sk.x - sk.bossR, sk.y - sk.bossR, sk.x + sk.bossR, sk.y + sk.bossR, 0.1);
-  addBox(floorProtect, sk.x - sk.bossR, sk.y - sk.bossR, sk.x + sk.bossR, sk.y + sk.bossR, 0.1);
+  bothAdd.push(bossPolygon(sk, W, L, wallLines, s.wall, bottomless));
+  // Away from a corner the box stays off the tray's outer faces, so a boss halfway along a wall does not cost that whole wall its edge finish.
+  const pad = 0.1, inset = (v: number, max: number) => sk.corner ? v : Math.min(max - 0.05, Math.max(0.05, v));
+  const b: Box = [inset(sk.x - sk.bossR - pad, W), inset(sk.y - sk.bossR - pad, L), inset(sk.x + sk.bossR + pad, W), inset(sk.y + sk.bossR + pad, L)];
+  addBox(wallProtect, ...b, 0);
+  addBox(floorProtect, ...b, 0);
  }
 
  // Tactile index pips on the free right outer wall (for joint tolerance test coupons)
@@ -495,8 +590,8 @@ export function zStackTrayGeometry(
 
  // ── 2. Boolean assembly of P_0 (floor) and P_1 (walls) with strict P_1 ⊆ P_0 ──
  const wallParts = [...wallAdd, ...bothAdd];
- let wallMP: MultiPolygon = wallParts.length ? polygonClipping.union(wallParts[0], ...wallParts.slice(1)) : [];
- if (wallMP.length && bothSub.length) wallMP = polygonClipping.difference(wallMP, ...bothSub);
+ let wallMP: MultiPolygon = wallParts.length ? clipUnion(wallParts[0], ...wallParts.slice(1)) : [];
+ if (wallMP.length && bothSub.length) wallMP = clipDifference(wallMP, ...bothSub);
 
  const P1 = extractPolys(wallMP);
  const tanLines: number[] = [], tanTiers: number[] = [];
@@ -571,6 +666,7 @@ export function zStackTrayGeometry(
     }
    }
   }
+  if (check && (ringsMeet(botPolys, botExtra) || ringsMeet(topPolys, topExtra))) return undefined;
   botPolys.forEach((p, i) => cap(pos, p.outer, [...p.holes, ...botExtra[i]], 0, false));
   if (loftedP1) {
    for (const lp of loftedP1) {
@@ -593,9 +689,9 @@ export function zStackTrayGeometry(
  }
 
  const floorParts = [...floorAdd, ...bothAdd];
- let floorMP: MultiPolygon = polygonClipping.union(floorParts[0], ...floorParts.slice(1));
+ let floorMP: MultiPolygon = clipUnion(floorParts[0], ...floorParts.slice(1));
  const allFloorSub = [...floorSub, ...bothSub];
- if (allFloorSub.length) floorMP = polygonClipping.difference(floorMP, ...allFloorSub);
+ if (allFloorSub.length) floorMP = clipDifference(floorMP, ...allFloorSub);
  if (hasFinish && (F.corner > 0 || F.pocket > 0)) {
   const minConvexWall = F.rim > 0 ? F.rim + 0.08 : 0;
   const minConvexFloor = F.foot > 0 ? Math.min(F.foot, base) + 0.08 : 0;
@@ -603,17 +699,17 @@ export function zStackTrayGeometry(
    round2DRing(p.outer, false, wallProtect, W, L, s.wall, F, false, minConvexWall),
    ...p.holes.map(h => round2DRing([...h].reverse(), true, wallProtect, W, L, s.wall, F, false, 0).reverse()),
   ] as Polygon);
-  if (wallRounded.length) wallMP = polygonClipping.union(wallRounded[0], ...wallRounded.slice(1));
+  if (wallRounded.length) wallMP = clipUnion(wallRounded[0], ...wallRounded.slice(1));
   const floorRounded = extractPolys(floorMP).map(p => [
    round2DRing(p.outer, false, floorProtect, W, L, s.wall, F, true, minConvexFloor),
    ...p.holes,
   ] as Polygon);
-  if (floorRounded.length) floorMP = polygonClipping.union(floorRounded[0], ...floorRounded.slice(1));
+  if (floorRounded.length) floorMP = clipUnion(floorRounded[0], ...floorRounded.slice(1));
  }
  // Guarantee P_1 ⊆ P_0 (re-union wallMP into floorMP so no wall ever overhangs floor)
- if (wallMP.length) floorMP = polygonClipping.union(floorMP, wallMP);
+ if (wallMP.length) floorMP = clipUnion(floorMP, wallMP);
 
- const exposedMP: MultiPolygon = wallMP.length ? polygonClipping.difference(floorMP, wallMP) : floorMP;
+ const exposedMP: MultiPolygon = wallMP.length ? clipDifference(floorMP, wallMP) : floorMP;
 
  const P0 = extractPolys(floorMP);
  const P1F = extractPolys(wallMP);
@@ -707,6 +803,7 @@ export function zStackTrayGeometry(
   }
  }
 
+ if (check && (ringsMeet(botPolysF, botExtra) || ringsMeet(topPolysF, topExtra))) return undefined;
  // Bottom cap (z = 0, normal -Z)
  botPolysF.forEach((p, i) => cap(pos, p.outer, [...p.holes, ...botExtra[i]], 0, false));
  // Slab 0 side walls (z = 0..base)

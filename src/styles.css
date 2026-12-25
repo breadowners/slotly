@@ -433,7 +433,8 @@ svg { flex: none; }
 .switch:disabled { opacity: .38; cursor: not-allowed; }
 
 /* ---------- Interactive 2D Space & Merge Grid ---------- */
-.cov-actions { display: flex; gap: 2px; }
+.cov-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 2px; }
+.cov-actions .text-btn { white-space: nowrap; }
 .space-grid { display: grid; gap: 0; padding: 8px; border-radius: var(--radius); background: var(--paper-2); border: 1px solid var(--rule); }
 .sg-corner { display: block; width: 12px; height: 12px; }
 .sg-cell {
@@ -741,6 +742,9 @@ svg { flex: none; }
 .sg-cell { position: relative; }
 .sg-plate { position: absolute; top: 3px; left: 4px; padding: 0 4px; border-radius: 3px; background: var(--paper-2); border: 1px solid var(--rule); color: var(--ink-soft); font-size: 9px; font-weight: 600; line-height: 14px; pointer-events: none; }
 .sg-cell[aria-pressed="true"] .sg-plate { background: var(--signal); border-color: var(--signal); color: #fff; }
+.sg-group { position: absolute; top: 3px; right: 4px; padding: 0 4px; border-radius: 3px; background: var(--ink); color: var(--paper); font-size: 9px; font-weight: 600; line-height: 14px; pointer-events: none; }
+.select-actions { display: flex; gap: 6px; }
+.select-actions > button { flex: 1; }
 .cell-head-aside { display: inline-flex; align-items: center; gap: 6px; }
 .plate-jump { padding: 1px 6px; border-radius: 4px; background: var(--signal-soft); color: var(--signal-text); font-size: 10.5px; font-weight: 600; transition: background var(--ease), color var(--ease); }
 .plate-jump:hover { background: var(--signal); color: #fff; }

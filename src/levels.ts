@@ -3,8 +3,8 @@
  * spanning multiple printed tiles joined by integrated floor dovetails + vertical wall-end locks).
  */
 import * as THREE from 'three';
-import { dividerPositions, evenFractions, layoutIssue, minSpan, withDivisions, type Axis, type Layout, type Settings, type Tile } from './geometry';
-import { axisLimits, connectionErrors, type Connection } from './connections';
+import { dividerPositions, evenFractions, layoutIssue, levelFrame, minSpan, withDivisions, type Axis, type Layout, type Settings, type Tile } from './geometry';
+import { axisLimits, connectionErrors, defaultConnection, gridErrors, type Connection } from './connections';
 import { bedLimits, defaultPrinter, type Printer } from './printers';
 import { Soup } from './finish';
 
@@ -309,6 +309,18 @@ export function normalizeRodConfig(value: unknown): RodConfig {
  };
 }
 
+/**
+ * Own size and column/row grid of one stacked layer. Every field is optional: no footprint = the whole drawer,
+ * no zones = the automatic grid for that footprint. Sizes are what the user asked for; levelFrame() fits them to
+ * the drawer, so shrinking and re-growing the drawer never loses them.
+ */
+export type LevelGrid = {
+ /** Footprint, outer tray edge to outer tray edge, mm. */ width?: number; length?: number;
+ /** Offset from the left / front end of the drawer's usable area, mm. */ x?: number; y?: number;
+ /** Space sizes along each axis, mm (scaled together to fill the footprint). */ zoneWidths?: number[]; zoneLengths?: number[];
+ /** Custom joint positions inside auto-tiled spaces (as settings.jointSplits). */ jointSplits?: Record<string, number[]>;
+};
+
 /** One upper level stacked above the base level (index 1, 2, ...). Level 0 comes from settings.height, layouts and openSeams. */
 export type UpperLevel = {
  id: string;
@@ -317,6 +329,8 @@ export type UpperLevel = {
  /** Per-module compartment layouts ('row-col' -> Layout). */ layouts: Record<string, Layout>;
  /** Open seams merging modules into bigger spaces on this level. */ openSeams: OpenSeam[];
  /** Optional list of module ids ('row-col') omitted on this level for partial upper shelves. */ excluded?: string[];
+ /** This layer's own size and grid. Absent = the same grid as Layer 1. */ grid?: LevelGrid;
+ /** Named-by-order groups of modules that select and delete together. */ groups?: string[][];
 };
 
 /** Uniform view of any level (level 0 or upper level k >= 1). */
@@ -329,13 +343,15 @@ export type LevelData = {
  layouts: Record<string, Layout>;
  openSeams: OpenSeam[];
  excluded: Set<string>;
+ grid?: LevelGrid;
+ groups?: string[][];
 };
 
 export type SocketCorner = 'lf' | 'rf' | 'lb' | 'rb';
 /** A vertical rod socket integrated into a module corner boss. */
 export type RodSocket = {
  /** Socket center in module-local coordinates, mm. */ x: number; y: number;
- corner: SocketCorner;
+ /** Set when the boss sits in a module corner. Absent = anywhere else in the module (the layer above has its own grid). */ corner?: SocketCorner;
  /** Outer radius of the corner boss surrounding the socket, mm. */ bossR: number;
  /** Radius of the socket hole (diameter/2 + tolerance), mm. */ holeR: number;
  /** Depth of blind socket from top (z = H down), 0 if none. */ topDepth: number;
@@ -369,10 +385,10 @@ export function effectiveSocketDepth(height: number, rod: RodConfig, isBottom: b
 }
 
 /** Combine level 0 (from settings/layouts/openSeams/excluded) with any upperLevels and compute Z elevations. */
-export function resolveLevels(settings: Settings, layouts: Record<string, Layout>, openSeams: OpenSeam[], upperLevels: UpperLevel[], excluded: string[] = []): LevelData[] {
+export function resolveLevels(settings: Settings, layouts: Record<string, Layout>, openSeams: OpenSeam[], upperLevels: UpperLevel[], excluded: string[] = [], groups: string[][] = []): LevelData[] {
  const all: LevelData[] = [{
   index: 0, id: 'L0', height: settings.height, lift: 0, baseZ: 0,
-  layouts, openSeams, excluded: new Set(excluded),
+  layouts, openSeams, excluded: new Set(excluded), ...(groups.length ? { groups } : {}),
  }];
  let z = settings.height;
  upperLevels.forEach((u, i) => {
@@ -380,6 +396,7 @@ export function resolveLevels(settings: Settings, layouts: Record<string, Layout
   all.push({
    index: i + 1, id: u.id || `L${i + 1}`, height: u.height, lift: u.lift, baseZ,
    layouts: u.layouts || {}, openSeams: u.openSeams || [], excluded: new Set(u.excluded || []),
+   ...(u.grid ? { grid: u.grid } : {}), ...(u.groups?.length ? { groups: u.groups } : {}),
   });
   z = baseZ + (Number.isFinite(u.height) ? u.height : 0);
  });
@@ -395,22 +412,98 @@ export function totalStackHeight(levels: LevelData[]): number {
 /** Prints rods lying flat on a 45° chord; returns the printed Z height. */
 export const rodPrintHeight = (diameter: number) => (diameter / 2) * (1 + Math.SQRT1_2);
 
+type Box4 = [number, number, number, number];
+/** Share of a module's footprint that rests over modules of the layer below (0..1). */
+export function supportShare(t: Pick<Tile, 'x' | 'y' | 'width' | 'length'>, below: Tile[]): number {
+ let area = 0;
+ for (const b of below) area += Math.max(0, Math.min(t.x + t.width, b.x + b.width) - Math.max(t.x, b.x)) * Math.max(0, Math.min(t.y + t.length, b.y + b.length) - Math.max(t.y, b.y));
+ return area / Math.max(1e-9, t.width * t.length);
+}
+/** A module may overhang the layer below by up to half its footprint. */
+export const MIN_SUPPORT = 0.5;
+export const isSupported = (t: Pick<Tile, 'x' | 'y' | 'width' | 'length'>, below: Tile[]) => supportShare(t, below) >= MIN_SUPPORT;
+
+/** Where a full rod boss fits inside a module (drawer mm): `room` bounds its center, `keepouts` are joint receiver cavities it must clear. */
+function bossRoom(t: Tile, s: Settings, bossR: number, c: Connection, oj: OpenSeamJoint): { room: Box4; keepouts: Box4[] } {
+ const o = t.openEdges, socket = oj.floorDepth + oj.tolerance + 1, keepouts: Box4[] = [];
+ const room: Box4 = [
+  t.x + bossR + (o?.left ? socket : 0), t.y + bossR + (o?.front ? socket : 0),
+  t.x + t.width - bossR - (o?.right ? 1 : 0), t.y + t.length - bossR - (o?.back ? 1 : 0),
+ ];
+ if (c.type !== 'none') {
+  const slope = c.type === 'dovetail' ? (c.width * 0.15) / c.depth : 0;
+  const half = c.width / 2 + slope * c.tolerance + c.tolerance * Math.sqrt(1 + slope * slope) + s.wall + 0.5, reach = c.depth + c.tolerance;
+  for (const side of ['left', 'front'] as const) {
+   if (!t.edges?.[side] || o?.[side]) continue;
+   const span = side === 'left' ? t.length : t.width;
+   for (let i = 1; i <= c.count; i++) {
+    const at = (span * i) / (c.count + 1);
+    keepouts.push(side === 'left' ? [t.x, t.y + at - half, t.x + reach, t.y + at + half] : [t.x + at - half, t.y, t.x + at + half, t.y + reach]);
+   }
+  }
+ }
+ return { room, keepouts };
+}
+
 /**
- * Computes which module corners carry rods between levelBelow and levelAbove, attaches RodSockets
- * to both levels' tiles, and returns the list of RodParts.
+ * Computes where rods stand between each pair of levels, attaches RodSockets to both levels' tiles, and returns
+ * the RodParts. Rods start from the upper level's corners. On layers that share one grid the module below has the same
+ * corner; when a layer has its own size, the rod slides to the nearest spot where a full boss fits in one module
+ * of each layer, clear of seams, joint receivers and other sockets.
  */
-export function attachRods(levelTiles: Tile[][], levels: LevelData[], s: Settings, rod: RodConfig): RodPart[] {
+export function attachRods(levelTiles: Tile[][], levels: LevelData[], s: Settings, rod: RodConfig, connection: Connection = defaultConnection, openJoint: OpenSeamJoint = defaultOpenJoint): RodPart[] {
  if (levelTiles.length < 2) return [];
  const bossR = rodBossRadius(s, rod), holeR = rod.diameter / 2 + rod.tolerance;
  const rods: RodPart[] = [];
- // Accumulate socket requirements per tile across adjacent level pairs
- const sockMap = new Map<Tile, Map<SocketCorner, { top: number; bottom: number }>>();
- const addSock = (tile: Tile, corner: SocketCorner, end: 'top' | 'bottom', depth: number) => {
-  let m = sockMap.get(tile);
-  if (!m) { m = new Map(); sockMap.set(tile, m); }
-  const cur = m.get(corner) ?? { top: 0, bottom: 0 };
+ // Accumulate socket requirements per tile across adjacent level pairs (one entry per position).
+ type Sock = { x: number; y: number; top: number; bottom: number; corner?: SocketCorner };
+ const sockMap = new Map<Tile, Sock[]>();
+ const local = (tile: Tile, corner: SocketCorner): [number, number] => [corner[0] === 'l' ? bossR : tile.width - bossR, corner[1] === 'f' ? bossR : tile.length - bossR];
+ const addSock = (tile: Tile, x: number, y: number, end: 'top' | 'bottom', depth: number) => {
+  let list = sockMap.get(tile);
+  if (!list) { list = []; sockMap.set(tile, list); }
+  let cur = list.find(k => Math.hypot(k.x - x, k.y - y) < 1e-4);
+  if (!cur) {
+   const corner = (['lf', 'rf', 'lb', 'rb'] as const).find(k => { const [cx, cy] = local(tile, k); return Math.hypot(cx - x, cy - y) < 1e-4; });
+   if (corner) [x, y] = local(tile, corner);
+   cur = { x, y, top: 0, bottom: 0, ...(corner ? { corner } : {}) };
+   list.push(cur);
+  }
   cur[end] = Math.max(cur[end], depth);
-  m.set(corner, cur);
+ };
+ const rooms = new Map<Tile, ReturnType<typeof bossRoom>>();
+ const roomOf = (t: Tile) => { let r = rooms.get(t); if (!r) { r = bossRoom(t, s, bossR, connection, openJoint); rooms.set(t, r); } return r; };
+ /** Solid material kept between two separate socket holes. */
+ const apart = 2 * holeR + Math.max(s.wall, 1.6);
+ /** Boss center to joint receiver: never exactly tangent, which would leave a zero-width sliver. */
+ const off = bossR + 0.2;
+
+ /** Nearest spot to (px, py) where a boss fits in both the upper tile and one lower tile. */
+ const findSpot = (ut: Tile, lower: Tile[], px: number, py: number): { lt: Tile; x: number; y: number } | undefined => {
+  let best: { lt: Tile; x: number; y: number; d: number } | undefined;
+  const U = roomOf(ut);
+  const near = lower.flatMap(lt => {
+   const L = roomOf(lt), r: Box4 = [Math.max(U.room[0], L.room[0]), Math.max(U.room[1], L.room[1]), Math.min(U.room[2], L.room[2]), Math.min(U.room[3], L.room[3])];
+   if (r[0] > r[2] + 1e-6 || r[1] > r[3] + 1e-6) return [];
+   const x = Math.min(r[2], Math.max(r[0], px)), y = Math.min(r[3], Math.max(r[1], py));
+   return [{ lt, r, x, y, d: Math.hypot(x - px, y - py) }];
+  }).sort((a, b) => a.d - b.d);
+  for (const { lt, r, x, y, d } of near) {
+   if (best && d >= best.d - 1e-9) break;
+   const boxes = [...U.keepouts, ...roomOf(lt).keepouts];
+   const holes = [[lt, 1], [ut, 0]].flatMap(([t]) => (sockMap.get(t as Tile) || []).map(k => ({ x: (t as Tile).x + k.x, y: (t as Tile).y + k.y, top: k.top, lower: t === lt })));
+   const clear = (qx: number, qy: number) => qx >= r[0] - 1e-6 && qx <= r[2] + 1e-6 && qy >= r[1] - 1e-6 && qy <= r[3] + 1e-6
+    && boxes.every(b => Math.hypot(Math.max(b[0] - qx, 0, qx - b[2]), Math.max(b[1] - qy, 0, qy - b[3])) >= off - 1e-6)
+    // Directly over the rod from the layer below is fine (they share one boss); otherwise keep solid material between holes.
+    && holes.every(h => { const g = Math.hypot(h.x - qx, h.y - qy); return g >= apart - 1e-6 || h.lower && !h.top && g < 1e-4; });
+   const xs = [x, ...boxes.flatMap(b => [b[0] - off, b[2] + off]), ...holes.flatMap(h => [h.x, h.x - apart, h.x + apart])];
+   const ys = [y, ...boxes.flatMap(b => [b[1] - off, b[3] + off]), ...holes.flatMap(h => [h.y, h.y - apart, h.y + apart])];
+   for (const qx of xs) for (const qy of ys) {
+    const q = Math.hypot(qx - px, qy - py);
+    if ((!best || q < best.d - 1e-9) && clear(qx, qy)) best = { lt, x: qx, y: qy, d: q };
+   }
+  }
+  return best;
  };
 
  for (let lv = 0; lv < levelTiles.length - 1; lv++) {
@@ -418,6 +511,8 @@ export function attachRods(levelTiles: Tile[][], levels: LevelData[], s: Setting
   if (!upper.length) continue;
   const lowerByRC = new Map(lower.map(t => [`${t.row}-${t.column}`, t]));
   const upperByRC = new Map(upper.map(t => [`${t.row}-${t.column}`, t]));
+  // Two layers on the base grid line up module by module.
+  const aligned = !levels[lv].grid && !levels[lv + 1].grid;
   const hasU = (r: number, c: number) => upperByRC.has(`${r}-${c}`);
   const dTop = effectiveSocketDepth(levels[lv].height, rod, false);
   const dBot = effectiveSocketDepth(levels[lv + 1].height, rod, true);
@@ -432,10 +527,9 @@ export function attachRods(levelTiles: Tile[][], levels: LevelData[], s: Setting
    return !o[sideX] && !o[sideY];
   };
 
-  const cornersFor = (ut: Tile, lt: Tile): SocketCorner[] => {
+  const cornersFor = (ut: Tile, ok: (k: SocketCorner) => boolean): SocketCorner[] => {
    const r = ut.row, c = ut.column;
    const hasL = hasU(r, c - 1), hasR = hasU(r, c + 1), hasF = hasU(r - 1, c), hasB = hasU(r + 1, c);
-   const ok = (k: SocketCorner) => cornerClear(ut, k) && cornerClear(lt, k);
    if (rod.placement === 'all') return (['lf', 'rf', 'lb', 'rb'] as SocketCorner[]).filter(ok);
    const out: SocketCorner[] = [];
    // Convex outer corners of the upper level's active footprint
@@ -454,13 +548,14 @@ export function attachRods(levelTiles: Tile[][], levels: LevelData[], s: Setting
   };
 
   for (const ut of upper) {
-   const lt = lowerByRC.get(`${ut.row}-${ut.column}`);
-   if (!lt) continue;
-   for (const corner of cornersFor(ut, lt)) {
-    const lx = corner[0] === 'l' ? bossR : ut.width - bossR;
-    const ly = corner[1] === 'f' ? bossR : ut.length - bossR;
-    addSock(lt, corner, 'top', dTop);
-    addSock(ut, corner, 'bottom', dBot);
+   const same = aligned ? lowerByRC.get(`${ut.row}-${ut.column}`) : undefined;
+   if (aligned && !same) continue;
+   for (const corner of cornersFor(ut, k => cornerClear(ut, k) && (!same || cornerClear(same, k)))) {
+    const [lx, ly] = local(ut, corner);
+    const spot = same ? { lt: same, x: ut.x + lx, y: ut.y + ly } : findSpot(ut, lower, ut.x + lx, ut.y + ly);
+    if (!spot) continue;
+    addSock(spot.lt, spot.x - spot.lt.x, spot.y - spot.lt.y, 'top', dTop);
+    addSock(ut, spot.x - ut.x, spot.y - ut.y, 'bottom', dBot);
     const idx = rods.length;
     rods.push({
      id: `rod-${idx + 1}`,
@@ -468,8 +563,8 @@ export function attachRods(levelTiles: Tile[][], levels: LevelData[], s: Setting
      index: idx,
      levelBelow: lv,
      levelAbove: lv + 1,
-     x: ut.x + lx,
-     y: ut.y + ly,
+     x: spot.x,
+     y: spot.y,
      z0,
      length: rodLen,
      diameter: rod.diameter,
@@ -479,17 +574,13 @@ export function attachRods(levelTiles: Tile[][], levels: LevelData[], s: Setting
  }
 
  // Attach finalized RodSocket arrays to each tile
- for (const [tile, corners] of sockMap) {
+ for (const [tile, socks] of sockMap) {
   const h = tile.height ?? s.height;
-  const list: RodSocket[] = [];
-  for (const [corner, { top, bottom }] of corners) {
-   const x = corner[0] === 'l' ? bossR : tile.width - bossR;
-   const y = corner[1] === 'f' ? bossR : tile.length - bossR;
+  tile.sockets = socks.map(({ x, y, corner, top, bottom }): RodSocket => {
    // If both top and bottom sockets exist and their cavities would collide (bottom + 45° cone + top + 0.8 > H), merge into a through-hole.
    const through = top > 0 && bottom > 0 && bottom + holeR + top + 0.8 > h;
-   list.push({ x, y, corner, bossR, holeR, topDepth: top, bottomDepth: bottom, through });
-  }
-  tile.sockets = list;
+   return { x, y, ...(corner ? { corner } : {}), bossR, holeR, topDepth: top, bottomDepth: bottom, through };
+  });
  }
 
  return rods;
@@ -644,7 +735,7 @@ export function multiLevelErrors(
  // Validate every level's height, lift, layout, joints, and open seams
  for (let i = 0; i < levels.length; i++) {
   const lv = levels[i], tiles = levelTiles[i] || [];
-  const ls: Settings = { ...s, height: lv.height, ...(i > 0 ? { bottomless: false } : {}) };
+  const ls: Settings = { ...levelFrame(s, lv.grid).settings, height: lv.height, ...(i > 0 ? { bottomless: false } : {}) };
   if (i === 0 && !tiles.length) errors.push('Keep at least one module in the organizer.');
   if (i > 0) {
    if (!Number.isFinite(lv.height) || lv.height < 5) errors.push(`Level ${i + 1} height must be at least 5 mm.`);
@@ -653,9 +744,15 @@ export function multiLevelErrors(
    if (!Number.isFinite(lv.lift) || lv.lift < 0) errors.push(`Level ${i + 1} vertical spacing cannot be negative.`);
    if (!tiles.length) errors.push(`Level ${i + 1} must include at least one module.`);
    // Every active module on level i must sit over an active module on level i - 1
-   const prevIds = new Set((levelTiles[i - 1] || []).map(t => `${t.row}-${t.column}`));
-   if (tiles.some(t => !prevIds.has(`${t.row}-${t.column}`))) {
+   const below = levelTiles[i - 1] || [], prevIds = new Set(below.map(t => `${t.row}-${t.column}`));
+   const aligned = !lv.grid && !levels[i - 1].grid;
+   if (aligned ? tiles.some(t => !prevIds.has(`${t.row}-${t.column}`)) : tiles.some(t => !isSupported(t, below))) {
     errors.push(`Every module on Level ${i + 1} must sit above an active module on Level ${i} so the rods have support.`);
+   }
+   if (lv.grid) {
+    const small = [...(ls.zoneWidths || []), ...(ls.zoneLengths || [])].some(v => v < 20 - 1e-6);
+    if (small) errors.push(`Level ${i + 1} has a space smaller than 20 mm. Use fewer columns or rows, or make the layer larger.`);
+    errors.push(...gridErrors(ls, undefined, printer).map(e => `Level ${i + 1}: ${e}`));
    }
   }
   const issue = tiles.map(t => layoutIssue(t, ls)).find(Boolean);
@@ -696,7 +793,9 @@ export function multiLevelErrors(
    if (i > 0 && tiles.length) {
     const levelRods = rods.filter(r => r.levelAbove === i);
     if (levelRods.length < 2) {
-     errors.push(`Level ${i + 1} needs at least 2 solid corner supports (its corners cannot sit on open merged seams).`);
+     errors.push(lv.grid || levels[i - 1].grid
+      ? `Level ${i + 1} needs at least 2 rods, but there is no clear spot for them in the layer below. Move or resize the layer.`
+      : `Level ${i + 1} needs at least 2 solid corner supports (its corners cannot sit on open merged seams).`);
     }
    }
    for (const t of tiles) {
@@ -712,7 +811,8 @@ export function multiLevelErrors(
       const checkEdge = (side: 'left' | 'front', span: number) => {
        if (!t.edges?.[side] || t.openEdges?.[side]) return false;
        const firstCenter = span / (connection.count + 1);
-       return firstCenter - tipHalf - s.wall < 2 * bossR + 0.5 && (side === 'left' ? sk.corner[0] === 'l' : sk.corner[1] === 'f');
+       // Sockets away from a corner were already placed clear of every receiver (attachRods).
+       return !!sk.corner && firstCenter - tipHalf - s.wall < 2 * bossR + 0.5 && (side === 'left' ? sk.corner[0] === 'l' : sk.corner[1] === 'f');
       };
       if (checkEdge('left', t.length) || checkEdge('front', t.width)) {
        errors.push(`Level ${i + 1}: a corner rod boss overlaps a joint receiver socket. Reduce rod diameter or joint width/count.`);

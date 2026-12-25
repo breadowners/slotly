@@ -19,7 +19,7 @@ Store-bought drawer trays never match real furniture dimensions. Grid systems ea
 **Slotly closes the entire loop from tape measure to finished drawer:**
 
 - **Exact millimeter fit, no baseplate, no glue.** Enter your drawer's inside width, length, and depth. If the organizer is larger than your print bed, Slotly splits it into slide-fit interlocking modules (dovetail or tongue-and-slot) that lock tightly from the front-left corner.
-- **Direct 3D CAD editing — built for non-CAD users.** Drag walls and dividers directly in 3D, merge bays across module boundaries, stack multi-level shelves, or delete individual floors and outer walls with a single keypress to save up to 60% filament.
+- **Direct 3D CAD editing — built for non-CAD users.** Drag walls and dividers directly in 3D, merge bays across module boundaries, stack layers that each have their own size, columns and rows, group modules, or delete a group, a module or a single wall, divider or floor with one keypress to save up to 60% filament.
 - **Zero-guesswork fit calibration.** Before printing a whole drawer, print a 15-minute tolerance sweep coupon (`±0.05 mm` steps with tactile pips), test the slide fit in your hand, and click **Apply** to propagate that exact clearance to every joint.
 - **Smart 2D nesting + local slicing + direct printing.** Export print-ready 3MF/STL/ZIP files for any slicer — or stay inside Slotly to pack hollow pieces onto fewer plates, slice via local PrusaSlicer CLI with automatic version numbers (`v1`, `v2`, …), and send jobs straight to Klipper / Moonraker.
 
@@ -30,7 +30,7 @@ Store-bought drawer trays never match real furniture dimensions. Grid systems ea
 | Step | What you do | What Slotly handles automatically |
 | :--- | :--- | :--- |
 | **1. Measure** | Enter inside drawer **Width**, **Length**, **Depth**, and choose your **Printer** (or custom bed size). | Calculates the minimum tile grid that fits your bed with safe margins and automatically orients rectangular beds. |
-| **2. Sculpt in 3D** | Drag dividers, click seams to **merge bays**, press **`+ L2`** for stacked upper shelves, or click any wall/floor and hit **`Delete`** to open it up. | Keeps every geometry watertight with 45° FDM tip bevels, floor dovetails, stepped half-lap wall locks, and support-free rod sockets. |
+| **2. Sculpt in 3D** | Drag dividers, click seams to **merge bays**, press **`+ L2`** for a stacked layer and drag its walls or outer edges to size it on its own. Click a module, or double-click for one wall, divider or floor, then hit **`Delete`**. **`Ctrl/⌘ G`** groups modules. | Keeps every geometry watertight with 45° FDM tip bevels, floor dovetails, stepped half-lap wall locks, and support-free rod sockets. |
 | **3. Test the Fit** | Click **Test joints** in the top bar and print the compact 14 mm calibration plate. | Generates labeled tolerance coupons (`-0.05` / `0` / `+0.05 mm`) for only the joint types active in your design. |
 | **4. Nest & Slice** | Click **Export** (3MF / STL / SVG / ZIP) or open the **Slice** workspace. | Packs solid trays with MaxRects and interlocks hollow bottomless frames inside each other's cavities (`0° / 90° / 180° / 270°`, ≥ 6 mm clearance). |
 | **5. Print** | Open the **Print** workspace and send versioned plates (`v1`, `v2`, …) to Klipper / Moonraker. | Streams live temperatures, progress, webcam feed, and job queue with confirmation gates on every physical action. |
@@ -288,9 +288,10 @@ npm run mock:printer  # Simulated Moonraker/Klipper server at http://127.0.0.1:7
 - `src/connections.ts` — wall dovetail/tongue contour math, 45° FDM tip bevels (`maleJointPolygon`, `femaleJointPolygon`, `jointTipChamfer`), fit checks, footprints.
 - `src/finish.ts` — watertight contour-loft mesher for rounded corners, pocket/floor fillets, rim breaks, 45° foot chamfers, and per-compartment bottomless bottom-cap splitting.
 - `src/levels.ts` & `src/zstack.ts` — open-seam floor dovetails + stepped half-lap wall locks (supporting both floored and bottomless merged spaces), removed outer walls, multi-level rod sockets (45° conical blind roofs), flat-printed 45°-chord rods, and 2.5D harmonized watertight mesher (`zStackTrayGeometry`, plus right-edge tactile pips `testMarks`).
+- `src/stack.ts` — whole-stack edits (pure): per-layer size and grid, deleting modules with whatever they held up, module groups, and group → module → part selection.
 - `src/jointTest.ts` & `src/JointTestModal.tsx` — Joint Fit Test coupon generator, tolerance sweep math (`sweepTolerances`), calibration legend, and one-click tolerance apply.
 - `src/printing.ts` — MaxRects plate packer + true 2D hollow-shape occupancy nester (`packPlatesNested`, `hollowFootprint`), 3MF/STL/SVG exporters, ZIP print pack.
-- `src/project.ts` — project JSON schema v1–v5 migration and validation (including `bottomless`, `openWalls`, and `excluded`).
+- `src/project.ts` — project JSON schema v1–v6 migration and validation (including `bottomless`, `openWalls`, and `excluded`). v6 (per-layer `grid`, `groups`) is written only when a design uses it.
 
 ### 3D Viewport, State, Slicing & Manufacturing
 

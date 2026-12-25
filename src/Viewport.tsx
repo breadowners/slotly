@@ -1,18 +1,18 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { resolveZones, type Layout, type Settings, type Tile } from './geometry';
+import { type Layout, type Settings, type Tile } from './geometry';
 import { type Connection } from './connections';
 import { type Printer } from './printers';
 import { followFinish, finishable } from './finish';
 import { totalStackHeight, type LevelData, type OpenSeamJoint, type RodPart } from './levels';
 import { fmt } from './ui';
 import { useAppState } from './appState';
-import { ViewportEngine, type ElementSelection, type EngineHooks, type Theme, type View } from './viewportEngine';
+import { ViewportEngine, type ElementSelection, type EngineHooks, type PickClick, type Theme, type View } from './viewportEngine';
 
-export type { Theme, ElementSelection };
+export type { Theme, ElementSelection, PickClick };
 type Props = {
  settings: Settings; tiles: Tile[]; selected: string; selectedIds?: string[]; selectedElement?: ElementSelection | null;
- onSelect: (id: string, level?: number, additive?: boolean) => void;
- onSelectElement?: (element: ElementSelection | null) => void;
+ /** A drag began on this module. */ onSelect: (id: string, level?: number) => void;
+ /** Click on a tray (null: on empty space). */ onPick?: (click: PickClick | null) => void;
  color: string; connection: Connection; openJoint?: OpenSeamJoint; rods?: RodPart[]; levels?: LevelData[]; activeLevel?: number;
  theme: Theme; printer: Printer;
  editable?: boolean; readOnly?: boolean;
@@ -83,7 +83,7 @@ function EditableDimChip({ chipRef, value, title, ariaLabel, onCommit }: {
  </div>;
 }
 
-export default function Viewport({ settings, tiles, selected, selectedIds, selectedElement, onSelect, onSelectElement, color, connection, openJoint, rods = [], levels = [], activeLevel = 0, theme, printer, editable = false, readOnly = false, onLimit, onScale, children }: Props) {
+export default function Viewport({ settings, tiles, selected, selectedIds, selectedElement, onSelect, onPick, color, connection, openJoint, rods = [], levels = [], activeLevel = 0, theme, printer, editable = false, readOnly = false, onLimit, onScale, children }: Props) {
  const app = useAppState();
  const mount = useRef<HTMLDivElement>(null), callouts = useRef<HTMLDivElement>(null), engine = useRef<ViewportEngine | null>(null);
  const labels = useRef<{ width: Label; length: Label; height: Label; bed: Label }>({ width: null, length: null, height: null, bed: null }), axes = useRef<SVGSVGElement>(null);
@@ -97,12 +97,12 @@ export default function Viewport({ settings, tiles, selected, selectedIds, selec
  const multiLevel = levels.length > 1;
  const displayHeight = multiLevel ? totalStackHeight(levels) : settings.height;
  useEffect(() => { if (!multiLevel && isolateLevel) setIsolateLevel(false); }, [multiLevel, isolateLevel]);
- const live = useRef({ app, onSelect, onSelectElement, onLimit, onScale }); live.current = { app, onSelect, onSelectElement, onLimit, onScale };
+ const live = useRef({ app, onSelect, onPick, onLimit, onScale }); live.current = { app, onSelect, onPick, onLimit, onScale };
  useEffect(() => {
   const host = mount.current; if (!host) return;
   const hooks: EngineHooks = {
-   select: (id, level, additive) => live.current.onSelect(id, level, additive),
-   selectElement: el => live.current.onSelectElement?.(el),
+   select: (id, level) => live.current.onSelect(id, level),
+   pick: click => live.current.onPick?.(click),
    context: () => {
     const a = live.current.app, lv = a.levels[a.activeLevel];
     return {
@@ -115,20 +115,17 @@ export default function Viewport({ settings, tiles, selected, selectedIds, selec
      upperLevels: a.upperLevels,
      rodConfig: a.rodConfig,
      excluded: a.excluded,
+     level: a.activeLevel,
+     base: { settings: a.settings, layouts: a.layouts },
     };
    },
    begin: () => live.current.app.beginGesture(), end: commit => live.current.app.endGesture(commit),
-   setSizes: (axis, sizes) => live.current.app.setSettings(s => {
-    const zoneKey = axis === 'x' ? 'zoneWidths' : 'zoneLengths';
-    const colKey = axis === 'x' ? 'columnWidths' : 'rowLengths';
-    const a = live.current.app;
-    const rz = resolveZones({ ...s, [zoneKey]: sizes, [colKey]: undefined }, a.connection, a.printer, a.openJoint, a.openSeams.length > 0);
-    return { ...s, [zoneKey]: sizes, [colKey]: undefined, ...(rz.hasAutoSplit && (s.flare ?? 0) > 0 ? { flare: 0 } : {}) };
-   }),
-   setJointSplit: (key, fractions) => live.current.app.setSettings(s => ({
-    ...s,
-    jointSplits: { ...(s.jointSplits || {}), [key]: fractions },
-   })),
+   setSizes: (axis, sizes) => { const a = live.current.app; a.editLayerGrid(a.activeLevel, { [axis === 'x' ? 'zoneWidths' : 'zoneLengths']: sizes }); },
+   setFootprint: grid => { const a = live.current.app; a.editLayerGrid(a.activeLevel, grid); },
+   setJointSplit: (key, fractions) => {
+    const a = live.current.app, own = a.levels[a.activeLevel]?.grid;
+    a.editLayerGrid(a.activeLevel, { jointSplits: { ...((own ? own.jointSplits : a.settings.jointSplits) || {}), [key]: fractions } });
+   },
    setSpaceLayouts: (patch, level) => {
     const a = live.current.app, lvIdx = level ?? a.activeLevel;
     a.setLevelLayoutsAll(lvIdx, { ...(a.levels[lvIdx]?.layouts || {}), ...patch });
@@ -223,7 +220,7 @@ export default function Viewport({ settings, tiles, selected, selectedIds, selec
   <div className="vp-zoom"><button title="Zoom in" aria-label="Zoom in" onClick={() => engine.current?.zoom(0.85)}>+</button><button title="Zoom out" aria-label="Zoom out" onClick={() => engine.current?.zoom(1.15)}>−</button><button className="fit" title="Reset camera" aria-label="Reset camera" onClick={() => pick('3d')}>Fit</button></div>
   <div className="vp-foot">
    <svg ref={axes} className="vp-axes" width="56" height="56" aria-hidden="true">{(['x', 'y', 'z'] as const).map(a => <g key={a} className={`axis-${a}`}><line className={`ax-${a}`} x1="28" y1="28" x2="28" y2="28" /><text className={`at-${a}`} textAnchor="middle">{a.toUpperCase()}</text></g>)}<circle cx="28" cy="28" r="1.5" /></svg>
-   <div className="vp-hint">{editable && !exploded ? <><span>Click a wall, divider or floor · Del/⌫ to delete</span><span>Drag handles to resize</span></> : <><span>Drag to orbit</span><span>Scroll to zoom</span></>}</div>
+   <div className="vp-hint">{editable && !exploded ? <><span>Click a module · double-click for a wall, divider or floor</span><span>⌫ deletes it</span><span>Drag walls to resize</span></> : <><span>Drag to orbit</span><span>Scroll to zoom</span></>}</div>
   </div>
   {children}
  </div>;

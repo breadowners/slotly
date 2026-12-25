@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { axisLimits, connectionErrors, gridErrors, moduleGrid, type Connection } from './connections';
 import { finishErrors, isSharp, resolveFinish, trayGeometry, type Finish } from './finish';
 import { BED_MARGIN, defaultPrinter, maxTileFor, printerErrors, type Printer } from './printers';
-import { attachRods, connectedSpaces, defaultOpenJoint, defaultRodConfig, multiLevelErrors, resolveLevels, seamKey, type LevelData, type MergedSpace, type OpenSeam, type OpenSeamJoint, type RodConfig, type RodPart, type RodSocket, type UpperLevel } from './levels';
+import { attachRods, connectedSpaces, defaultOpenJoint, defaultRodConfig, multiLevelErrors, resolveLevels, seamKey, type LevelData, type LevelGrid, type MergedSpace, type OpenSeam, type OpenSeamJoint, type RodConfig, type RodPart, type RodSocket, type UpperLevel } from './levels';
 import { zStackTrayGeometry } from './zstack';
 
 export type Settings = {
@@ -240,6 +240,45 @@ export function resolveZones(
   };
 }
 
+/** A layer's footprint in the drawer, plus settings that describe that footprint as if it were its own drawer. */
+export type LevelFrame = {
+  /** Same clearance and gap; width/length/zones are the layer's own. */ settings: Settings;
+  /** Shift from those settings' coordinates to drawer coordinates, mm. */ dx: number; dy: number;
+  /** Footprint, outer tray edge to outer tray edge, mm. */ width: number; length: number;
+};
+/** Scale sizes together so they and the gaps between them fill `span`. */
+export function fitZones(zones: number[] | undefined, span: number, gap: number): number[] | undefined {
+  if (!zones?.length) return undefined;
+  const usable = span - (zones.length - 1) * gap, sum = zones.reduce((a, b) => a + b, 0);
+  return Math.abs(sum - usable) < 1e-6 || !(sum > 0) ? zones : zones.map(v => v * usable / sum);
+}
+/** Resolve a layer's own grid against the drawer. No grid = the base layer's settings, unchanged. */
+export function levelFrame(s: Settings, grid?: LevelGrid): LevelFrame {
+  const W = s.width - 2 * s.clearance, L = s.length - 2 * s.clearance;
+  if (!grid) return { settings: s, dx: 0, dy: 0, width: W, length: L };
+  const size = (want: number | undefined, full: number) => want === undefined || want >= full - 1e-6 ? full : Math.max(Math.min(20, full), want);
+  const width = size(grid.width, W), length = size(grid.length, L);
+  const shift = (want: number | undefined, room: number) => Math.min(Math.max(0, room), Math.max(0, want ?? 0));
+  return {
+    settings: {
+      ...s, width: width + 2 * s.clearance, length: length + 2 * s.clearance, columnWidths: undefined, rowLengths: undefined,
+      zoneWidths: fitZones(grid.zoneWidths, width, s.gap), zoneLengths: fitZones(grid.zoneLengths, length, s.gap), jointSplits: grid.jointSplits,
+    },
+    dx: shift(grid.x, W - width), dy: shift(grid.y, L - length), width, length,
+  };
+}
+/** Drawer-space rectangle of every cell in a layer's grid, keyed 'row-col' (deleted modules included). */
+export function cellRects(frame: LevelFrame, rz: ResolvedZones): Map<string, { x: number; y: number; width: number; length: number }> {
+  const { clearance, gap } = frame.settings, out = new Map<string, { x: number; y: number; width: number; length: number }>();
+  let y = clearance + frame.dy;
+  rz.lengths.forEach((length, r) => {
+    let x = clearance + frame.dx;
+    rz.widths.forEach((width, c) => { out.set(`${r}-${c}`, { x, y, width, length }); x += width + gap; });
+    y += length + gap;
+  });
+  return out;
+}
+
 /** Build tiles, merged spaces, rods/sockets and validation errors across all levels (1 or more). */
 export function buildLevels(
   s: Settings,
@@ -251,17 +290,20 @@ export function buildLevels(
   upperLevels: UpperLevel[] = [],
   rodConfig: RodConfig = defaultRodConfig,
   excluded: string[] = [],
+  groups: string[][] = [],
 ): MultiLevelBuild {
-  const levels = resolveLevels(s, layouts, openSeams, upperLevels, excluded);
+  const levels = resolveLevels(s, layouts, openSeams, upperLevels, excluded, groups);
   const baseErrors = validate(s, printer);
   const anyManualOpen = levels.some(lv => lv.openSeams.length > 0);
   if (baseErrors.length || connectionErrors(s, connection, [], printer).length) {
     return { levels, levelTiles: levels.map(() => []), allTiles: [], rods: [], spaces: levels.map(() => []), errors: [...baseErrors, ...connectionErrors(s, connection, [], printer)] };
   }
-  const rz = resolveZones(s, connection, printer, openJoint, anyManualOpen);
-  const widths = rz.widths, lengths = rz.lengths, cols = widths.length, rows = lengths.length;
+  const baseZones = resolveZones(s, connection, printer, openJoint, anyManualOpen);
 
   const levelTiles: Tile[][] = levels.map((lv, levelIdx) => {
+    // Layers without their own grid share the base one.
+    const frame = levelFrame(s, lv.grid), rz = lv.grid ? resolveZones(frame.settings, connection, printer, openJoint, anyManualOpen) : baseZones;
+    const widths = rz.widths, lengths = rz.lengths, cols = widths.length, rows = lengths.length;
     const openSet = lv.openSeams.length ? new Set(lv.openSeams) : null;
     const active = (r: number, c: number) => r >= 0 && r < rows && c >= 0 && c < cols && !lv.excluded.has(`${r}-${c}`);
     const list: Tile[] = [];
@@ -310,8 +352,8 @@ export function buildLevels(
         z: lv.baseZ,
         height: lv.height,
         width: widths[column], length: lengths[row],
-        x: s.clearance + widths.slice(0, column).reduce((a, b) => a + b, 0) + column * s.gap,
-        y: s.clearance + lengths.slice(0, row).reduce((a, b) => a + b, 0) + row * s.gap,
+        x: s.clearance + frame.dx + widths.slice(0, column).reduce((a, b) => a + b, 0) + column * s.gap,
+        y: s.clearance + frame.dy + lengths.slice(0, row).reduce((a, b) => a + b, 0) + row * s.gap,
         layout: rawLayout,
         ...(anyTileOpen ? { openEdges } : {}),
         ...(anyAuto ? { autoOpenEdges } : {}),
@@ -321,7 +363,14 @@ export function buildLevels(
     return list;
   });
 
-  const rods = attachRods(levelTiles, levels, s, rodConfig);
+  // Groups only ever refer to modules that exist (a drawer resize can change the grid).
+  levels.forEach((lv, i) => {
+    if (!lv.groups) return;
+    const ids = new Set(levelTiles[i].map(t => t.id)), live = lv.groups.map(g => g.filter(id => ids.has(id))).filter(g => g.length > 1);
+    if (live.length) lv.groups = live; else delete lv.groups;
+  });
+
+  const rods = attachRods(levelTiles, levels, s, rodConfig, connection, openJoint);
   const spaces = levelTiles.map(lt => connectedSpaces(lt, printer));
   const errors = multiLevelErrors(s, levels, levelTiles, rods, rodConfig, connection, openJoint, printer);
   const allTiles = levelTiles.flat();

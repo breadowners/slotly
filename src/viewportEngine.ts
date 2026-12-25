@@ -6,12 +6,13 @@
  */
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { dividerFractions, dividerPositions, flareOf, resolveZones, tileGeometry, tileSettings, type Axis, type Layout, type Settings, type Side, type Tile } from './geometry';
+import { dividerFractions, dividerPositions, flareOf, levelFrame, resolveZones, tileGeometry, tileSettings, type Axis, type Layout, type Settings, type Side, type Tile } from './geometry';
 import { creasedGeometry, finishParams, outlineGeometry, resolveFinish } from './finish';
 import { type Connection } from './connections';
 import { type Printer } from './printers';
-import { connectedSpaces, defaultOpenJoint, rodGeometry, seamKey, spaceDividerCoords, totalStackHeight, type LevelData, type MergedSpace, type OpenSeamJoint, type RodPart } from './levels';
-import { moduleStart, openings, planDivider, planJointSeam, planSpaceDivider, planZoneSeam, seamAt, snapStep, snapTo, type DividerPlan, type EditContext, type JointSeamPlan, type SeamPlan, type SpaceDividerPlan } from './drag';
+import { connectedSpaces, defaultOpenJoint, rodGeometry, seamKey, spaceDividerCoords, totalStackHeight, type LevelData, type LevelGrid, type MergedSpace, type OpenSeamJoint, type RodPart } from './levels';
+import { clickSelection, groupIds, type Click } from './stack';
+import { moduleStart, openings, planDivider, planJointSeam, planLayerEdge, planSpaceDivider, planZoneSeam, seamAt, snapStep, snapTo, type DividerPlan, type EdgePlan, type EditContext, type JointSeamPlan, type SeamPlan, type SpaceDividerPlan } from './drag';
 
 export type Theme = 'paper' | 'graphite';
 export type View = '3d' | 'top';
@@ -46,13 +47,15 @@ export type SceneInput = {
  showPlates?: boolean; tilePlateIndex?: Record<string, number>; platePartCounts?: Record<number, number>;
  openJoint?: OpenSeamJoint; rods?: RodPart[]; levels?: LevelData[]; activeLevel?: number; isolateLevel?: boolean;
 };
-export type Handle = { id: string; kind: 'seam' | 'divider' | 'space-divider' | 'joint'; axis: Axis; index: number; tileId?: string; spaceId?: string; zoneIndex?: number; zoneStart?: number; a: THREE.Vector3; b: THREE.Vector3; width: number; probe: THREE.Vector3 };
+export type Handle = { id: string; kind: 'seam' | 'divider' | 'space-divider' | 'joint' | 'edge'; axis: Axis; index: number; tileId?: string; spaceId?: string; zoneIndex?: number; zoneStart?: number; a: THREE.Vector3; b: THREE.Vector3; width: number; probe: THREE.Vector3 };
+/** A click on a tray: which module, the part under the pointer, and how deep to go (stack.ts clickSelection). */
+export type PickClick = Click<ElementSelection> & { level: number };
 export type EngineHooks = {
- select: (id: string, level?: number, additive?: boolean) => void;
- selectElement?: (element: ElementSelection | null) => void;
+ /** Select one module without a click (a drag started on it). */ select: (id: string, level?: number) => void;
+ /** Click on a tray, or on empty space (null). */ pick: (click: PickClick | null) => void;
  /** The live design to plan a drag against (read once at drag start). */ context: () => EditContext;
  begin: () => void; end: (commit: boolean) => void;
- setSizes: (axis: Axis, sizes: number[]) => void; setLayout: (id: string, layout: Layout, level?: number) => void;
+ setSizes: (axis: Axis, sizes: number[]) => void; setFootprint?: (grid: EdgePlan['grid']) => void; setLayout: (id: string, layout: Layout, level?: number) => void;
  setSpaceLayouts?: (patch: Record<string, Layout>, level?: number) => void;
  setJointSplit?: (key: string, fractions: number[]) => void;
  /** Released while the pointer asked for more than the limit; the closest valid value was committed. */ limited: (message: string) => void;
@@ -60,18 +63,19 @@ export type EngineHooks = {
  /** Drawing scale at the orbit target, e.g. "1:4.2" in Top view, "NTS" in perspective (called when it changes). */ scale?: (text: string) => void;
 };
 type Anchor = 'width' | 'length' | 'height' | 'bed';
-type Plan = SeamPlan | JointSeamPlan | DividerPlan | SpaceDividerPlan;
-type Drag = { handle: Handle; pointerId: number; grab: number; origin: number; ctx: EditContext; start: number[]; tile?: Tile; space?: MergedSpace; pending?: { x: number; y: number; shiftKey: boolean; altKey: boolean }; last: { x: number; y: number }; plan?: Plan; committed: string; cursor: string };
+type Plan = SeamPlan | JointSeamPlan | DividerPlan | SpaceDividerPlan | EdgePlan;
+type Drag = { handle: Handle; pointerId: number; grab: number; origin: number; ctx: EditContext; start: number[]; /** Module to select once the drag moves something. */ select?: string; tile?: Tile; space?: MergedSpace; pending?: { x: number; y: number; shiftKey: boolean; altKey: boolean }; last: { x: number; y: number }; plan?: Plan; committed: string; cursor: string };
 type Chip = { text: string; tone: 'ok' | 'error' | 'mark'; at: THREE.Vector3 };
 const isJoint = (p: Plan): p is JointSeamPlan => 'fractions' in p;
 const isSeam = (p: Plan): p is SeamPlan => 'sizes' in p && !('fractions' in p);
+const isEdge = (p: Plan): p is EdgePlan => 'grid' in p;
 const isSpaceDivider = (p: Plan): p is SpaceDividerPlan => 'layouts' in p;
 const fmt = (n: number) => Number.isFinite(n) ? Number(n.toFixed(1)).toLocaleString('en-US') : '—';
 const unit = (axis: Axis) => axis === 'x' ? new THREE.Vector3(1, 0, 0) : new THREE.Vector3(0, 1, 0);
 
 export class ViewportEngine {
  readonly renderer: THREE.WebGLRenderer; readonly scene = new THREE.Scene(); readonly camera: THREE.PerspectiveCamera; readonly controls: OrbitControls;
- private stage = new THREE.Group(); private dims = new THREE.Group(); private trays = new THREE.Group(); private overlay = new THREE.Group(); private picks = new THREE.Group(); private dots = new THREE.Group();
+ private stage = new THREE.Group(); private dims = new THREE.Group(); private trays = new THREE.Group(); private overlay = new THREE.Group(); private picks = new THREE.Group();
  private ambient = new THREE.AmbientLight(0xffffff, 1); private key = new THREE.DirectionalLight(0xffffff, 1); private fill = new THREE.DirectionalLight(0xffffff, 1);
  private C: Palette = SCENE.paper; private dimsKey = ''; private hoverKeys: string[] = []; private lines = new Map<string, THREE.LineSegments>(); private scaleText = '';
  private cache = new Map<string, { geometry: THREE.BufferGeometry; edges: THREE.BufferGeometry; land: THREE.BufferGeometry; detail: THREE.BufferGeometry }>();
@@ -87,7 +91,7 @@ export class ViewportEngine {
  private anchors: [Anchor, THREE.Vector3][] = []; private chips: Chip[] = []; private chipEls: HTMLDivElement[] = [];
  private plateTags: { text: string; selected: boolean; at: THREE.Vector3 }[] = []; private plateTagEls: HTMLDivElement[] = [];
  private auto = true; private frame = 0; private resize: ResizeObserver; private raycaster = new THREE.Raycaster(); private ndc = new THREE.Vector2();
- private hover?: Handle; private hoverPending?: PointerEvent; private drag?: Drag; private down?: { x: number; y: number; handled: boolean };
+ private hover?: Handle; private hoverPending?: PointerEvent; private drag?: Drag; private down?: { x: number; y: number; handled: boolean }; private lastClick?: { x: number; y: number; at: number; key: string };
  /** Last release that hit a limit (for the dev test hook). */ lastLimit?: { kind: string; label: string; message: string };
  private cleanup: (() => void)[] = [];
  /**
@@ -99,8 +103,6 @@ export class ViewportEngine {
  private basic(color: number, opacity = 1, depthTest = true) { return this.mat(`basic|${color}|${opacity}|${depthTest}`, () => new THREE.MeshBasicMaterial({ color, transparent: opacity < 1, opacity, depthTest, depthWrite: opacity >= 1, side: THREE.DoubleSide })); }
  private lineMat(color: number, opacity = 1, depthTest = true) { return this.mat(`line|${color}|${opacity}|${depthTest}`, () => new THREE.LineBasicMaterial({ color, transparent: opacity < 1, opacity, depthTest })); }
  private dashMat(color: number, opacity: number, dash: number) { return this.mat(`dash|${color}|${opacity}|${dash}`, () => new THREE.LineDashedMaterial({ color, dashSize: dash, gapSize: dash * 0.8, transparent: true, opacity, depthTest: false })); }
- /** Drag handles: hollow squares at rest (one Points per size), the hovered / dragged one solid signal. */
- private rest: THREE.Points[] = []; private hot: THREE.Points;
 
  static create(host: HTMLElement, hooks: EngineHooks): ViewportEngine | null {
   try { return new ViewportEngine(host, hooks, new THREE.WebGLRenderer({ antialias: true, alpha: true })); } catch { return null; }
@@ -115,11 +117,8 @@ export class ViewportEngine {
   controls.addEventListener('start', () => { this.auto = false; });
   // Soft PCF edges (a Vogel-disk filter several texels wide), so no stair-stepped shadow edge shows on the floors.
   this.key.castShadow = true; this.key.shadow.mapSize.set(2048, 2048); this.key.shadow.radius = 4;
-  this.scene.add(this.ambient, this.key, this.key.target, this.fill, this.fill.target, this.stage, this.dims, this.trays, this.dots, this.overlay);
+  this.scene.add(this.ambient, this.key, this.key.target, this.fill, this.fill.target, this.stage, this.dims, this.trays, this.overlay);
   this.overlay.renderOrder = 10;
-  const dpr = renderer.getPixelRatio();
-  this.rest = [6, 8, 8].map(px => { const p = new THREE.Points(new THREE.BufferGeometry(), new THREE.PointsMaterial({ size: Math.round(px * dpr), sizeAttenuation: false, map: hollow(Math.round(px * dpr), Math.max(1, Math.round(dpr))), transparent: true, alphaTest: 0.5, depthWrite: false })); p.renderOrder = 9; p.frustumCulled = false; this.dots.add(p); return p; });
-  this.hot = new THREE.Points(new THREE.BufferGeometry(), new THREE.PointsMaterial({ size: Math.round(9 * dpr), sizeAttenuation: false, depthTest: false })); this.hot.renderOrder = 14; this.hot.frustumCulled = false; this.dots.add(this.hot);
   this.resize = new ResizeObserver(() => { const cw = host.clientWidth, ch = host.clientHeight; if (!cw || !ch) return; renderer.setSize(cw, ch); this.layout(); if (this.auto) this.fit(); });
   this.resize.observe(host);
   const on = <K extends keyof HTMLElementEventMap>(el: HTMLElement | Window, type: K, fn: (e: HTMLElementEventMap[K]) => void, opts?: AddEventListenerOptions) => { el.addEventListener(type, fn as EventListener, opts); this.cleanup.push(() => el.removeEventListener(type, fn as EventListener, opts)); };
@@ -179,6 +178,11 @@ export class ViewportEngine {
   const lv = inp.levels?.[inp.activeLevel ?? 0];
   return lv ? lv.baseZ + lv.height : inp.settings.height;
  }
+ /** The active layer's footprint and its columns/rows (coordinates are the footprint's own: add frame.dx / frame.dy). */
+ private activeGrid() {
+  const { settings, connection, printer, openJoint = defaultOpenJoint, levels = [], activeLevel = 0 } = this.input!, frame = levelFrame(settings, levels[activeLevel]?.grid);
+  return { frame, rz: resolveZones(frame.settings, connection, printer, openJoint, levels.some(lv => lv.openSeams.length > 0)) };
+ }
  private activeTiles(): Tile[] {
   const inp = this.input;
   if (!inp) return [];
@@ -195,8 +199,10 @@ export class ViewportEngine {
   const zSpread = exploded && levels.length > 1 ? Math.max(22, stackH * 0.28) : 0;
   const h = isolateLevel && levels[activeLevel] ? levels[activeLevel].baseZ + levels[activeLevel].height : stackH + (levels.length > 1 ? (levels.length - 1) * zSpread : 0);
   const cell = (() => { const raw = Math.max(w, l) / 20, p = 10 ** Math.floor(Math.log10(raw)); return [1, 2, 2.5, 5, 10].map(m => m * p).find(c => c >= raw)!; })();
-  const maxColumn = Math.max(0, ...tiles.map(t => t.column)), maxRow = Math.max(0, ...tiles.map(t => t.row)), spread = Math.max(4, cell * 0.88);
-  const offset = (t: Tile) => exploded ? [(t.column - maxColumn / 2) * spread, (t.row - maxRow / 2) * spread, (t.level ?? 0) * zSpread] : [0, 0, 0];
+  // Each layer spreads around its own middle (layers can have different grids).
+  const last = new Map<number, [number, number]>(), spread = Math.max(4, cell * 0.88);
+  for (const t of tiles) { const m = last.get(t.level ?? 0) ?? [0, 0]; last.set(t.level ?? 0, [Math.max(m[0], t.column), Math.max(m[1], t.row)]); }
+  const offset = (t: Tile) => { const [c, r] = last.get(t.level ?? 0)!; return exploded ? [(t.column - c / 2) * spread, (t.row - r / 2) * spread, (t.level ?? 0) * zSpread] : [0, 0, 0]; };
   // Scene bounds cover the drawer, exploded trays, and the printer's build volume when shown for scale.
   // The bed sits left of the drawer (+x/-y faces the camera), so it is always behind the trays, never over them.
   const tx0 = Math.min(-drawerWall, ...tiles.map(t => t.x + offset(t)[0])), y0 = Math.min(-drawerWall, ...tiles.map(t => t.y + offset(t)[1]));
@@ -381,24 +387,29 @@ export class ViewportEngine {
  }
  /** Drag handles: seams between user space columns/rows (auto-tiling past bed), and every interior divider on the active level. */
  private buildHandles() {
-  const { settings: s, connection, printer, openJoint = defaultOpenJoint, levels = [], editable, exploded } = this.input!;
+  const { settings: s, printer, activeLevel = 0, editable, exploded } = this.input!;
   const tiles = this.activeTiles();
   this.handles = []; this.picks.clear();
-  if (!editable || exploded || !tiles.length) { this.rest.forEach(p => setPoints(p, [])); this.setHover(undefined); this.markHot(); return; }
+  if (!editable || exploded || !tiles.length) { this.setHover(undefined); return; }
   const H = this.activeTopZ();
-  const hasManualOpen = levels.some(lv => lv.openSeams.length > 0);
-  const rz = resolveZones(s, connection, printer, openJoint, hasManualOpen);
+  const { frame, rz } = this.activeGrid(), { dx, dy } = frame;
   const sx = rz.zonesX, sy = rz.zonesY;
-  const x0 = s.clearance, x1 = s.width - s.clearance, y0 = s.clearance, y1 = s.length - s.clearance;
+  const x0 = s.clearance + dx, x1 = x0 + frame.width, y0 = s.clearance + dy, y1 = y0 + frame.length;
   const first = tiles[0], mid = (t: Tile, axis: Axis) => { const b = dividerPositions(t, axis), size = axis === 'x' ? t.width : t.length; return (b.length ? b[0] : size) / 2; };
-  for (let i = 0; i < sx.length - 1; i++) { const x = seamAt(s, sx, i); this.handles.push({ id: `seam-x-${i}`, kind: 'seam', axis: 'x', index: i, a: new THREE.Vector3(x, y0, H), b: new THREE.Vector3(x, y1, H), width: s.gap + 2 * s.wall, probe: new THREE.Vector3(x, first.y + mid(first, 'y'), H) }); }
-  for (let i = 0; i < sy.length - 1; i++) { const y = seamAt(s, sy, i); this.handles.push({ id: `seam-y-${i}`, kind: 'seam', axis: 'y', index: i, a: new THREE.Vector3(x0, y, H), b: new THREE.Vector3(x1, y, H), width: s.gap + 2 * s.wall, probe: new THREE.Vector3(first.x + mid(first, 'x'), y, H) }); }
+  for (let i = 0; i < sx.length - 1; i++) { const x = seamAt(s, sx, i) + dx; this.handles.push({ id: `seam-x-${i}`, kind: 'seam', axis: 'x', index: i, a: new THREE.Vector3(x, y0, H), b: new THREE.Vector3(x, y1, H), width: s.gap + 2 * s.wall, probe: new THREE.Vector3(x, first.y + mid(first, 'y'), H) }); }
+  for (let i = 0; i < sy.length - 1; i++) { const y = seamAt(s, sy, i) + dy; this.handles.push({ id: `seam-y-${i}`, kind: 'seam', axis: 'y', index: i, a: new THREE.Vector3(x0, y, H), b: new THREE.Vector3(x1, y, H), width: s.gap + 2 * s.wall, probe: new THREE.Vector3(first.x + mid(first, 'x'), y, H) }); }
   for (const js of rz.jointSeams) {
-   const isX = js.axis === 'x';
-   const a = isX ? new THREE.Vector3(js.position, y0, H) : new THREE.Vector3(x0, js.position, H);
-   const b = isX ? new THREE.Vector3(js.position, y1, H) : new THREE.Vector3(x1, js.position, H);
-   const probe = isX ? new THREE.Vector3(js.position, (y0 + y1) / 2, H) : new THREE.Vector3((x0 + x1) / 2, js.position, H);
-   this.handles.push({ id: `joint-${js.axis}-${js.zoneIndex}-${js.splitIndex}`, kind: 'joint', axis: js.axis, index: js.splitIndex, zoneIndex: js.zoneIndex, zoneStart: js.zoneStart, a, b, width: Math.max(s.gap + 2 * s.wall, 5), probe });
+   const isX = js.axis === 'x', shift = isX ? dx : dy, at = js.position + shift;
+   const a = isX ? new THREE.Vector3(at, y0, H) : new THREE.Vector3(x0, at, H);
+   const b = isX ? new THREE.Vector3(at, y1, H) : new THREE.Vector3(x1, at, H);
+   const probe = isX ? new THREE.Vector3(at, (y0 + y1) / 2, H) : new THREE.Vector3((x0 + x1) / 2, at, H);
+   this.handles.push({ id: `joint-${js.axis}-${js.zoneIndex}-${js.splitIndex}`, kind: 'joint', axis: js.axis, index: js.splitIndex, zoneIndex: js.zoneIndex, zoneStart: js.zoneStart + shift, a, b, width: Math.max(s.gap + 2 * s.wall, 5), probe });
+  }
+  // Outer edges of a stacked layer resize it; Layer 1 always fills the drawer.
+  if (activeLevel > 0) for (const axis of ['x', 'y'] as const) for (const side of [0, 1] as const) {
+   const isX = axis === 'x', u = isX ? (side ? x1 - s.wall / 2 : x0 + s.wall / 2) : (side ? y1 - s.wall / 2 : y0 + s.wall / 2);
+   const at = (v: number) => isX ? new THREE.Vector3(u, v, H) : new THREE.Vector3(v, u, H), v0 = isX ? y0 : x0, v1 = isX ? y1 : x1;
+   this.handles.push({ id: `edge-${axis}-${side}`, kind: 'edge', axis, index: side, a: at(v0), b: at(v1), width: s.wall, probe: at(v0 + (v1 - v0) * 0.37) });
   }
   const activeSpaces = connectedSpaces(tiles, printer);
   const mergedTileIds = new Set(activeSpaces.flatMap(sp => sp.tileIds));
@@ -425,13 +436,6 @@ export class ViewportEngine {
   }
   for (const h of this.handles) { const m = new THREE.Mesh(this.pickBox, this.pickMaterial); m.userData.handle = h; this.picks.add(m); }
   if (this.hover) this.hover = this.handles.find(h => h.id === this.hover!.id);
-  // Drag handles: small hollow ink squares on the wall tops at rest, constant size on screen; cobalt for auto-tiled joint seams.
-  ([['divider', 'space-divider'], ['seam'], ['joint']] as const).forEach((kinds, i) => {
-   const p = this.rest[i];
-   (p.material as THREE.PointsMaterial).color.setHex(kinds[0] === 'joint' ? this.C.blueprint : this.C.inkSoft);
-   setPoints(p, this.handles.filter(h => (kinds as readonly string[]).includes(h.kind)).map(h => h.probe));
-  });
-  this.markHot();
  }
  /** Currently selected interior divider handle on the active level, if any. */
  private selectedDividerHandle(): Handle | undefined {
@@ -492,11 +496,6 @@ export class ViewportEngine {
   if (!match) return null;
   return { kind: 'seam-wall', tileId: match.id, side, seam: seamKey(handle.axis, match.row, match.column), level: lv };
  }
- /** The hovered, dragged, or selected handle, drawn solid signal over its hollow rest square. */
- private markHot() {
-  const h = this.drag?.handle ?? this.hover ?? this.selectedDividerHandle(), live = h && this.handles.find(x => x.id === h.id);
-  (this.hot.material as THREE.PointsMaterial).color.setHex(this.C.signal); setPoints(this.hot, live ? [live.probe] : []);
- }
 
  // ── Picking ──
  private worldPerPixel() { return 2 * this.camera.position.distanceTo(this.controls.target) * Math.tan(THREE.MathUtils.degToRad(this.camera.fov / 2)) / Math.max(1, this.host.clientHeight); }
@@ -524,14 +523,16 @@ export class ViewportEngine {
   const a = h.probe.clone().project(this.camera), b = h.probe.clone().add(unit(h.axis).multiplyScalar(this.span * 0.05)).project(this.camera);
   return Math.abs((b.x - a.x) * this.camera.aspect) >= Math.abs(b.y - a.y) ? 'ew-resize' : 'ns-resize';
  }
- /** Tray under the pointer (hover highlights the entire wall-bounded cell in blueprint). */
+ /** Tray under the pointer (hover highlights whatever a click would select, in blueprint). */
  private trayAt(e: PointerEvent) { this.ray(e); return this.raycaster.intersectObjects(this.meshes, false)[0]?.object.userData.tileKey as string | undefined; }
  private unitKeysFor(tk: string | undefined): string[] {
   if (!tk || !this.input) return [];
   const [lvStr, id] = tk.split(':'), lv = Number(lvStr);
-  const lvTiles = this.input.tiles.filter(t => (t.level ?? 0) === lv);
-  const sp = connectedSpaces(lvTiles, this.input.printer).find(x => x.tileIds.includes(id));
-  return sp ? sp.tileIds.map(tid => `${lv}:${tid}`) : [tk];
+  const { tiles, printer, levels = [], activeLevel = 0, selected, selectedIds, selectedElement = null } = this.input, lvTiles = tiles.filter(t => (t.level ?? 0) === lv);
+  const spaces = connectedSpaces(lvTiles, printer), groups = levels[lv]?.groups;
+  // Exactly what a click here would select.
+  const ids = lv === activeLevel ? clickSelection({ ids: selectedIds ?? [selected], part: selectedElement }, { id, part: null }, spaces, groups).ids : groupIds(id, spaces, groups);
+  return ids.map(tid => `${lv}:${tid}`);
  }
  private setHoverTile(id: string | undefined) {
   const next = this.unitKeysFor(id);
@@ -551,7 +552,7 @@ export class ViewportEngine {
  private setHover(h: Handle | undefined) {
   if (h?.id === this.hover?.id) return;
   this.hover = h; this.renderer.domElement.style.cursor = h ? this.cursorFor(h) : '';
-  this.markHot(); this.drawOverlay();
+  this.drawOverlay();
  }
 
  // ── Pointer ──
@@ -561,21 +562,21 @@ export class ViewportEngine {
   const h = this.pick(e); if (!h) return;
   const at = this.planeAt(e); if (!at) return;
   e.stopPropagation(); e.preventDefault(); this.down.handled = true;
-  const { settings: s, connection, printer, openJoint = defaultOpenJoint, levels = [], selected, activeLevel = 0 } = this.input, tiles = this.activeTiles(), ctx = this.hooks.context(), coord = h.axis === 'x' ? at.x : at.y;
+  const { settings: s, printer, selected } = this.input, { frame, rz } = this.activeGrid(), tiles = this.activeTiles(), ctx = this.hooks.context(), coord = h.axis === 'x' ? at.x : at.y;
   let origin: number, start: number[] = [], tile: Tile | undefined, space: MergedSpace | undefined, select: string | undefined;
   if (h.kind === 'seam') {
-   const rz = resolveZones(s, connection, printer, openJoint, levels.some(lv => lv.openSeams.length > 0));
-   start = h.axis === 'x' ? rz.zonesX : rz.zonesY; origin = seamAt(s, start, h.index);
+   start = h.axis === 'x' ? rz.zonesX : rz.zonesY; origin = seamAt(s, start, h.index) + (h.axis === 'x' ? frame.dx : frame.dy);
    // Keep the selection when it is inside one of the two zones being resized; otherwise pick a tray in the zone.
    const zKey = h.axis === 'x' ? 'zoneCol' : 'zoneRow', other = h.axis === 'x' ? at.y : at.x, cur = tiles.find(t => t.id === selected);
    if (!cur || ((cur[zKey] ?? cur[h.axis === 'x' ? 'column' : 'row']) !== h.index && (cur[zKey] ?? cur[h.axis === 'x' ? 'column' : 'row']) !== h.index + 1)) {
     select = (tiles.find(t => (t[zKey] ?? t[h.axis === 'x' ? 'column' : 'row']) === h.index && (h.axis === 'x' ? other >= t.y && other <= t.y + t.length : other >= t.x && other <= t.x + t.width)) || tiles.find(t => (t[zKey] ?? t[h.axis === 'x' ? 'column' : 'row']) === h.index))?.id;
    }
   } else if (h.kind === 'joint') {
-   const rz = resolveZones(s, connection, printer, openJoint, levels.some(lv => lv.openSeams.length > 0));
    const js = rz.jointSeams.find(j => j.axis === h.axis && j.zoneIndex === h.zoneIndex && j.splitIndex === h.index);
    if (!js) return;
-   start = [...js.pieces]; origin = js.position;
+   start = [...js.pieces]; origin = js.position + (h.axis === 'x' ? frame.dx : frame.dy);
+  } else if (h.kind === 'edge') {
+   origin = h.axis === 'x' ? h.a.x : h.a.y;
   } else if (h.kind === 'space-divider') {
    space = connectedSpaces(tiles, printer).find(sp => sp.id === h.spaceId);
    if (!space) return;
@@ -586,10 +587,10 @@ export class ViewportEngine {
    tile = tiles.find(t => t.id === h.tileId)!; origin = (h.axis === 'x' ? tile.x : tile.y) + dividerPositions(tile, h.axis)[h.index]; select = tile.id;
   }
   const cursor = this.cursorFor(h);
-  this.drag = { handle: h, pointerId: e.pointerId, grab: coord - origin, origin, ctx, start, tile, space, committed: '', cursor, last: { x: e.clientX, y: e.clientY } };
+  this.drag = { handle: h, pointerId: e.pointerId, grab: coord - origin, origin, ctx, start, select: select !== selected ? select : undefined, tile, space, committed: '', cursor, last: { x: e.clientX, y: e.clientY } };
   try { this.renderer.domElement.setPointerCapture(e.pointerId); } catch { /* synthetic events */ }
   this.controls.enabled = false; this.hover = h; this.renderer.domElement.style.cursor = cursor; document.documentElement.style.cursor = cursor;
-  this.hooks.begin(); if (select && select !== selected) this.hooks.select(select, activeLevel);
+  this.hooks.begin();
   this.drawOverlay();
  }
  private onMove(e: PointerEvent) {
@@ -604,35 +605,32 @@ export class ViewportEngine {
    if (e.pointerId !== d.pointerId) return;
    if (d.pending) this.step();
    const plan = d.plan, over = plan && (plan.errors[0] || plan.errors[1]) && plan.limit;
-   const handle = d.handle, lv = this.input?.activeLevel ?? 0;
-   const isDivider = handle.kind === 'divider' || handle.kind === 'space-divider';
    const wasClick = !!down && Math.hypot(e.clientX - down.x, e.clientY - down.y) <= 5 && !d.committed;
    this.finish();
    if (over) { this.lastLimit = { kind: over.kind, label: over.label, message: over.message }; this.hooks.limited(over.message); } else this.lastLimit = undefined;
    this.hooks.end(true);
-   if (isDivider && (wasClick || d.committed)) {
-    const sel: ElementSelection = handle.kind === 'divider'
-     ? { kind: 'divider', axis: handle.axis, index: handle.index, tileId: handle.tileId!, level: lv }
-     : { kind: 'space-divider', axis: handle.axis, index: handle.index, spaceId: handle.spaceId!, level: lv };
-    this.hooks.selectElement?.(sel);
-   } else if (wasClick && handle.kind === 'seam') {
-    const sw = this.pickSeamWall(handle, e);
-    if (sw) this.hooks.select(sw.tileId, sw.level, false);
-    this.hooks.selectElement?.(sw);
-   } else {
-    this.hooks.selectElement?.(null);
-   }
+   if (wasClick) this.click(e, d.handle);
    return;
   }
   if (!down || down.handled || e.button !== 0 || Math.hypot(e.clientX - down.x, e.clientY - down.y) > 5) return;
-  this.ray(e); const hit = this.raycaster.intersectObjects(this.meshes, false)[0];
-  if (hit) {
-   const additive = e.shiftKey || e.metaKey || e.ctrlKey;
-   this.hooks.select(hit.object.userData.tileId, hit.object.userData.level, additive);
-   this.hooks.selectElement?.(additive ? null : this.pickTileElement(hit));
-  } else {
-   this.hooks.selectElement?.(null);
-  }
+  this.click(e);
+ }
+ /** Report a click: the module and the part under the pointer (a wall top is a handle, which knows its part exactly). */
+ private click(e: PointerEvent, handle?: Handle) {
+  const lv = this.input?.activeLevel ?? 0; this.ray(e);
+  const hit = this.raycaster.intersectObjects(this.meshes, false)[0], hitId = hit?.object.userData.tileId as string | undefined, onLayer = hit?.object.userData.level === lv;
+  let id: string | undefined, level = lv, part: ElementSelection | null = null;
+  if (handle?.kind === 'divider') { id = handle.tileId; part = { kind: 'divider', axis: handle.axis, index: handle.index, tileId: handle.tileId!, level: lv }; }
+  else if (handle?.kind === 'space-divider') {
+   const ids = connectedSpaces(this.activeTiles(), this.input!.printer).find(sp => sp.id === handle.spaceId)?.tileIds ?? [];
+   id = ids.find(x => onLayer && x === hitId) ?? ids[0]; part = { kind: 'space-divider', axis: handle.axis, index: handle.index, spaceId: handle.spaceId!, level: lv };
+  } else if (handle?.kind === 'seam') { const wall = this.pickSeamWall(handle, e); if (wall) { id = onLayer ? hitId : wall.tileId; part = wall; } }
+  if (!id && hit) { id = hitId; level = hit.object.userData.level ?? 0; part = this.pickTileElement(hit); }
+  if (!id) { this.lastClick = undefined; this.hooks.pick(null); return; }
+  const command = e.metaKey || e.ctrlKey, key = `${level}:${id}`, prev = this.lastClick;
+  const deeper = !e.shiftKey && !command && !!prev && prev.key === key && e.timeStamp - prev.at < 500 && Math.hypot(e.clientX - prev.x, e.clientY - prev.y) <= 8;
+  this.lastClick = deeper ? undefined : { x: e.clientX, y: e.clientY, at: e.timeStamp, key };
+  this.hooks.pick({ id, level, part, additive: e.shiftKey || command, direct: e.shiftKey && command, deeper });
  }
  /** Shift / Alt pressed or released mid-drag: plan again at the last pointer position with the new snap mode. */
  private modifier(e: KeyboardEvent) {
@@ -644,7 +642,7 @@ export class ViewportEngine {
   const d = this.drag; if (!d) return;
   this.drag = undefined; this.controls.enabled = true; document.documentElement.style.cursor = '';
   try { this.renderer.domElement.releasePointerCapture(d.pointerId); } catch { /* already released */ }
-  this.chips = []; this.markHot(); this.drawOverlay();
+  this.chips = []; this.drawOverlay();
  }
  /** Esc / pointer cancel: revert the whole drag. */
  cancel() { if (!this.drag) return; this.finish(); this.hooks.end(false); }
@@ -652,7 +650,7 @@ export class ViewportEngine {
  private step() {
   const d = this.drag!, e = d.pending!; d.pending = undefined;
   const at = this.planeAt({ clientX: e.x, clientY: e.y }); if (!at) return;
-  const h = d.handle, pos = (h.axis === 'x' ? at.x : at.y) - d.grab, stepMm = snapStep(e);
+  const h = d.handle, pos = (h.axis === 'x' ? at.x : at.y) - d.grab, stepMm = snapStep(e), before = d.committed;
   if (h.kind === 'seam') {
    const a = d.start[h.index], delta = stepMm ? snapTo(a + pos - d.origin, stepMm) - a : pos - d.origin;
    const plan = d.plan = planZoneSeam(d.ctx, h.axis, h.index, d.start, delta), key = plan.sizes.join(',');
@@ -661,6 +659,11 @@ export class ViewportEngine {
    const a = d.start[h.index], delta = stepMm ? snapTo(a + pos - d.origin, stepMm) - a : pos - d.origin;
    const plan = d.plan = planJointSeam(d.ctx, h.axis, h.zoneIndex!, h.index, d.start, delta), key = plan.fractions.map(v => v.toFixed(6)).join(',');
    if (key !== d.committed) { d.committed = key; this.hooks.setJointSplit?.(`${h.axis}:${h.zoneIndex!}`, plan.fractions); }
+  } else if (h.kind === 'edge') {
+   // Snap the outer face, measured from the drawer's usable area.
+   const u = d.origin - this.input!.settings.clearance + (h.index ? 1 : -1) * this.input!.settings.wall / 2, delta = stepMm ? snapTo(u + pos - d.origin, stepMm) - u : pos - d.origin;
+   const plan = d.plan = planLayerEdge(d.ctx, h.axis, h.index as 0 | 1, delta), key = JSON.stringify(plan.span);
+   if ((Math.abs(delta) > 1e-6 || d.committed) && key !== d.committed) { d.committed = key; this.hooks.setFootprint?.(plan.grid); }
   } else if (h.kind === 'space-divider') {
    const sp = d.space!, isX = h.axis === 'x';
    const u0 = Math.min(...sp.tiles.map(t => isX ? t.x : t.y));
@@ -672,6 +675,7 @@ export class ViewportEngine {
    const plan = d.plan = planDivider(d.ctx, t, h.axis, h.index, (stepMm ? snapTo(local, stepMm) : local) / size), key = String(plan.fraction);
    if (key !== d.committed) { d.committed = key; this.hooks.setLayout(t.id, plan.layout, t.level ?? 0); }
   }
+  if (!before && d.committed && d.select) this.hooks.select(d.select, this.input?.activeLevel ?? 0);
   this.drawOverlay();
  }
 
@@ -724,6 +728,9 @@ export class ViewportEngine {
    return;
   }
   if (!h) return;
+  const { frame } = this.activeGrid(), low = this.input.levels?.[this.input.activeLevel ?? 0]?.baseZ ?? 0, shift = h.axis === 'x' ? frame.dx : frame.dy;
+  /** The layer's extent across the drag axis. */
+  const across: [number, number] = h.axis === 'x' ? [s.clearance + frame.dy, s.clearance + frame.dy + frame.length] : [s.clearance + frame.dx, s.clearance + frame.dx + frame.width];
   const plan = d.plan, danger = C.danger, off = Math.max(8, this.span * 0.045), dash = Math.max(2, Math.round(this.span / 120));
   // In-plane helpers: u runs along the drag axis, v across it.
   const P = (u: number, v: number, z = top) => h.axis === 'x' ? new THREE.Vector3(u, v, z) : new THREE.Vector3(v, u, z);
@@ -733,7 +740,7 @@ export class ViewportEngine {
   };
   const ghost = (u0: number, u1: number, v0: number, v1: number) => {
    if (u1 - u0 < 0.2) return;
-   const box = new THREE.BoxGeometry(...(h.axis === 'x' ? [u1 - u0, v1 - v0, H] : [v1 - v0, u1 - u0, H]) as [number, number, number]), c = P((u0 + u1) / 2, (v0 + v1) / 2, H / 2);
+   const tall = Math.max(0.5, H - low), box = new THREE.BoxGeometry(...(h.axis === 'x' ? [u1 - u0, v1 - v0, tall] : [v1 - v0, u1 - u0, tall]) as [number, number, number]), c = P((u0 + u1) / 2, (v0 + v1) / 2, low + tall / 2);
    const fillMesh = new THREE.Mesh(box, this.basic(danger, 0.06)); fillMesh.position.copy(c); fillMesh.renderOrder = 11; this.overlay.add(fillMesh);
    const edges = new THREE.LineSegments(new THREE.EdgesGeometry(box), this.lineMat(danger, 0.9, false)); edges.position.copy(c); edges.renderOrder = 13; this.overlay.add(edges);
   };
@@ -746,14 +753,14 @@ export class ViewportEngine {
    if (chip) this.chips.push({ text: error ? `${text} — ${error}` : text, tone: error ? 'error' : 'ok', at: P((u0 + u1) / 2, v) });
   };
   /** Limit marker; each tag steps further out so two never overlap. */
-  const mark = (u: number, v0: number, v1: number, label: string, k: number) => { line([P(u, v0, top), P(u, v1, top)], danger, 1, true); line([P(u, v0, 0.2), P(u, v1, 0.2)], danger, 0.7, true); line([P(u, v1, 0.2), P(u, v1, top)], danger, 0.7, true); this.chips.push({ text: label, tone: 'mark', at: P(u, v1 + off * (0.35 + 0.8 * k), top) }); };
+  const mark = (u: number, v0: number, v1: number, label: string, k: number) => { line([P(u, v0, top), P(u, v1, top)], danger, 1, true); line([P(u, v0, low + 0.2), P(u, v1, low + 0.2)], danger, 0.7, true); line([P(u, v1, low + 0.2), P(u, v1, top)], danger, 0.7, true); this.chips.push({ text: label, tone: 'mark', at: P(u, v1 + off * (0.35 + 0.8 * k), top) }); };
   // Within the limits both spans get a callout; past a limit only the span that hit it does (one red callout).
   const over = !!(plan.errors[0] || plan.errors[1]), side = plan.limit?.side ?? (plan.errors[0] ? 0 : 1), callout = (i: 0 | 1) => !over || i === side;
   const mm = (n: number) => `${fmt(Math.max(0, n))} mm`;
   if (isSeam(plan)) {
-   const i = h.index, sizes = plan.sizes, startU = moduleStart(s, d.start, i), seam = seamAt(s, sizes, i), req = plan.requested, reqSeam = startU + req[0] + s.gap / 2;
-   const across = h.axis === 'x' ? [s.clearance, s.length - s.clearance] : [s.clearance, s.width - s.clearance], [v0, v1] = across;
-   const rows = this.input.tiles.filter(t => (h.axis === 'x' ? t.column : t.row) === i);
+   const i = h.index, sizes = plan.sizes, startU = moduleStart(s, d.start, i) + shift, seam = seamAt(s, sizes, i) + shift, req = plan.requested, reqSeam = startU + req[0] + s.gap / 2;
+   const [v0, v1] = across;
+   const rows = this.activeTiles().filter(t => (h.axis === 'x' ? t.zoneCol ?? t.column : t.zoneRow ?? t.row) === i);
    const spans = rows.map(t => h.axis === 'x' ? [t.y, t.y + t.length] : [t.x, t.x + t.width]);
    if (plan.errors[0]) for (const [a, b] of spans) ghost(startU, startU + Math.max(0, req[0]), a, b);
    if (plan.errors[1]) for (const [a, b] of spans) ghost(reqSeam + s.gap / 2, reqSeam + s.gap / 2 + Math.max(0, req[1]), a, b);
@@ -770,7 +777,7 @@ export class ViewportEngine {
    let startU = h.zoneStart ?? s.clearance;
    for (let j = 0; j < i; j++) startU += d.start[j] + s.gap;
    const seam = startU + plan.sizes[i] + s.gap / 2, req = plan.requested, reqSeam = startU + req[0] + s.gap / 2;
-   const across = h.axis === 'x' ? [s.clearance, s.length - s.clearance] : [s.clearance, s.width - s.clearance], [v0, v1] = across;
+   const [v0, v1] = across;
    if (plan.errors[0]) ghost(startU, startU + Math.max(0, req[0]), v0, v1);
    if (plan.errors[1]) ghost(reqSeam + s.gap / 2, reqSeam + s.gap / 2 + Math.max(0, req[1]), v0, v1);
    bar(P(seam, v0), P(seam, v1), h.axis, thick(h.width), C.blueprint);
@@ -780,6 +787,12 @@ export class ViewportEngine {
    const v = v0 - off, e0 = plan.errors[0], e1 = plan.errors[1];
    dim(startU, startU + Math.max(0, req[0]), v, v0, `Piece ${i + 1}: ${mm(req[0])}`, e0, callout(0));
    dim(reqSeam + s.gap / 2, reqSeam + s.gap / 2 + Math.max(0, req[1]), v, v0, `Piece ${i + 2}: ${mm(req[1])}`, e1, callout(1));
+  } else if (isEdge(plan)) {
+   const [u0, u1] = plan.span, [v0, v1] = across, error = plan.errors[0], v = v0 - off, edge = h.index ? u1 : u0;
+   bar(P(edge, v0), P(edge, v1), h.axis, thick(s.wall), C.signal);
+   if (error) line([P(plan.requested, v0 - off * 0.5), P(plan.requested, v1)], danger, 0.9, true);
+   plan.marks.forEach((m, k) => mark(d.origin + m.at, v0 - off * 1.4, v1 + off * 0.3, m.label, k));
+   dim(u0, u1, v, v0, `Layer ${(this.input.activeLevel ?? 0) + 1}: ${mm(u1 - u0)}`, error, true);
   } else if (isSpaceDivider(plan)) {
    const sp = d.space!, isX = h.axis === 'x';
    const v0 = Math.min(...sp.tiles.map(t => isX ? t.y : t.x));
@@ -857,7 +870,7 @@ export class ViewportEngine {
   return {
    hover: this.hover?.id, editable: !!this.input?.editable, exploded: !!this.input?.exploded, view: this.input?.view, auto: this.auto,
    camera: this.camera.position.toArray(), lastLimit: this.lastLimit,
-   drag: d ? { handle: d.handle.id, requested: p?.requested, committed: p ? (isSeam(p) || isJoint(p) ? p.sizes : isSpaceDivider(p) ? p.position : p.fraction) : undefined, errors: p?.errors, limit: p?.limit && { kind: p.limit.kind, label: p.limit.label, message: p.limit.message }, marks: p?.marks, overLimit: !!p && !!(p.errors[0] || p.errors[1]) } : null,
+   drag: d ? { handle: d.handle.id, requested: p?.requested, committed: p ? (isSeam(p) || isJoint(p) ? p.sizes : isEdge(p) ? p.span : isSpaceDivider(p) ? p.position : p.fraction) : undefined, errors: p?.errors, limit: p?.limit && { kind: p.limit.kind, label: p.limit.label, message: p.limit.message }, marks: p?.marks, overLimit: !!p && !!(p.errors[0] || p.errors[1]) } : null,
    chips: this.chips.map(c => ({ text: c.text, tone: c.tone })),
   };
  }
@@ -866,12 +879,11 @@ export class ViewportEngine {
   cancelAnimationFrame(this.frame); this.resize.disconnect(); this.cleanup.forEach(f => f()); this.controls.dispose();
   this.chipEls.forEach(el => el.remove());
   this.plateTagEls.forEach(el => el.remove());
-  clear(this.stage, true, true); clear(this.dims); clear(this.dots, true, true); clear(this.trays, false); clear(this.overlay);
+  clear(this.stage, true, true); clear(this.dims); clear(this.trays, false); clear(this.overlay);
   this.mats.forEach(m => m.dispose()); this.mats.clear();
   for (const e of this.cache.values()) { e.geometry.dispose(); e.edges.dispose(); e.land.dispose(); e.detail.dispose(); }
   for (const e of this.rodCache.values()) { e.geometry.dispose(); e.edges.dispose(); }
   this.pickBox.dispose(); this.pickMaterial.dispose(); this.key.shadow.map?.dispose();
-  this.rest.forEach(p => (p.material as THREE.PointsMaterial).map?.dispose());
   this.renderer.dispose(); this.renderer.domElement.remove();
  }
 }
@@ -895,14 +907,6 @@ function centerline(points: THREE.Vector3[], color: number, opacity: number, uni
  }
  const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(out, 3));
  return new THREE.LineSegments(g, new THREE.LineBasicMaterial({ color, transparent: true, opacity }));
-}
-/** Point positions for a Points object (its geometry replaced; the material, and so its program, stays). */
-function setPoints(p: THREE.Points, at: THREE.Vector3[]) { p.geometry.dispose(); p.geometry = new THREE.BufferGeometry().setFromPoints(at.map(v => new THREE.Vector3(v.x, v.y, v.z + 0.3))); }
-/** A hollow square sprite, exactly `px` device pixels with a `line`-pixel border, white (tinted by the material color). */
-function hollow(px: number, line: number) {
- const c = document.createElement('canvas'); c.width = c.height = px;
- const g = c.getContext('2d'); if (g) { g.fillStyle = '#fff'; g.fillRect(0, 0, px, px); g.clearRect(line, line, px - 2 * line, px - 2 * line); }
- const t = new THREE.CanvasTexture(c); t.magFilter = t.minFilter = THREE.NearestFilter; t.generateMipmaps = false; return t;
 }
 /** Remove a group's children, disposing their geometry (tray geometry is cached: pass false). Materials are cached and shared, so only `materials` disposes them. */
 function clear(group: THREE.Group, geometry = true, materials = false) {
