@@ -281,13 +281,18 @@ test('a preset or full-round finish follows wall, base and height edits; custom 
 
 test('dense layouts mesh fast and closed: the top land is capped per compartment', () => {
  const s = { ...defaults, height: 20, drawerHeight: 30, wall: 1.2, finish: { ...SOFT, rimSize: 0.6 } };
+ // Compared with a smaller tray on the same computer, so a slow or busy one does not fail: 3.5× the compartments take about 4×
+ // the time (up to 5.3× measured under load). Work that grows with every pair of compartments would take 12×.
+ const ms: number[] = [];
  for (const [n, check] of [[16, true], [30, false]] as const) {
   const t: Tile = { ...lone(s, 200, 200), layout: { columns: n, rows: n } }, before = capStats.global;
   let best = Infinity, g!: THREE.BufferGeometry;
   for (let i = 0; i < 3; i++) { const t0 = performance.now(); g = tileGeometry(t, s); best = Math.min(best, performance.now() - t0); }
   assert.equal(capStats.global, before, 'Per-compartment top caps');
-  if (check) solid(g); else assert.ok(best < 400, `${n}×${n} SOFT: ${best.toFixed(0)} ms`);
+  if (check) solid(g);
+  ms.push(best);
  }
+ assert.ok(ms[1] < 7 * ms[0], `16×16: ${ms[0].toFixed(0)} ms, 30×30: ${ms[1].toFixed(0)} ms`);
 });
 
 test('bottomless: every preset × joint × flare × layout is one closed, open-bottom solid with exact material savings', () => {

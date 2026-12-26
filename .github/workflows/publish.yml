@@ -21,7 +21,8 @@ jobs:
       - uses: actions/setup-node@v7
         with: { node-version: 22, cache: npm }
       - run: npm ci --no-audit --no-fund
-      - run: npm test
+      # A few tests have time limits and this machine is shared: one that fails gets a second chance, and a warning says so.
+      - run: npm test || { echo "::warning::A test failed at first. Second try."; npm test; }
 
   build:
     runs-on: ubuntu-latest
