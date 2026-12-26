@@ -34,6 +34,7 @@
     "site:printers": "node site/catalog.mjs",
     "site:build": "node site/fetch.mjs && tsc -b && vite build --mode public",
     "site:preview": "vite preview --mode public --outDir dist-public --host localhost --port 4180 --strictPort",
+    "screenshots": "tsx tools/screenshots.mts",
     "mock:printer": "node tools/mock-moonraker.mjs"
   },
   "dependencies": {
