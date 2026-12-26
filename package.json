@@ -30,6 +30,10 @@
     "restore:projects": "tsx tools/restore-projects.ts",
     "import:history": "tsx tools/import-history.ts",
     "compact:library": "tsx tools/compact-library.ts",
+    "site:fetch": "node site/fetch.mjs",
+    "site:printers": "node site/catalog.mjs",
+    "site:build": "node site/fetch.mjs && tsc -b && vite build --mode public",
+    "site:preview": "vite preview --mode public --outDir dist-public --host localhost --port 4180 --strictPort",
     "mock:printer": "node tools/mock-moonraker.mjs"
   },
   "dependencies": {

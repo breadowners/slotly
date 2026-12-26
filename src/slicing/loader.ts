@@ -3,7 +3,8 @@
  * the main thread), falling back to the main thread where workers are unavailable. Keeps the last few models.
  */
 import { parseGcode, type GcodeModel } from './gcode';
-import { BridgeError, gcodeUrl } from './api';
+import { PUBLIC } from '../site';
+import { BridgeError, fetchGcodeBlob, gcodeUrl } from './api';
 
 const CACHE = 4;
 const cache = new Map<string, GcodeModel>();
@@ -30,6 +31,11 @@ export const cachedModel = (jobId: string) => cache.get(jobId) ?? null;
 /** Parsed toolpaths of a slice result. Rejects with BridgeError (status 404 = result gone, slice again). */
 export async function loadGcodeModel(jobId: string, url = gcodeUrl(jobId, true)): Promise<GcodeModel> {
  const hit = cache.get(jobId); if (hit) return remember(jobId, hit);
+ if (!PUBLIC) return read(jobId, url);
+ const local = URL.createObjectURL(await fetchGcodeBlob(jobId));
+ try { return await read(jobId, local); } finally { URL.revokeObjectURL(local); }
+}
+async function read(jobId: string, url: string): Promise<GcodeModel> {
  const w = getWorker();
  if (w) {
   try {

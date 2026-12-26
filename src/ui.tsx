@@ -1,3 +1,4 @@
+import { PUBLIC } from './site';
 import React, { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
 import { dividerFractions, type Layout, type Settings, type Tile } from './geometry';
 import type { Printer } from './printers';
@@ -190,7 +191,7 @@ export function TitleBlock({ sheet, cells, footer, caption }: { sheet: number; c
   {caption && <div className="fig-caption tb-caption" aria-live="polite">{caption}</div>}
   <ProjectCell />
   <div className="tb-cell" data-k="dwg" title="Drawing number: changes with the design"><span>Dwg No.</span><b>{drawingNo}</b></div>
-  <div className="tb-cell" data-k="sheet" data-hide="sm"><span>Sheet</span><b>{sheet} / 3</b></div>
+  <div className="tb-cell" data-k="sheet" data-hide="sm"><span>Sheet</span><b>{sheet} / {PUBLIC ? 2 : 3}</b></div>
   {all.map(c => <div key={c.label} className="tb-cell" data-k={c.label === footer.label ? 'footer' : c.label.toLowerCase()} data-span={c.span} data-hide={c.hide} title={c.title}><span>{c.label}</span><b data-tone={c.tone}>{c.value}</b></div>)}
  </div>;
 }

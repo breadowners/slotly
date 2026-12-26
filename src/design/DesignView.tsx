@@ -10,7 +10,12 @@ import { parseProject } from '../project';
 import { planDivider, planJointSeam, planSpaceDivider, type DividerPlan, type SpaceDividerPlan } from '../drag';
 import { DimField, MiniTile, NumField, ProjectCell, Range, Stepper, fmt, mm, pad } from '../ui';
 import { COLORS, newDrawerId, useAppState } from '../appState';
+import MyDesigns, { KeptNote } from '../designs/MyDesigns';
+import { designs, fileName } from '../designs/store';
 import SaveDialog from '../library/SaveDialog';
+import { PUBLIC } from '../site';
+import { isGeneric } from '../slicing/browser/catalog';
+import { PrinterRow } from '../slicing/browser/ui';
 import FinishPanel from './FinishPanel';
 import { clampFinish, finishName, finishable, fittedPreset, followFinish, resolveFinish, type FinishPreset } from '../finish';
 import { defaultOpenJoint, defaultRodConfig, divideMergedSpace, placeSpaceDividers, OPEN_JOINT_LIMITS, ROD_LIMITS, seamKey, spaceDividerCoords, spaceDividerCount, totalStackHeight, type MergedSpace, type OpenSeamJoint, type RodConfig, type RodPlacement } from '../levels';
@@ -107,7 +112,7 @@ export default function DesignView() {
   printer, settings, layouts, connection, color, openSeams, excluded, openJoint, upperLevels, rodConfig, activeLevel, setActiveLevel,
   setSettings, setLayouts, setConnection, setOpenSeams, setExcluded, setOpenJoint, setUpperLevels, setRodConfig, setColor,
   setLevelLayout, setLevelLayoutsAll, toggleLevelSeam, addLevel, removeLevel, updateUpperLevel, restoreModule, deleteModules, editLayerGrid, setLayerCount, evenLayerGrid, setGroups, setLevelGroups,
-  choosePrinter, loadProject, setDrawerId, setRevisionId, setProjectName, tiles, levelTiles, levels, rods, spaces, errors: allErrors, invalid, plates, tilePlateIndex, plateFill, project, theme, notify, undo, redo, projectName, jointTestOpen, setJointTestOpen, setSliceTarget, drawingNo,
+  choosePrinter, loadProject, drawerId, setDrawerId, setRevisionId, setProjectName, tiles, levelTiles, levels, rods, spaces, errors: allErrors, invalid, plates, tilePlateIndex, plateFill, project, theme, notify, undo, redo, projectName, jointTestOpen, setJointTestOpen, setSliceTarget, drawingNo,
 } = useAppState();
  const { setTab } = useShell();
  const jumpToPlate = (plateIndex: number) => {
@@ -165,6 +170,7 @@ export default function DesignView() {
    const isZ = k === 'z' || e.code === 'KeyZ';
    const isY = k === 'y' || e.code === 'KeyY';
    const isRedo = (isZ && e.shiftKey) || (isY && e.ctrlKey && !e.metaKey);
+   if (PUBLIC && k === 's' && !e.shiftKey) { e.preventDefault(); setSaveOpen(true); return; }
    if (!isZ && !isRedo) return;
    if ((e.target as HTMLElement | null)?.closest?.('input[type="text"], input[type="search"], textarea, [contenteditable="true"]')) return;
    e.preventDefault();
@@ -586,16 +592,16 @@ export default function DesignView() {
   return { min: 20, max: Math.max(20, Math.floor((total - (count - 1) * 20) * 10) / 10), count, value: curVal, pieces };
  };
 
- const saveProject = () => { download(JSON.stringify(project, null, 2), `${projectName.trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'my-drawer'}.slotly.json`, 'application/json'); notify('Project saved.'); };
- const importProject = async (file: File) => { try { loadProject(parseProject(JSON.parse(await file.text())), { drawerId: newDrawerId(), name: file.name.replace(/(\.slotly)?\.json$/i, '').slice(0, 40) || 'Untitled' }); setSelectedIds(['0-0']); setSelectedElement(null); notify('Project opened.'); } catch { notify('Could not open this file. Choose a valid Slotly project.', 'error'); } };
+ const saveProject = () => { download(JSON.stringify(project, null, 2), fileName(projectName), 'application/json'); notify('Project saved.'); };
+ const importProject = async (file: File) => { try { loadProject(parseProject(JSON.parse(await file.text())), { drawerId: newDrawerId(), name: file.name.replace(/(\.slotly)?\.json$/i, '').slice(0, 40) || 'Untitled' }); setSelectedIds(['0-0']); setSelectedElement(null); setSaveOpen(false); notify('Project opened.'); } catch { notify('Could not open this file. Choose a valid Slotly project.', 'error'); } };
  const startFresh = () => {
-  setDrawerId(newDrawerId()); setRevisionId(undefined); setProjectName('Untitled');
+  setDrawerId(newDrawerId()); setRevisionId(undefined); setProjectName(PUBLIC ? designs.nextName() : 'Untitled');
   setSettings(printerErrors(printer).length ? defaults : { ...defaults, maxTile: tileLimit });
   setLayouts({}); setConnection(defaultConnection);
   setOpenSeams([]); setExcluded([]); setGroups([]); setOpenJoint(defaultOpenJoint);
   setUpperLevels([]); setRodConfig(defaultRodConfig);
   setActiveLevel(0); setSelectedIds(['0-0']); setSelectedElement(null);
-  notify('Reset to defaults.');
+  notify(PUBLIC && designs.has(drawerId) ? `New design. “${projectName}” is in My designs.` : 'Reset to defaults.');
  };
  const exportFiles = () => {
   if (allErrors.length || !current) return;
@@ -702,9 +708,9 @@ export default function DesignView() {
   <TopbarSlot>
    <nav className="topbar-actions" aria-label="Design actions">
     <button className="btn ghost" title="Quick guide" onClick={() => setHelpOpen(true)}>Guide</button>
-    <button className="btn ghost" title="Open project" onClick={() => input.current?.click()}>Open</button>
+    {PUBLIC ? <button className="btn secondary" title="Your saved designs" onClick={() => setSaveOpen(true)}>My designs</button> : <button className="btn ghost" title="Open project" onClick={() => input.current?.click()}>Open</button>}
     <input type="file" ref={input} hidden accept=".json" onChange={e => { const f = e.target.files?.[0]; if (f) void importProject(f); e.target.value = ''; }} />
-    <button className="btn secondary" title="Save project" onClick={() => setSaveOpen(true)} disabled={invalid}>Save</button>
+    {!PUBLIC && <button className="btn secondary" title="Save project" onClick={() => setSaveOpen(true)} disabled={invalid}>Save</button>}
     <button className="btn secondary" title="Print compact tolerance test coupons for your joints" onClick={() => setJointTestOpen(true)}>Test joints</button>
     <button className="btn primary" onClick={() => setExportOpen(true)} disabled={invalid}>Export</button>
    </nav>
@@ -717,7 +723,7 @@ export default function DesignView() {
      <DimField label="Width" value={settings.width} min={20} max={2000} grow onChange={n => update('width', n)} />
      <DimField label="Length" value={settings.length} min={20} max={2000} grow onChange={n => update('length', n)} />
      <DimField label="Depth" value={settings.drawerHeight} min={6} max={500} grow onChange={n => update('drawerHeight', n)} />
-     <div className="field">
+     {PUBLIC ? <PrinterRow hint /> : <div className="field">
       <label className="field-label static" htmlFor="printer-select">Printer</label>
       <select id="printer-select" className="select wide" value={printer.id} onChange={e => {
        const id = e.target.value;
@@ -727,8 +733,8 @@ export default function DesignView() {
        {PRINTERS.map(p => <option key={p.id} value={p.id}>{p.name} ({p.width}×{p.length})</option>)}
        <option value="custom">Custom…</option>
       </select>
-     </div>
-     {printer.id === 'custom' && <div className="sub-box">
+     </div>}
+     {printer.id === 'custom' && (!PUBLIC || !printer.model || isGeneric(printer.model)) && <div className="sub-box">
       {(['width', 'length', 'height'] as const).map(k => <NumField key={k} label={`Bed ${k}`} value={printer[k]} min={50} onChange={n => choosePrinter({ ...printer, [k]: n })} />)}
      </div>}
     </Group>
@@ -1147,10 +1153,14 @@ export default function DesignView() {
    {flash
     ? <span className="status-main status-flash" role="alert">{flash}</span>
     : <span className="status-main"><i className={`status-dot${invalid ? ' warn' : structure.weak.length ? ' error' : ''}`} />{invalid ? allErrors[0] : structure.weak.length ? `${structure.weak.length} upper ${structure.weak.length === 1 ? 'tray' : 'trays'} would not stay up` : 'Ready to print'}</span>}
+   {PUBLIC && <KeptNote />}
    <span className="seg mono">{printer.name}</span>
   </StatusbarSlot>
 
-  {saveOpen && <SaveDialog close={() => setSaveOpen(false)} download={saveProject} />}
+  {saveOpen && (PUBLIC ? <MyDesigns onClose={() => setSaveOpen(false)} onNew={() => { startFresh(); setSaveOpen(false); }} onFile={() => input.current?.click()}
+   download={(text, name) => { download(text, name, 'application/json'); notify('File downloaded.'); }}
+   onOpen={d => { loadProject(d.project, { drawerId: d.id, name: d.name }); setSelectedIds(['0-0']); setSelectedElement(null); setSaveOpen(false); notify(`“${d.name}” opened.`); }} />
+   : <SaveDialog close={() => setSaveOpen(false)} download={saveProject} />)}
   {exportOpen && <div className="modal-backdrop" onClick={() => setExportOpen(false)}><section className="modal export-modal" role="dialog" aria-modal="true" aria-labelledby="export-title" onClick={e => e.stopPropagation()}>
    <header className="modal-head"><div><span className="micro">{printer.name}</span><h2 id="export-title">Export for printing</h2></div><button className="icon-btn" aria-label="Close export" onClick={() => setExportOpen(false)}>×</button></header>
    <div className="modal-body">
@@ -1174,9 +1184,11 @@ export default function DesignView() {
     { title: 'Merge tiles for bigger spaces', text: 'Click any seam bar in the right grid to remove the wall between tiles. Pieces lock together with flat floor dovetails and stepped wall lap joints.' },
     { title: 'Add stacked layers', text: 'Click + L2 to add an upper layer held up by rods. Each layer has its own width, length, columns and rows: drag its walls or outer edges in 3D. Trays shown in red would not stay up: press Add rods.' },
     { title: 'Select, group & delete', text: 'Click a module, or double-click for one wall, divider or floor, then press Delete. Shift-click adds modules; Ctrl/⌘ G groups them so they select and delete together.' },
-    { title: 'Export & print', text: 'Download arranged 3MF/STL plates (with flat-printed rods if enabled) or switch to Slice & Print.' },
+    PUBLIC ? { title: 'Slice or export', text: 'Slice makes the G-code for your printer, right here in the browser. Export downloads the arranged plates as 3MF and STL for your own slicer.' }
+     : { title: 'Export & print', text: 'Download arranged 3MF/STL plates (with flat-printed rods if enabled) or switch to Slice & Print.' },
+    ...(PUBLIC ? [{ title: 'Come back later', text: 'My designs keeps every drawer you make in this browser, without an account. Download one as a file to keep it for good.' }] : []),
    ].map((s, i) => <li key={i}><span className="mono step-n">{pad(i + 1)}</span><div><strong>{s.title}</strong><p>{s.text}</p></div></li>)}</ol>
-   <footer className="modal-foot"><small>Drag walls in 3D to resize</small><button className="btn primary" onClick={() => setHelpOpen(false)}>Done</button></footer>
+   <footer className="modal-foot"><small>{PUBLIC ? <a className="link-inline" href="https://github.com/breadowners/slotly" target="_blank" rel="noreferrer">Open source on GitHub</a> : 'Drag walls in 3D to resize'}</small><button className="btn primary" onClick={() => setHelpOpen(false)}>Done</button></footer>
   </section></div>}
  </>;
 }

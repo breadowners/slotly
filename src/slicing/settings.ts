@@ -10,7 +10,7 @@ export type Overrides = Record<string, OverrideValue>;
 export type BaseValues = Record<string, string>;
 
 export const LAYER_PRESETS = [0.12, 0.16, 0.2, 0.28] as const;
-export const FILL_LABELS: Record<string, string> = { rectilinear: 'Rectilinear', alignedrectilinear: 'Aligned rectilinear', grid: 'Grid', triangles: 'Triangles', stars: 'Stars', cubic: 'Cubic', line: 'Line', concentric: 'Concentric', honeycomb: 'Honeycomb', '3dhoneycomb': '3D honeycomb', gyroid: 'Gyroid', hilbertcurve: 'Hilbert curve', archimedeanchords: 'Archimedean chords', octagramspiral: 'Octagram spiral', adaptivecubic: 'Adaptive cubic', supportcubic: 'Support cubic', lightning: 'Lightning' };
+export const FILL_LABELS: Record<string, string> = { rectilinear: 'Rectilinear', alignedrectilinear: 'Aligned rectilinear', grid: 'Grid', triangles: 'Triangles', stars: 'Stars', cubic: 'Cubic', line: 'Line', concentric: 'Concentric', honeycomb: 'Honeycomb', '3dhoneycomb': '3D honeycomb', gyroid: 'Gyroid', hilbertcurve: 'Hilbert curve', archimedeanchords: 'Archimedean chords', octagramspiral: 'Octagram spiral', adaptivecubic: 'Adaptive cubic', supportcubic: 'Support cubic', lightning: 'Lightning', crosshatch: 'Cross hatch' };
 export const SEAM_LABELS: Record<string, string> = { random: 'Random', nearest: 'Nearest', aligned: 'Aligned', rear: 'Rear' };
 
 /** The values overrides apply to: the profile's, with the selected filament preset's on top (as the bridge merges them). */

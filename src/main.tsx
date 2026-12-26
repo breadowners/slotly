@@ -13,12 +13,15 @@ import { Glyph } from './ui';
 import { printerStore } from './manufacturing/printer';
 import LibraryView from './library/LibraryView';
 import JointTestModal from './JointTestModal';
+import { PUBLIC } from './site';
+import { KeepDesign } from './designs/MyDesigns';
+import { Welcome } from './slicing/browser/ui';
 
 const META: Record<TabId, { label: string; View: () => React.ReactNode }> = {
  design: { label: 'Design', View: DesignView },
  slicing: { label: 'Slice', View: SlicingView },
- manufacturing: { label: 'Print', View: ManufacturingView },
- library: { label: 'Library', View: LibraryView },
+ manufacturing: { label: 'Print', View: PUBLIC ? () => null : ManufacturingView },
+ library: { label: 'Library', View: PUBLIC ? () => null : LibraryView },
 };
 
 function useDesignHint(): TabHint {
@@ -34,8 +37,8 @@ function App() {
  // Views mount on first visit and then stay mounted, so their state survives tab switches.
  const [visited, setVisited] = useState<Set<TabId>>(() => new Set([tab]));
  useEffect(() => { setVisited(v => v.has(tab) ? v : new Set(v).add(tab)); }, [tab]);
- useEffect(() => { printerStore.init(); }, []);
- const hints: Record<TabId, TabHint> = { design: useDesignHint(), slicing: useSlicingHint(), manufacturing: useManufacturingHint(), library: null };
+ useEffect(() => { if (!PUBLIC) printerStore.init(); }, []);
+ const hints: Record<TabId, TabHint> = { design: useDesignHint(), slicing: useSlicingHint(), manufacturing: PUBLIC ? null : useManufacturingHint(), library: null };
  const tabRefs = useRef<Partial<Record<TabId, HTMLButtonElement | null>>>({});
  const onTabKey = (e: React.KeyboardEvent) => {
   const i = TABS.indexOf(tab), next = e.key === 'ArrowRight' ? TABS[(i + 1) % TABS.length] : e.key === 'ArrowLeft' ? TABS[(i + TABS.length - 1) % TABS.length] : e.key === 'Home' ? TABS[0] : e.key === 'End' ? TABS[TABS.length - 1] : null;
@@ -71,6 +74,7 @@ function App() {
 
    <footer className="statusbar" ref={setStatus} />
    <JointTestModal />
+   {PUBLIC && <><KeepDesign /><Welcome /></>}
    {toast && <div className="toast" role={toastTone === 'error' ? 'alert' : 'status'} data-tone={toastTone}><span>{toast}</span><button aria-label="Dismiss notification" onClick={dismissToast}>×</button></div>}
   </div>
  </ShellProvider>;

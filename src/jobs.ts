@@ -20,6 +20,7 @@ export type SliceConfig = {
  /** PrusaSlicer filament preset id; null = the profile's own filament. */ filamentId: string | null;
  /** Quick overrides (server/profiles.ts OVERRIDES keys). Absent key = profile value. */ overrides: Record<string, number | string | boolean>;
  /** Advanced `key = value` overrides. */ advanced: [string, string][];
+ /** Public site: build plate, for printers that take several; absent = the printer's usual one. */ plate?: string;
 };
 export type PlateJob = {
  plateIndex: number;
@@ -68,7 +69,7 @@ export function designHash(design: DesignInput, plate: PrintPlate): string {
  const { settings, connection, printer, openJoint } = design;
  // The finish in effect (older designs without one get the defaults, which change their geometry).
  return hashString(stableStringify({
-  settings: { ...settings, finish: resolveFinish(settings) }, connection, openJoint, printer: { id: printer.id, width: printer.width, length: printer.length, height: printer.height },
+  settings: { ...settings, finish: resolveFinish(settings) }, connection, openJoint, printer: { id: printer.id, model: printer.model, width: printer.width, length: printer.length, height: printer.height },
   parts: plate.parts.map(({ tile, rod, solidBoxes: _sb, customSettings, customConnection, customOpenJoint, ...p }) => ({
    ...p,
    customSettings: customSettings && { height: customSettings.height, wall: customSettings.wall, base: customSettings.base, bottomless: customSettings.bottomless, gap: customSettings.gap },

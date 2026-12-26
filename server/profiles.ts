@@ -239,8 +239,10 @@ const commentNumber = (text: string, re: RegExp) => { const m = text.match(re); 
 /**
  * PrusaSlicer summary comments plus a pass over moves: layer count, max Z and the XY extents of extrusion (respects M82/M83 and G92).
  * With `parts`, also counts extrusion endpoints (outside skirt/brim) inside each part's footprint (`hits`, same order).
+ * `afterStart`: leave the printer's own start code (a purge line beside the usable bed) out of the extents. Reads OrcaSlicer's
+ * comments too, in both its spellings (`;TYPE:` and, for Bambu printers, `; FEATURE:`).
  */
-export function parseGcodeStats(text: string, parts?: Footprint[]): { stats: SliceStats; extents?: Extents; hits?: number[] } {
+export function parseGcodeStats(text: string, parts?: Footprint[], { afterStart = false } = {}): { stats: SliceStats; extents?: Extents; hits?: number[] } {
  const time = text.match(/^; estimated printing time \(normal mode\) = (.+)$/m)?.[1]?.trim() || '';
  const stats: SliceStats = {
   printTimeSeconds: parseDuration(time), printTimeText: time,
@@ -258,7 +260,7 @@ export function parseGcodeStats(text: string, parts?: Footprint[]): { stats: Sli
   let end = text.indexOf('\n', start); if (end < 0) end = text.length;
   const line = text.slice(start, end); start = end + 1;
   const c0 = line.charCodeAt(0);
-  if (c0 === 59 /* ; */) { if (line.startsWith(';LAYER_CHANGE')) layerChanges++; else if (line.startsWith(';Z:')) { const zz = Number(line.slice(3)); if (Number.isFinite(zz)) heights.add(zz); } else if (line.startsWith(';TYPE:')) skirt = /skirt|brim/i.test(line); continue; }
+  if (c0 === 59 /* ; */) { if (line.startsWith(';LAYER_CHANGE') || line.startsWith('; CHANGE_LAYER')) layerChanges++; else if (line.startsWith(';Z:') || line.startsWith('; Z_HEIGHT:')) { const zz = Number(line.slice(line.indexOf(':') + 1)); if (Number.isFinite(zz)) heights.add(zz); } else if (line.startsWith(';TYPE:') || line.startsWith('; FEATURE:')) skirt = /skirt|brim/i.test(line); continue; }
   if (c0 !== 71 && c0 !== 77) continue; // G / M
   const code = line.split(';', 1)[0].trim(), words = code.split(/\s+/), cmd = words[0];
   if (cmd === 'M82') { relative = false; continue; }
@@ -271,7 +273,7 @@ export function parseGcodeStats(text: string, parts?: Footprint[]): { stats: Sli
    if (!Number.isFinite(v)) continue;
    switch (w[0]) { case 'X': nx = v; hasXY = true; break; case 'Y': ny = v; hasXY = true; break; case 'Z': nz = v; break; case 'E': de = relative ? v : v - e; if (!relative) e = v; break; }
   }
-  if (de > 0 && hasXY) {
+  if (de > 0 && hasXY && (!afterStart || layerChanges)) {
    for (const [px, py] of [[x, y], [nx, ny]]) { if (px < minX) minX = px; if (px > maxX) maxX = px; if (py < minY) minY = py; if (py > maxY) maxY = py; }
    if (nz > maxZ) maxZ = nz;
    if (hits && !skirt) for (let i = 0; i < parts!.length; i++) { const f = parts![i]; if (nx >= f.minX - 0.3 && nx <= f.maxX + 0.3 && ny >= f.minY - 0.3 && ny <= f.maxY + 0.3) hits[i]++; }

@@ -7,11 +7,11 @@
 import { useSyncExternalStore } from 'react';
 import type { PrintPlate } from '../printing';
 import { configHash, jobsStore, type PlateJob, type SliceConfig } from '../jobs';
-import { BridgeError, slicePlate, type PlateDesign } from './api';
+import { BridgeError, slicePlate, type PlateDesign, type SliceProgress } from './api';
 
 export type SliceItem = { plate: PrintPlate; designHash: string };
 type Task = SliceItem & { design: PlateDesign; config: SliceConfig; previous?: PlateJob; isTest?: boolean };
-export type RunnerState = { running: boolean; current: number | null; currentIsTest?: boolean; queue: number[]; testQueued?: boolean; total: number; finished: number; failed: number; lastError?: string };
+export type RunnerState = { running: boolean; current: number | null; currentIsTest?: boolean; queue: number[]; testQueued?: boolean; total: number; finished: number; failed: number; lastError?: string; /** Of the plate being sliced (public site). */ progress?: SliceProgress };
 
 /** Results sliced in this session (known to exist on the bridge; no need to re-check them). */
 export const freshJobs = new Set<string>();
@@ -44,8 +44,10 @@ async function loop() {
   const versionKey = task.isTest ? 'test' : String(task.plate.index);
   const version = task.design.snapshot ? undefined : jobsStore.nextVersion(versionKey);
   setTarget({ designHash: task.designHash, configHash: cfg, status: 'slicing', version, error: undefined, warnings: undefined });
+  let shown = 0;
+  const onProgress = (progress: SliceProgress) => { const now = performance.now(); if (now - shown < 100 && progress.text === state.progress?.text) return; shown = now; set({ progress }); };
   try {
-   const r = await slicePlate(task.plate, task.design, task.config, { name: task.isTest ? 'slotly-joint-test' : undefined, version, signal: ctrl.signal });
+   const r = await slicePlate(task.plate, task.design, task.config, { name: task.isTest ? 'slotly-joint-test' : undefined, version, signal: ctrl.signal, onProgress });
    freshJobs.add(r.jobId);
    if (version && r.version && r.version > version) jobsStore.recordVersion(versionKey, r.version);
    setTarget({ designHash: task.designHash, configHash: cfg, status: 'done', version: r.version ?? version, jobId: r.jobId, stats: r.stats, filename: r.filename, warnings: r.warnings, error: undefined, uploaded: undefined });
@@ -57,7 +59,7 @@ async function loop() {
    set({ failed: state.failed + 1, lastError: err.message });
    // Without a bridge or PrusaSlicer nothing else can succeed: stop and put the rest back.
    if (err instanceof BridgeError && (err.unavailable || err.status === 503)) { tasks.splice(0).forEach(restore); }
-  } finally { currentTask = null; controller = null; }
+  } finally { currentTask = null; controller = null; if (state.progress) set({ progress: undefined }); }
  }
  set({ running: false, current: null, currentIsTest: false, queue: [], testQueued: false });
 }

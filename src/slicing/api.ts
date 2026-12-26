@@ -1,7 +1,8 @@
 /**
  * Browser client for the local PrusaSlicer bridge (server/slicer-bridge.ts, /api/slicer/*).
  * The bridge only exists when Slotly runs locally (npm run dev / npm start); on a static host
- * every call reports `unavailable` instead of throwing at import time.
+ * every call reports `unavailable` instead of throwing at import time. On the public site the same calls go to
+ * OrcaSlicer's engine in the visitor's browser (./browser) instead.
  */
 import type { Snapshot } from '../../server/library';
 import type { Settings } from '../geometry';
@@ -10,17 +11,15 @@ import type { Printer } from '../printers';
 import type { OpenSeamJoint } from '../levels';
 import { bedFor, plate3MF, type PrintPlate } from '../printing';
 import { configHash, jobsStore, type SliceConfig } from '../jobs';
+import { PUBLIC } from '../site';
+import { BridgeError } from './errors';
 import type { SliceResponse, SlicerStatus, ProfileInfo, FilamentInfo } from '../../server/slicer-bridge';
 
 export type { SliceResponse, SlicerStatus, ProfileInfo, FilamentInfo };
 export { OVERRIDES, OVERRIDE_KEYS, FILL_PATTERNS, SEAM_POSITIONS, isBlockedKey, isAdvancedKey } from '../../server/profiles';
 
 const BASE = '/api/slicer';
-export class BridgeError extends Error {
- constructor(message: string, readonly status: number, readonly log?: string) { super(message); this.name = 'BridgeError'; }
- /** No bridge at all (static hosting, or the dev server is not running). */
- get unavailable() { return this.status === 0 || this.status === 404 || this.status === 405; }
-}
+export { BridgeError };
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
  let res: Response;
@@ -41,6 +40,11 @@ export const engineStore = { getState: () => engine, subscribe(fn: () => void) {
 
 /** Bridge + PrusaSlicer availability, profiles and filament presets (also updates engineStore). */
 export function slicerStatus(signal?: AbortSignal): Promise<SlicerStatus> {
+ if (PUBLIC) {
+  const error = typeof WebAssembly === 'undefined' || typeof Worker === 'undefined' ? 'This browser cannot run the slicing engine. Try a current Chrome, Edge, Firefox or Safari.' : undefined;
+  setEngine(error ? { state: 'unavailable', reason: error } : { state: 'ready' });
+  return Promise.resolve({ available: !error, binary: null, version: null, error, busy: false, queued: 0, profiles: [], filaments: [], defaultProfile: null, userPresetDir: null, jobs: 0 });
+ }
  return request<SlicerStatus>('/status', { signal, cache: 'no-store' }).then(s => {
   setEngine(s.available ? { state: 'ready' } : { state: 'unavailable', reason: s.error || 'PrusaSlicer is not available.' });
   return s;
@@ -54,9 +58,12 @@ export function toBase64(bytes: Uint8Array): string {
  return btoa(s);
 }
 
+/** How far a slice is (public site; the bridge does not report it). */
+export type SliceProgress = { percent?: number; text: string };
 export type PlateDesign = { snapshot?: Snapshot; settings: Settings; connection: Connection; printer: Printer; openJoint?: OpenSeamJoint };
 /** Slice one plate: builds its 3MF client-side (plate3MF) and runs PrusaSlicer with the given config. */
-export function slicePlate(plate: PrintPlate, design: PlateDesign, config: SliceConfig, opts: { name?: string; version?: number; signal?: AbortSignal } = {}): Promise<SliceResponse> {
+export function slicePlate(plate: PrintPlate, design: PlateDesign, config: SliceConfig, opts: { name?: string; version?: number; signal?: AbortSignal; onProgress?: (p: SliceProgress) => void } = {}): Promise<SliceResponse> {
+ if (PUBLIC) return import('./browser/engine').then(m => m.slicePlate(plate, design, config, opts));
  const body = {
   plate: toBase64(plate3MF(plate, design.settings, design.connection, design.printer, design.openJoint)), plateIndex: plate.index,
   profileId: config.profileId ?? undefined, filamentId: config.filamentId, overrides: config.overrides, advanced: config.advanced.filter(([k]) => k.trim()),
@@ -92,9 +99,15 @@ export async function fetchGcode(jobId: string, signal?: AbortSignal): Promise<s
 }
 /** Whether the bridge still has a result (results are kept per user across restarts, newest 48). */
 export async function gcodeExists(jobId: string, signal?: AbortSignal): Promise<boolean> {
+ if (PUBLIC) return (await import('./browser/store')).hasGcode(jobId);
  try { return (await fetch(gcodeUrl(jobId), { method: 'HEAD', signal, cache: 'no-store' })).ok; } catch { return true; /* bridge unreachable: unknown, keep the result */ }
 }
 export async function fetchGcodeBlob(jobId: string, signal?: AbortSignal): Promise<Blob> {
+ if (PUBLIC) {
+  const blob = await (await import('./browser/store')).gcodeBlob(jobId);
+  if (!blob) throw new BridgeError('This result is no longer in this browser. Slice the plate again.', 404);
+  return blob;
+ }
  const res = await fetch(gcodeUrl(jobId, true), { signal });
  if (!res.ok) throw new BridgeError(res.status === 404 ? 'This slice is no longer on the bridge. Slice the plate again.' : `Could not load G-code (${res.status}).`, res.status);
  return res.blob();

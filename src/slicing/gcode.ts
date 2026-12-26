@@ -86,7 +86,7 @@ export function parseGcode(text: string): GcodeModel {
  const starts: number[][] = Array.from({ length: nf }, () => []);
  const lengths = new Float64Array(nf), filament = new Float64Array(nf);
  const layerZ: number[] = [], layerHeight: number[] = [];
- const markers = text.includes(';LAYER_CHANGE');
+ const markers = text.includes(';LAYER_CHANGE') || text.includes('\n; CHANGE_LAYER');
  let absXYZ = true, relE = false, x = 0, y = 0, z = 0, e = 0;
  let feature = OTHER, pendingLayer = false, lines = 0, extrusions = 0, travels = 0, arcs = 0, rArcs = 0, inches = false;
  let minX = Infinity, minY = Infinity, minZ = Infinity, maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
@@ -98,7 +98,8 @@ export function parseGcode(text: string): GcodeModel {
   for (let f = 0; f < nf; f++) starts[f].push(buffers[f].n / 6);
  };
  const segment = (f: number, x0: number, y0: number, z0: number, x1: number, y1: number, z1: number, de: number) => {
-  if (!layerZ.length) { if (markers && f === TRAVEL) return; startLayer(z1); }
+  // Before the first layer marker there is only the printer's start code (homing, a purge line at the edge).
+  if (!layerZ.length) { if (markers) return; startLayer(z1); }
   else if (!markers && f !== TRAVEL && z1 > layerZ[layerZ.length - 1] + 1e-4) startLayer(z1);
   buffers[f].push(x0, y0, z0, x1, y1, z1);
   lengths[f] += Math.hypot(x1 - x0, y1 - y0, z1 - z0);
@@ -119,7 +120,11 @@ export function parseGcode(text: string): GcodeModel {
   const c0 = line.charCodeAt(0);
   if (c0 === 59 /* ; */) {
    if (line.startsWith(';TYPE:')) feature = FEATURE_INDEX[featureFor(line.slice(6))];
-   else if (line.startsWith(';LAYER_CHANGE')) pendingLayer = true;
+   // OrcaSlicer writes the same comments in Bambu Studio's spelling for Bambu printers.
+   else if (line.startsWith('; FEATURE:')) feature = FEATURE_INDEX[featureFor(line.slice(10))];
+   else if (line.startsWith(';LAYER_CHANGE') || line.startsWith('; CHANGE_LAYER')) pendingLayer = true;
+   else if (line.startsWith('; Z_HEIGHT:')) { const lz = Number(line.slice(11)); if (pendingLayer && Number.isFinite(lz)) { startLayer(lz); pendingLayer = false; } }
+   else if (line.startsWith('; LAYER_HEIGHT:')) { const h = Number(line.slice(15)); if (layerZ.length && Number.isFinite(h) && h > 0) layerHeight[layerHeight.length - 1] = h; }
    else if (line.startsWith(';Z:')) { const lz = Number(line.slice(3)); if (pendingLayer && Number.isFinite(lz)) { startLayer(lz); pendingLayer = false; } }
    else if (line.startsWith(';HEIGHT:')) { const h = Number(line.slice(8)); if (layerZ.length && Number.isFinite(h) && h > 0) layerHeight[layerHeight.length - 1] = h; }
    else if (line.startsWith('; bed_shape = ')) {

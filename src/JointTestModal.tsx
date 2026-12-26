@@ -9,6 +9,7 @@ import { configHash, effectiveStatus, useJobs } from './jobs';
 import { PLATE_DARK, PLATE_LIGHT, plate3MF, plateSTL, plateSVG } from './printing';
 import { tileVolume } from './geometry';
 import { pipDots, type JointFamily, type SweepMode } from './jointTest';
+import { PUBLIC } from './site';
 import { engineStore, gcodeUrl, openInPrusaSlicer, slicerStatus } from './slicing/api';
 import { sliceRunner, useSliceRunner } from './slicing/runner';
 import { formatDuration, formatGrams } from './slicing/settings';
@@ -341,12 +342,12 @@ export default function JointTestModal() {
           <div className="jt-foot-left">
             <button type="button" className={`btn ${bridgeReady ? 'ghost' : 'primary'} small`} disabled={!canBuild} onClick={handleDownload3MF}>3MF ↓</button>
             <button type="button" className="btn ghost small" disabled={!canBuild} onClick={handleDownloadSTL}>STL ↓</button>
-            {bridgeReady && (
+            {bridgeReady && !PUBLIC && (
               <button type="button" className="btn ghost small" disabled={!canBuild || opening} onClick={handleOpenPrusa}>
                 {opening && <i className="busy" />}PrusaSlicer ↗
               </button>
             )}
-            {testStatus === 'done' && testJob?.jobId && (
+            {testStatus === 'done' && testJob?.jobId && !PUBLIC && (
               <a className="btn ghost small" href={gcodeUrl(testJob.jobId)} download={testJob.filename}>G-code ↓</a>
             )}
           </div>
@@ -356,13 +357,13 @@ export default function JointTestModal() {
                 type="button"
                 className={`btn ${testStatus === 'done' ? 'secondary' : 'primary'} small`}
                 disabled={!canBuild || isBusy}
-                onClick={handleSlice}
+                onClick={PUBLIC ? handleViewGcode : handleSlice}
               >
                 {isBusy && <i className="busy" />}
-                {isBusy ? 'Slicing…' : testStatus === 'done' || testStatus === 'stale' ? 'Re-slice test' : 'Slice fit test'}
+                {PUBLIC ? 'Open in Slice' : isBusy ? 'Slicing…' : testStatus === 'done' || testStatus === 'stale' ? 'Re-slice test' : 'Slice fit test'}
               </button>
             )}
-            {testStatus === 'done' && testJob?.jobId && (
+            {testStatus === 'done' && testJob?.jobId && !PUBLIC && (
               <>
                 <button type="button" className="btn secondary small" onClick={handleViewGcode}>Toolpaths</button>
                 <button type="button" className="btn primary small" onClick={handleSendToPrint}>Print test →</button>

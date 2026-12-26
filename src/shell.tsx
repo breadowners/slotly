@@ -8,12 +8,14 @@
  * Views stay mounted after their first visit (state survives tab switches); slots only render for the
  * active view, so inactive views can keep their portals in their JSX unconditionally.
  */
+import { PUBLIC } from './site';
 import { storageKey } from './session';
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 
-export const TABS = ['design', 'slicing', 'manufacturing', 'library'] as const;
-export type TabId = typeof TABS[number];
+export type TabId = 'design' | 'slicing' | 'manufacturing' | 'library';
+/** The public site has no printer and no library of its own. */
+export const TABS: readonly TabId[] = PUBLIC ? ['design', 'slicing'] : ['design', 'slicing', 'manufacturing', 'library'];
 export type HintTone = 'idle' | 'ok' | 'busy' | 'warn' | 'error';
 /** Small status shown next to a workspace tab, e.g. "4/6 sliced" or "Printing 42%". Empty text shows just the dot. */
 export type TabHint = { text: string; tone: HintTone; title?: string } | null;

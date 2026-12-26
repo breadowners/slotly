@@ -1,5 +1,5 @@
 /** Nominal build volumes in millimeters. The printer is the only size limit Slotly enforces. */
-export type Printer = { id: string; name: string; width: number; length: number; height: number };
+export type Printer = { id: string; name: string; width: number; length: number; height: number; /** Public site: the exact model, `brand/model` (site/printers.json), of a printer outside the list below. */ model?: string };
 export const PRINTERS: Printer[] = [
  { id: 'ender3pro', name: 'Ender 3 Pro', width: 220, length: 220, height: 250 },
  { id: 'ender3v3se', name: 'Ender 3 V3 SE', width: 220, length: 220, height: 250 },
@@ -29,6 +29,7 @@ export function parsePrinter(value: unknown): Printer | undefined {
  if (!v || typeof v !== 'object') return undefined;
  if (v.id !== 'custom') return PRINTERS.find(p => p.id === v.id);
  const p = customPrinter(Number(v.width), Number(v.length), Number(v.height));
+ if (typeof v.model === 'string' && /^[^/]{1,60}\/.{1,100}$/.test(v.model)) { p.model = v.model; if (typeof v.name === 'string' && v.name.trim()) p.name = v.name.trim().slice(0, 100); }
  return printerErrors(p).length ? undefined : p;
 }
 export const normalizePrinter = (value: unknown): Printer => parsePrinter(value) ?? defaultPrinter;

@@ -1,0 +1,5 @@
+{
+ "about": "The slicing engine and printer settings of the public site. Downloaded by site/fetch.mjs, checked against these sums, never committed.",
+ "engine": { "version": "0.6.1", "url": "https://github.com/Muon-3D/muon3d-slicer-engine/releases/download/v0.6.1/muon3d-slicer-engine-0.6.1.tgz", "sha256": "1c6b676e0405c387fb9742568f7b142b5cb2ac3942f05022ceb9769d87cac573" },
+ "profiles": { "version": "0.6.1", "url": "https://github.com/Muon-3D/muon3d-slicer-engine/releases/download/v0.6.1/muon3d-slicer-profiles-0.6.1.tgz", "sha256": "8c349e2fd4f2318ce373e7a657de22047e303b900ed51a3a0ed3ba6fc6ee9f56" }
+}

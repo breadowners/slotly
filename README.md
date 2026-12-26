@@ -183,6 +183,20 @@ Paste `http://127.0.0.1:7125` into the **Print** tab to test uploading, slicing,
 
 ---
 
+## Public website
+
+`npm run site:build` makes a version for everyone in `dist-public/`: **Design** and **Slice** only, as static files. It has no server, no library and no printer connection, so it can be hosted anywhere. Visitors choose their printer from OrcaSlicer's list (399 models), slice in their own browser and download the G-code. **My designs** keeps every drawer they make in that browser (`src/designs/`), and any of them can be saved as a file. Designs and G-code are never uploaded.
+
+```bash
+npm run site:build     # downloads the pinned slicing engine once (checked against its SHA-256), then builds
+npm run site:preview   # http://localhost:4180
+npm run site:printers  # after a new engine version: rebuilds the printer list and test-slices a full bed on every printer
+```
+
+- The slicing engine is the unmodified [Muon3D Slicer Engine](https://github.com/Muon-3D/muon3d-slicer-engine) (OrcaSlicer's slicer as WebAssembly, AGPL-3.0). It is not part of this repository; the site serves it with its licence, authors and source links, and the Slice page links to them.
+- `site/_headers` holds the response headers for Cloudflare Pages. With the two cross-origin isolation headers slicing uses several cores; on hosts without them it uses one and is slower.
+- G-code from the site is checked for size and missing parts, but none of it has been printed yet: the calibration below was done with PrusaSlicer. Watch the first layer closely, and compare the start code with your own slicer before a first print.
+
 ## Private online library
 
 In **Design → Save**, choose **New drawer** for a separate history or select an existing drawer to add a version. Each drawer has its own ID, so names can repeat. Opening a library version keeps its drawer selected. Opening a local file or resetting the design starts a new drawer. **Download JSON** still works on static hosting. The working draft stays in this browser.

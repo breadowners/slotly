@@ -22,3 +22,10 @@ owner.sha256
 *.slotly.json
 slotly-*-print-plates.zip
 job.json
+
+# The vendored package is only its build
+!vendor/slicer-engine-protocol/dist
+
+# Public site: downloaded engine and its build
+.site/
+dist-public

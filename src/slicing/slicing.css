@@ -193,5 +193,31 @@ button.gc-row[aria-pressed="true"] .gc-on { background: var(--ink); color: var(-
   .gc-legend { top: 48px; left: 12px; width: 196px; }
   .gcode-viewport .vp-axes { display: none; }
   .issue.stage-issue { max-width: calc(100% - 24px); }
-  .sl-stage-card { width: calc(100% - 80px); left: 12px; transform: translateY(-50%); }
+  .sl-stage-card { width: calc(100% - 80px); left: 12px; transform: translateY(-62%); }
 }
+
+/* ---------- Public site: printer choice and downloads ---------- */
+.pp-modal { width: min(520px, 100%); height: min(680px, calc(100dvh - 32px)); }
+.pp-intro { margin-top: 8px; font-size: 13px; line-height: 1.5; color: var(--ink-soft); }
+.pp-search { padding: 14px 20px 12px; border-bottom: 1px solid var(--rule); }
+.pp-search .text-input { width: 100%; height: 34px; font-size: 14px; }
+.pp-list { flex: 1; gap: 8px; align-content: start; }
+.pp-list ul { list-style: none; margin: 0 0 10px; padding: 0; }
+.pp-list li { border-top: 1px solid var(--rule); }
+.pp-list li:last-child { border-bottom: 1px solid var(--rule); }
+.pp-row { width: 100%; display: flex; justify-content: space-between; gap: 12px; padding: 8px 4px; text-align: left; font-size: 13px; }
+.pp-row:hover { background: var(--paper-2); }
+.pp-row .mono { flex: none; font-size: 12px; color: var(--ink-faint); }
+.pp-note { font-size: 13px; line-height: 1.5; color: var(--ink-soft); }
+.pp-modal form.modal-body { align-content: start; }
+.pp-modal .field .select, .pp-size { width: 150px; }
+.pp-size { display: flex; align-items: center; gap: 8px; }
+.pp-size .text-input { flex: 1; width: 0; }
+.pp-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; }
+.pp-modal form .pp-actions { justify-content: space-between; margin-top: 6px; }
+.pp-button { flex: 1; min-width: 0; max-width: 196px; overflow: hidden; text-align: left; text-overflow: ellipsis; white-space: nowrap; }
+.slicing-inspector .section > .field { margin-right: 12px; }
+.slicing-inspector .section > .field .select { flex: 1; min-width: 0; max-width: 176px; }
+.engine-note { padding: 14px 16px 18px; }
+.engine-note a { color: var(--signal-text); text-underline-offset: 3px; }
+.sl-stage-card .gauge { width: 180px; }
