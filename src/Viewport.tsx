@@ -13,7 +13,7 @@ type Props = {
  settings: Settings; tiles: Tile[]; selected: string; selectedIds?: string[]; selectedElement?: ElementSelection | null;
  /** A drag began on this module. */ onSelect: (id: string, level?: number) => void;
  /** Click on a tray (null: on empty space). */ onPick?: (click: PickClick | null) => void;
- color: string; connection: Connection; openJoint?: OpenSeamJoint; rods?: RodPart[]; levels?: LevelData[]; activeLevel?: number;
+ color: string; connection: Connection; openJoint?: OpenSeamJoint; rods?: RodPart[]; levels?: LevelData[]; activeLevel?: number; /** Trays that would not stay up. */ weak?: string[];
  theme: Theme; printer: Printer;
  editable?: boolean; readOnly?: boolean;
  onLimit?: (message: string) => void;
@@ -83,9 +83,9 @@ function EditableDimChip({ chipRef, value, title, ariaLabel, onCommit }: {
  </div>;
 }
 
-export default function Viewport({ settings, tiles, selected, selectedIds, selectedElement, onSelect, onPick, color, connection, openJoint, rods = [], levels = [], activeLevel = 0, theme, printer, editable = false, readOnly = false, onLimit, onScale, children }: Props) {
+export default function Viewport({ settings, tiles, selected, selectedIds, selectedElement, onSelect, onPick, color, connection, openJoint, rods = [], levels = [], activeLevel = 0, weak, theme, printer, editable = false, readOnly = false, onLimit, onScale, children }: Props) {
  const app = useAppState();
- const mount = useRef<HTMLDivElement>(null), callouts = useRef<HTMLDivElement>(null), engine = useRef<ViewportEngine | null>(null);
+ const mount = useRef<HTMLDivElement>(null), callouts = useRef<HTMLDivElement>(null), rulers = useRef<HTMLCanvasElement>(null), scaleText = useRef<HTMLSpanElement>(null), engine = useRef<ViewportEngine | null>(null);
  const labels = useRef<{ width: Label; length: Label; height: Label; bed: Label }>({ width: null, length: null, height: null, bed: null }), axes = useRef<SVGSVGElement>(null);
  const [view, setView] = useState<View>('3d'), [exploded, setExploded] = useState(false), [dimensions, setDimensions] = useState(false), [bed, setBed] = useState(false), [showDrawer, setShowDrawer] = useState(false), [showPlates, setShowPlates] = useState(!readOnly), [isolateLevel, setIsolateLevel] = useState(false), [failed, setFailed] = useState(false);
  const platePartCounts = useMemo(() => {
@@ -153,7 +153,8 @@ export default function Viewport({ settings, tiles, selected, selectedIds, selec
    },
    limited: message => live.current.onLimit?.(message),
    labels: () => labels.current, axes: () => axes.current, callouts: () => callouts.current,
-   scale: text => live.current.onScale?.(text),
+   rulers: () => rulers.current,
+   scale: text => { if (scaleText.current) scaleText.current.textContent = text === 'NTS' ? 'Not to scale' : `Scale ${text}`; live.current.onScale?.(text); },
   };
   const e = ViewportEngine.create(host, hooks);
   if (!e) { setFailed(true); return; }
@@ -162,8 +163,8 @@ export default function Viewport({ settings, tiles, selected, selectedIds, selec
   return () => { e.dispose(); engine.current = null; if (!readOnly && import.meta.env.DEV) delete window.__slotlyViewport; };
  }, []);
  useEffect(() => {
-  engine.current?.update({ settings, tiles, selected, selectedIds, selectedElement, color, connection, openJoint, rods, levels, activeLevel, isolateLevel, theme, printer, showBed, showDrawer, exploded, view, editable, dimensions, showPlates, tilePlateIndex: app.tilePlateIndex, platePartCounts });
- }, [settings, tiles, selected, selectedIds, selectedElement, color, connection, openJoint, rods, levels, activeLevel, isolateLevel, theme, printer, showBed, showDrawer, exploded, view, editable, dimensions, showPlates, app.tilePlateIndex, platePartCounts, failed]);
+  engine.current?.update({ settings, tiles, selected, selectedIds, selectedElement, color, connection, openJoint, rods, levels, activeLevel, isolateLevel, weak, theme, printer, showBed, showDrawer, exploded, view, editable, dimensions, showPlates, tilePlateIndex: app.tilePlateIndex, platePartCounts });
+ }, [settings, tiles, selected, selectedIds, selectedElement, color, connection, openJoint, rods, levels, activeLevel, isolateLevel, weak, theme, printer, showBed, showDrawer, exploded, view, editable, dimensions, showPlates, app.tilePlateIndex, platePartCounts, failed]);
  const chip = (name: keyof typeof labels.current) => (el: HTMLDivElement | null) => { labels.current[name] = el; };
  const pick = (v: View) => { setView(v); if (v === 'top') engine.current?.top(); else engine.current?.reset(); };
  const mod = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘' : 'Ctrl+';
@@ -194,7 +195,7 @@ export default function Viewport({ settings, tiles, selected, selectedIds, selec
   }
  };
 
- return <div className="viewport">
+ return <div className="viewport" data-view={view}>
   <div ref={mount} className="three-mount" aria-label="Interactive 3D drawer organizer preview" />
   {failed && <div className="webgl-error"><strong>3D preview unavailable</strong><span>This browser has no WebGL. Configuration and exports still work.</span></div>}
   {dimensions && <>
@@ -204,6 +205,7 @@ export default function Viewport({ settings, tiles, selected, selectedIds, selec
   </>}
   {showBed && <div ref={chip('bed')} className="dim-chip mono bed-chip">{printer.name} · {fmt(printer.width)} × {fmt(printer.length)} × {fmt(printer.height)}</div>}
   <div ref={callouts} className="vp-callouts" aria-live="polite" />
+  <canvas ref={rulers} className="vp-rulers" hidden aria-hidden="true" />
   <div className="vp-toolbar">
    <div className="vp-group" role="group" aria-label="Camera view"><button aria-label="3D view" aria-pressed={view === '3d'} onClick={() => pick('3d')}>3D</button><button aria-label="Top view" aria-pressed={view === 'top'} onClick={() => pick('top')}>Top</button></div>
    <div className="vp-group">
@@ -216,11 +218,13 @@ export default function Viewport({ settings, tiles, selected, selectedIds, selec
    </div>
    {!readOnly && <div className="vp-group" role="group" aria-label="History"><button aria-label="Undo" title={`Undo (${mod}Z)`} disabled={!app.canUndo} onClick={app.undo}>Undo</button><button aria-label="Redo" title={`Redo (${mod === '⌘' ? '⇧⌘Z' : 'Ctrl+Y'})`} disabled={!app.canRedo} onClick={app.redo}>Redo</button></div>}
   </div>
-  <div className="vp-readout mono"><span>{fmt(settings.width)} × {fmt(settings.length)} × {fmt(displayHeight)}</span><i>mm</i>{multiLevel && <span className="vp-levels-tag"> · {levels.length} layers</span>}</div>
-  <div className="vp-zoom"><button title="Zoom in" aria-label="Zoom in" onClick={() => engine.current?.zoom(0.85)}>+</button><button title="Zoom out" aria-label="Zoom out" onClick={() => engine.current?.zoom(1.15)}>−</button><button className="fit" title="Reset camera" aria-label="Reset camera" onClick={() => pick('3d')}>Fit</button></div>
+  <div className="vp-strip">
+   <div className="vp-hint">{editable && !exploded ? <><span>Click a module, double-click for one wall, divider or floor</span><span>⌫ deletes it</span><span>Drag walls to resize</span></> : <><span>Drag to orbit</span><span>Scroll to zoom</span></>}</div>
+   <div className="vp-readout mono">{readOnly && <span>{fmt(settings.width)} × {fmt(settings.length)} × {fmt(displayHeight)}<i>mm</i></span>}<span ref={scaleText} /></div>
+   <div className="vp-zoom"><button title="Zoom in" aria-label="Zoom in" onClick={() => engine.current?.zoom(0.85)}>+</button><button title="Zoom out" aria-label="Zoom out" onClick={() => engine.current?.zoom(1.15)}>−</button><button className="fit" title="Fit to view" aria-label="Fit to view" onClick={() => pick(view)}>Fit</button></div>
+  </div>
   <div className="vp-foot">
    <svg ref={axes} className="vp-axes" width="56" height="56" aria-hidden="true">{(['x', 'y', 'z'] as const).map(a => <g key={a} className={`axis-${a}`}><line className={`ax-${a}`} x1="28" y1="28" x2="28" y2="28" /><text className={`at-${a}`} textAnchor="middle">{a.toUpperCase()}</text></g>)}<circle cx="28" cy="28" r="1.5" /></svg>
-   <div className="vp-hint">{editable && !exploded ? <><span>Click a module · double-click for a wall, divider or floor</span><span>⌫ deletes it</span><span>Drag walls to resize</span></> : <><span>Drag to orbit</span><span>Scroll to zoom</span></>}</div>
   </div>
   {children}
  </div>;

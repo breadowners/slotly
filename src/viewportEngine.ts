@@ -12,6 +12,7 @@ import { type Connection } from './connections';
 import { type Printer } from './printers';
 import { connectedSpaces, defaultOpenJoint, rodGeometry, seamKey, spaceDividerCoords, totalStackHeight, type LevelData, type LevelGrid, type MergedSpace, type OpenSeamJoint, type RodPart } from './levels';
 import { clickSelection, groupIds, type Click } from './stack';
+import { drawRulers } from './rulers';
 import { moduleStart, openings, planDivider, planJointSeam, planLayerEdge, planSpaceDivider, planZoneSeam, seamAt, snapStep, snapTo, type DividerPlan, type EdgePlan, type EditContext, type JointSeamPlan, type SeamPlan, type SpaceDividerPlan } from './drag';
 
 export type Theme = 'paper' | 'graphite';
@@ -22,8 +23,8 @@ export type View = '3d' | 'top';
  * face renders at about the swatch color ((ambient + key·cos + fill·cos) / π ≈ 1): matte, never clipped to white.
  */
 const SCENE = {
- paper: { ink: 0x18181b, inkSoft: 0x52525b, inkFaint: 0x71717a, rule: 0xe4e4e7, ruleSoft: 0xededf0, paper: 0xf6f6f4, blueprint: 0x2563eb, signal: 0x2563eb, danger: 0xdc2626, edgeOpacity: 0.72, shadow: 0.08, ambient: 1.88, key: 1.08, fill: 0.52 },
- graphite: { ink: 0xf2f2f0, inkSoft: 0xa1a1aa, inkFaint: 0x71717a, rule: 0x27272a, ruleSoft: 0x1e1f23, paper: 0x111214, blueprint: 0x60a5fa, signal: 0x60a5fa, danger: 0xf87171, edgeOpacity: 0.75, shadow: 0.3, ambient: 1.72, key: 1.05, fill: 0.48 },
+ paper: { ink: 0x0a0a0a, inkSoft: 0x4a4a49, inkFaint: 0x6e6e6c, rule: 0xd6d6d3, ruleSoft: 0xe9e9e7, paper: 0xffffff, blueprint: 0x00a3b7, signal: 0x00a3b7, danger: 0xd0103a, edgeOpacity: 0.9, shadow: 0.06, ambient: 2.1, key: 0.9, fill: 0.4 },
+ graphite: { ink: 0xf6f6f3, inkSoft: 0xb9b9b6, inkFaint: 0x8d8d8a, rule: 0x333332, ruleSoft: 0x222221, paper: 0x0a0a0a, blueprint: 0x2ccfe0, signal: 0x2ccfe0, danger: 0xff4a6b, edgeOpacity: 0.85, shadow: 0.3, ambient: 1.72, key: 1.05, fill: 0.48 },
 };
 type Palette = typeof SCENE.paper;
 const TOKENS: [keyof Palette, string][] = [['ink', '--ink'], ['inkSoft', '--ink-soft'], ['inkFaint', '--ink-faint'], ['rule', '--rule'], ['ruleSoft', '--rule-soft'], ['paper', '--paper'], ['blueprint', '--blueprint'], ['signal', '--signal'], ['danger', '--danger']];
@@ -46,6 +47,7 @@ export type SceneInput = {
  showBed: boolean; showDrawer?: boolean; exploded: boolean; view: View; editable: boolean; dimensions: boolean;
  showPlates?: boolean; tilePlateIndex?: Record<string, number>; platePartCounts?: Record<number, number>;
  openJoint?: OpenSeamJoint; rods?: RodPart[]; levels?: LevelData[]; activeLevel?: number; isolateLevel?: boolean;
+ /** Trays that would not stay up (structure.ts trayKey), shown in red. */ weak?: string[];
 };
 export type Handle = { id: string; kind: 'seam' | 'divider' | 'space-divider' | 'joint' | 'edge'; axis: Axis; index: number; tileId?: string; spaceId?: string; zoneIndex?: number; zoneStart?: number; a: THREE.Vector3; b: THREE.Vector3; width: number; probe: THREE.Vector3 };
 /** A click on a tray: which module, the part under the pointer, and how deep to go (stack.ts clickSelection). */
@@ -59,7 +61,7 @@ export type EngineHooks = {
  setSpaceLayouts?: (patch: Record<string, Layout>, level?: number) => void;
  setJointSplit?: (key: string, fractions: number[]) => void;
  /** Released while the pointer asked for more than the limit; the closest valid value was committed. */ limited: (message: string) => void;
- labels: () => Partial<Record<Anchor, HTMLDivElement | null>>; axes: () => SVGSVGElement | null; callouts: () => HTMLElement | null;
+ labels: () => Partial<Record<Anchor, HTMLDivElement | null>>; axes: () => SVGSVGElement | null; callouts: () => HTMLElement | null; /** Canvas for the Top view's millimeter rulers. */ rulers?: () => HTMLCanvasElement | null;
  /** Drawing scale at the orbit target, e.g. "1:4.2" in Top view, "NTS" in perspective (called when it changes). */ scale?: (text: string) => void;
 };
 type Anchor = 'width' | 'length' | 'height' | 'bed';
@@ -89,8 +91,8 @@ export class ViewportEngine {
  private meshes: THREE.Mesh[] = []; private handles: Handle[] = []; private pickBox = new THREE.BoxGeometry(1, 1, 1); private pickMaterial = new THREE.MeshBasicMaterial();
  private input?: SceneInput; private stageKey = ''; private corners: THREE.Vector3[] = []; private target = new THREE.Vector3(); private radius = 1; private span = 1;
  private anchors: [Anchor, THREE.Vector3][] = []; private chips: Chip[] = []; private chipEls: HTMLDivElement[] = [];
- private plateTags: { text: string; selected: boolean; at: THREE.Vector3 }[] = []; private plateTagEls: HTMLDivElement[] = [];
- private auto = true; private frame = 0; private resize: ResizeObserver; private raycaster = new THREE.Raycaster(); private ndc = new THREE.Vector2();
+ private plateTags: { text: string; selected: boolean; weak: boolean; at: THREE.Vector3 }[] = []; private plateTagEls: HTMLDivElement[] = [];
+ private pointer?: { x: number; y: number }; private rulerKey = ''; private auto = true; private frame = 0; private resize: ResizeObserver; private raycaster = new THREE.Raycaster(); private ndc = new THREE.Vector2();
  private hover?: Handle; private hoverPending?: PointerEvent; private drag?: Drag; private down?: { x: number; y: number; handled: boolean }; private lastClick?: { x: number; y: number; at: number; key: string };
  /** Last release that hit a limit (for the dev test hook). */ lastLimit?: { kind: string; label: string; message: string };
  private cleanup: (() => void)[] = [];
@@ -124,12 +126,12 @@ export class ViewportEngine {
   const on = <K extends keyof HTMLElementEventMap>(el: HTMLElement | Window, type: K, fn: (e: HTMLElementEventMap[K]) => void, opts?: AddEventListenerOptions) => { el.addEventListener(type, fn as EventListener, opts); this.cleanup.push(() => el.removeEventListener(type, fn as EventListener, opts)); };
   // Capture phase on the host runs before OrbitControls' canvas listener, so a handle grab never orbits.
   on(host, 'pointerdown', e => this.onDown(e), { capture: true });
-  on(host, 'pointermove', e => this.onMove(e));
+  on(host, 'pointermove', e => { const r = host.getBoundingClientRect(); this.pointer = { x: e.clientX - r.left, y: e.clientY - r.top }; this.onMove(e); });
   on(window, 'pointerup', e => this.onUp(e));
   on(window, 'pointercancel', e => { if (this.drag?.pointerId === e.pointerId) this.cancel(); });
   // Capture lost without a pointerup (window switch, element removed): treat as a release.
   on(renderer.domElement, 'lostpointercapture', e => { if (this.drag?.pointerId === e.pointerId) this.onUp(e); });
-  on(host, 'pointerleave', () => { if (!this.drag) { this.setHover(undefined); this.setHoverTile(undefined); } });
+  on(host, 'pointerleave', () => { this.pointer = undefined; if (!this.drag) { this.setHover(undefined); this.setHoverTile(undefined); } });
   on(window, 'keydown', e => { if (e.key === 'Escape' && this.drag) { e.preventDefault(); e.stopPropagation(); this.cancel(); } else this.modifier(e); }, { capture: true });
   // Shift (5 mm) / Alt (free) re-snap at once, without waiting for the pointer to move.
   on(window, 'keyup', e => this.modifier(e), { capture: true });
@@ -138,7 +140,7 @@ export class ViewportEngine {
    this.frame = requestAnimationFrame(draw); if (!host.clientWidth) return;
    if (this.drag?.pending) this.step();
    else if (this.hoverPending && !this.drag) { const e = this.hoverPending; this.hoverPending = undefined; const h = this.pick(e); this.setHover(h); this.setHoverTile(h ? undefined : this.trayAt(e)); }
-   this.controls.update(); this.showDetail(); this.renderer.render(this.scene, this.camera); this.place(); this.reportScale();
+   this.controls.update(); this.planDepth(); this.showDetail(); this.renderer.render(this.scene, this.camera); this.place(); this.reportScale();
   };
   draw();
  }
@@ -149,12 +151,26 @@ export class ViewportEngine {
  private layout() {
   const cw = this.host.clientWidth, ch = this.host.clientHeight; if (!cw || !ch) return;
   // Phones: the title block is narrow, so the part may sit beside it; frame tighter.
-  const tb = this.host.parentElement?.querySelector<HTMLElement>('.title-block'), narrow = cw < 640, bottom = tb?.offsetHeight ? (narrow ? tb.offsetHeight * 0.45 : tb.offsetHeight + 24) : 16, top = narrow ? 44 : 52;
+  const tb = this.host.parentElement?.querySelector<HTMLElement>('.title-block'), narrow = cw < 640, bottom = tb?.offsetHeight ? (narrow ? tb.offsetHeight * 0.45 : tb.offsetHeight + 24) : 46, top = narrow ? 48 : 62;
   this.band = { top: Math.min(top, ch * 0.15), bottom: Math.min(bottom, ch * 0.3) };
   const shift = (this.band.bottom - this.band.top) / 2;
   this.camera.aspect = cw / ch;
   if (Math.abs(shift) > 0.5) this.camera.setViewOffset(cw, ch, 0, shift, cw, ch); else this.camera.clearViewOffset();
   this.camera.updateProjectionMatrix();
+ }
+ /** 3D uses a 36° lens. Top view is a plan: a 1° lens from far away shows every height at the same scale, so the rulers hold for upper layers too. */
+ private setLens(plan: boolean) { this.camera.fov = plan ? 1 : 36; this.limits(); this.camera.updateProjectionMatrix(); }
+ private limits() {
+  const { camera, controls, radius } = this, k = Math.tan(Math.PI / 10) / Math.tan(THREE.MathUtils.degToRad(camera.fov / 2));
+  controls.minDistance = radius * 0.15 * k; controls.maxDistance = radius * 12 * k;
+  if (camera.fov > 10) { camera.near = Math.max(0.05, radius / 200); camera.far = radius * 60; } else this.planDepth();
+ }
+ /** The plan camera stands very far off, so its depth range follows it closely; a fixed one would make edges flicker. */
+ private planDepth() {
+  const { camera, radius } = this; if (camera.fov > 10) return;
+  const d = camera.position.distanceTo(this.controls.target), near = Math.max(d * 0.02, d - radius * 12), far = d + radius * 12;
+  if (Math.abs(near - camera.near) + Math.abs(far - camera.far) < radius * 0.01) return;
+  camera.near = near; camera.far = far; camera.updateProjectionMatrix();
  }
  /** Exact perspective fit: the closest distance along dir at which every bounding-box corner stays inside the free band. */
  private frameTo(dir: THREE.Vector3, center: THREE.Vector3, margin = 0.84) {
@@ -163,10 +179,10 @@ export class ViewportEngine {
   const ch = Math.max(1, this.host.clientHeight), free = Math.max(0.4, (ch - this.band.top - this.band.bottom) / ch), T = Math.tan(THREE.MathUtils.degToRad(camera.fov / 2));
   const tv = T * Math.min(0.94, margin + 0.08) * free, th = T * margin * camera.aspect, r = new THREE.Vector3();
   const d = Math.max(...this.corners.map(c => { r.copy(c).sub(center); return r.dot(f) + Math.max(Math.abs(r.dot(right)) / th, Math.abs(r.dot(up)) / tv); }));
-  camera.position.copy(f.multiplyScalar(d).add(center)); this.controls.target.copy(center); this.controls.update();
+  camera.position.copy(f.multiplyScalar(d).add(center)); this.controls.target.copy(center); this.controls.update(); this.planDepth();
  }
- reset() { this.frameTo(new THREE.Vector3(1.03, -1.12, 1.24), this.target); }
- top() { this.frameTo(new THREE.Vector3(0, -0.001, 1), new THREE.Vector3(this.target.x, this.target.y, 0), 0.88); }
+ reset() { this.auto = true; this.setLens(false); this.frameTo(new THREE.Vector3(1.03, -1.12, 1.24), this.target); }
+ top() { this.auto = true; this.setLens(true); this.frameTo(new THREE.Vector3(0, -0.001, 1), new THREE.Vector3(this.target.x, this.target.y, 0), 0.88); }
  zoom(f: number) { this.auto = false; const c = this.camera, t = this.controls.target; c.position.sub(t).multiplyScalar(f).add(t); this.controls.update(); }
  /** Until the user moves the camera, the default framing follows the canvas size and scene bounds. */
  private fit() { if (this.input?.view === 'top') this.top(); else this.reset(); }
@@ -220,8 +236,7 @@ export class ViewportEngine {
    const dim = Math.max(8, Math.max(bw, bl, bh) * 0.07) * 1.25;
    this.corners = [x0 - dim, x1 + dim].flatMap(x => [y0 - dim, y1].flatMap(y => [0, bh].map(z => new THREE.Vector3(x, y, z))));
    const { radius, span, target, camera, controls } = this;
-   camera.near = Math.max(0.05, radius / 200); camera.far = radius * 60; camera.updateProjectionMatrix();
-   controls.minDistance = radius * 0.15; controls.maxDistance = radius * 12;
+   this.limits(); camera.updateProjectionMatrix();
    this.ambient.intensity = C.ambient; this.key.intensity = C.key; this.fill.intensity = C.fill;
    this.key.position.copy(new THREE.Vector3(-0.2, -0.3, 0.93).multiplyScalar(radius * 3).add(target)); this.key.target.position.copy(target);
    const shadow = this.key.shadow.camera, reach = radius * 1.6; shadow.left = -reach; shadow.right = reach; shadow.top = reach; shadow.bottom = -reach; shadow.near = radius * 0.5; shadow.far = radius * 6; shadow.updateProjectionMatrix(); this.key.shadow.normalBias = Math.max(0.3, radius / 500);
@@ -302,7 +317,7 @@ export class ViewportEngine {
   this.landShown = land; this.detailShown = detail;
   for (const l of this.lines.values()) for (const c of l.children) c.visible = c.userData.tier === 'land' ? land : detail;
  }
- /** Drawing scale at the orbit target: true scale only in Top view (1 css px = 25.4/96 mm), "NTS" in perspective. */
+ /** Drawing scale at the orbit target: true scale only in Top view (1 css px = 25.4/96 mm), "NTS" otherwise. */
  private reportScale() {
   if (!this.hooks.scale || !this.host.clientHeight) return;
   const dist = this.camera.position.distanceTo(this.controls.target), ppm = this.host.clientHeight / (2 * dist * Math.tan(THREE.MathUtils.degToRad(this.camera.fov / 2)));
@@ -311,15 +326,16 @@ export class ViewportEngine {
   if (text !== this.scaleText) { this.scaleText = text; this.hooks.scale(text); }
  }
  private buildTrays(offset: (t: Tile) => number[], zSpread: number) {
-  const { settings: s, tiles, selected, selectedIds, color, connection, openJoint = defaultOpenJoint, rods = [], levels = [], activeLevel = 0, isolateLevel = false, showPlates = false, tilePlateIndex, platePartCounts } = this.input!, C = this.C;
+  const { settings: s, tiles, selected, selectedIds, color, connection, openJoint = defaultOpenJoint, rods = [], levels = [], activeLevel = 0, isolateLevel = false, showPlates = false, tilePlateIndex, platePartCounts, weak = [] } = this.input!, C = this.C;
   const selSet = new Set(selectedIds?.length ? selectedIds : [selected]);
   clear(this.trays, false); this.meshes = []; this.lines.clear(); this.plateTags = [];
   // Matte material in the chosen finish; crisp edges. Selected: signal edges, a faint orange cast. Faces sit a hair
   // behind their edge lines (polygon offset), so the lines always win the depth test.
   const base = new THREE.Color(color), dark = base.r * 0.2126 + base.g * 0.7152 + base.b * 0.0722 < 0.12;
   const solid = (c: THREE.Color) => new THREE.MeshStandardMaterial({ color: c, roughness: 0.92, metalness: 0, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1 });
-  const material = this.mat(`tray|${color}`, () => solid(base)), pickedMaterial = this.mat(`tray-picked|${color}|${C.signal}`, () => solid(base.clone().lerp(new THREE.Color(C.signal), 0.12)));
-  const rodMat = this.mat(`rod|${C.blueprint}`, () => new THREE.MeshStandardMaterial({ color: new THREE.Color(C.blueprint).lerp(new THREE.Color(0x9a9994), 0.55), roughness: 0.45, metalness: 0.25, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1 }));
+  const material = this.mat(`tray|${color}`, () => solid(base)), pickedMaterial = this.mat(`tray-picked|${color}|${C.signal}`, () => solid(base.clone().lerp(new THREE.Color(C.signal), 0.28))), weakMaterial = this.mat(`tray-weak|${color}|${C.danger}`, () => solid(base.clone().lerp(new THREE.Color(C.danger), 0.45)));
+  // Rods read as solid black pins (white on the black sheet).
+  const rodMat = this.mat(`rod|${C.ink}`, () => new THREE.MeshStandardMaterial({ color: new THREE.Color(C.ink).lerp(new THREE.Color(0x8c8c87), 0.18), roughness: 0.6, metalness: 0.1, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1 }));
   // Edges follow the finish's brightness, not the theme: ink on light finishes, a light hairline on dark ones.
   const edge = this.lineMat(dark ? 0xefede8 : 0x121212, dark ? 0.8 : C.edgeOpacity), pickedEdge = this.lineMat(C.signal), hoverEdge = this.lineMat(C.blueprint);
   const rodEdge = this.lineMat(C.inkSoft, 0.75);
@@ -337,7 +353,7 @@ export class ViewportEngine {
    const tk = tileKey(tile);
    const allSelected = visibleTiles.every(t => selSet.has(t.id) && (t.level ?? 0) === activeLevel);
    const isSelected = selSet.has(tile.id) && (tile.level ?? 0) === activeLevel && !allSelected, [dx, dy, dz] = offset(tile);
-   const mesh = new THREE.Mesh(entry.geometry, isSelected ? pickedMaterial : material); mesh.position.set(tile.x + dx, tile.y + dy, (tile.z ?? 0) + dz);
+   const mesh = new THREE.Mesh(entry.geometry, weak.includes(tk) ? weakMaterial : isSelected ? pickedMaterial : material); mesh.position.set(tile.x + dx, tile.y + dy, (tile.z ?? 0) + dz);
    mesh.castShadow = true; mesh.receiveShadow = true; mesh.userData.tileId = tile.id; mesh.userData.level = tile.level ?? 0; mesh.userData.tileKey = tk; this.trays.add(mesh); this.meshes.push(mesh);
    const lines = new THREE.LineSegments(entry.edges, isSelected ? pickedEdge : this.hoverKeys.includes(tk) ? hoverEdge : edge); lines.position.copy(mesh.position); lines.userData = { selected: isSelected }; this.trays.add(lines); this.lines.set(tk, lines);
    for (const tier of ['land', 'detail'] as const) if (entry[tier].getAttribute('position').count) { const child = new THREE.LineSegments(entry[tier], lines.material); child.userData.tier = tier; child.visible = tier === 'land' ? this.landShown : this.detailShown; lines.add(child); }
@@ -348,7 +364,7 @@ export class ViewportEngine {
     const modNum = String(tile.index + 1).padStart(2, '0');
     this.plateTags.push({
      text: shared ? `P${pNum} · #${modNum}` : `P${pNum}`,
-     selected: isSelected,
+     selected: isSelected, weak: weak.includes(tk),
      at: new THREE.Vector3(tile.x + dx + tile.width / 2, tile.y + dy + tile.length / 2, (tile.z ?? 0) + dz + Math.max(s.base, h * 0.35)),
     });
    }
@@ -824,6 +840,18 @@ export class ViewportEngine {
  }
 
  // ── Labels ──
+ /** Millimeter rulers while looking straight down (redrawn only when something moved). */
+ private rulers() {
+  const canvas = this.hooks.rulers?.(); if (!canvas || !this.input) return;
+  const { settings: s, view, theme } = this.input, cw = this.host.clientWidth, ch = this.host.clientHeight, v = new THREE.Vector3();
+  const at = (x: number, y: number) => { v.set(x, y, 0).project(this.camera); return { x: (v.x + 1) / 2 * cw, y: (1 - v.y) / 2 * ch - canvas.offsetTop }; };
+  const a = at(0, 0), b = at(s.width, s.length), c = at(s.width, 0), slack = Math.max(0.5, (b.x - a.x) * 0.001), ok = view === 'top' && b.x > a.x && a.y > b.y && Math.abs(c.y - a.y) < slack && Math.abs(c.x - b.x) < slack;
+  if (canvas.hidden === ok) { canvas.hidden = !ok; this.rulerKey = ''; } if (!ok) return;
+  const p = this.pointer && { x: this.pointer.x, y: this.pointer.y - canvas.offsetTop }, key = [a.x, a.y, b.x, b.y, p?.x ?? -1, p?.y ?? -1].map(n => n.toFixed(1)).join() + theme + s.width + s.length + document.fonts?.status + canvas.clientWidth + canvas.clientHeight;
+  if (key === this.rulerKey) return; this.rulerKey = key;
+  const css = (n: number) => `#${n.toString(16).padStart(6, '0')}`, C = this.C;
+  drawRulers(canvas, { x0: a.x, x1: b.x, y0: a.y, y1: b.y, width: s.width, length: s.length, pointer: p }, { ink: css(C.ink), faint: css(C.inkFaint), rule: css(C.rule), paper: css(C.paper), accent: css(C.signal) });
+ }
  private place() {
   const host = this.host, cw = host.clientWidth, ch = host.clientHeight, v = new THREE.Vector3(), labels = this.hooks.labels();
   /** Position a chip over a scene point; `keep` holds it inside the canvas (drag callouts must stay readable). */
@@ -846,11 +874,12 @@ export class ViewportEngine {
     el.hidden = !tag;
     if (!tag) return;
     if (el.textContent !== tag.text) el.textContent = tag.text;
-    el.dataset.selected = tag.selected ? 'true' : '';
+    el.dataset.selected = tag.selected ? 'true' : ''; el.dataset.weak = tag.weak ? 'true' : '';
     put(el, tag.at, false);
     el.style.pointerEvents = 'none';
    });
   }
+  this.rulers();
   const svg = this.hooks.axes(); if (!svg) return; const q = this.camera.quaternion.clone().invert();
   (['x', 'y', 'z'] as const).forEach((a, i) => { v.set(+(i === 0), +(i === 1), +(i === 2)).applyQuaternion(q); const line = svg.querySelector<SVGLineElement>(`.ax-${a}`), text = svg.querySelector<SVGTextElement>(`.at-${a}`); line?.setAttribute('x2', String(28 + v.x * 18)); line?.setAttribute('y2', String(28 - v.y * 18)); text?.setAttribute('x', String(28 + v.x * 24)); text?.setAttribute('y', String(31 - v.y * 24)); });
  }

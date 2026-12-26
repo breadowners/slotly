@@ -76,7 +76,7 @@ function chip(status: SliceStatus, job?: PlateJob): { text: string; tone: string
 
 export default function SlicingView() {
  const { plates, plateHashes: hashes, plateFill, printer, invalid, errors, design, project, projectName, drawerId, revisionId, settings, connection, theme, notify, bed: slotlyBed, tiles, jointTest, setJointTestOpen, sliceTarget, setSliceTarget } = useAppState();
- const finish = useMemo(() => finishName(settings, tiles, connection).toUpperCase(), [settings, tiles, connection]);
+ const finish = useMemo(() => finishName(settings, tiles, connection).toLowerCase(), [settings, tiles, connection]);
  const jobs = useJobs(), run = useSliceRunner(), active = useViewActive(), { setTab } = useShell();
  const [status, setStatus] = useState<SlicerStatus | null>(null), [bridgeError, setBridgeError] = useState<BridgeError | null>(null), [checking, setChecking] = useState(false);
  const [selected, setSelected] = useState<number | 'test'>(0), [customLayer, setCustomLayer] = useState(false), [opening, setOpening] = useState(false);

@@ -1,7 +1,8 @@
-import React, { useEffect, useId, useRef, useState, type ReactNode } from 'react';
+import React, { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
 import { dividerFractions, type Layout, type Settings, type Tile } from './geometry';
 import type { Printer } from './printers';
 import { revLetter, useAppState } from './appState';
+import { graduations } from './rulers';
 
 export const mm = (n: number) => Number(n.toFixed(1));
 export const fmt = (n: number) => Number.isFinite(n) ? mm(n).toLocaleString('en-US') : '—';
@@ -37,10 +38,15 @@ function FieldRow({ id, label, value, onChange, min, max, step = 1, unit = 'mm',
 }
 export function NumField(p: FieldProps) { const id = useId(); return <FieldRow id={id} {...p} inputMax={p.max} />; }
 
-/** Slider. A max that is not a whole number of steps is still reachable: the last step snaps to it. */
+/** Graduations of a slider, at their true positions between min and max. */
+function Ticks({ min, max }: { min: number; max: number }) {
+ const [minor, major] = useMemo(() => { const d = ['', '']; for (const t of graduations(min, max, 250)) d[t.tier === 2 ? 1 : 0] += `M${((t.at - min) / (max - min)).toFixed(5)} 9V${[6, 4, 1][t.tier]}`; return d; }, [min, max]);
+ return <svg className="rule-ticks" viewBox="0 0 1 9" preserveAspectRatio="none" aria-hidden="true"><path d={minor} /><path className="major" d={major} /></svg>;
+}
+/** Slider drawn as a graduated rule. A max that is not a whole number of steps is still reachable: the last step snaps to it. */
 export function Range({ label, value, min, max, step = 0.1, onChange, valueText }: { label: string; value: number; min: number; max: number; step?: number; onChange: (n: number) => void; valueText?: string }) {
  const pct = max > min ? (clamp(value, min, max) - min) / (max - min) * 100 : 0;
- return <input className="range" aria-label={label} aria-valuetext={valueText} type="range" min={min} max={max} step={step} value={value} style={{ '--fill': `${pct}%` } as React.CSSProperties} onChange={e => { const v = e.target.valueAsNumber; onChange(v > max - step / 2 ? max : v); }} />;
+ return <span className="rule-scale"><Ticks min={min} max={max} /><input className="range" aria-label={label} aria-valuetext={valueText} type="range" min={min} max={max} step={step} value={value} style={{ '--fill': `${pct}%`, '--fill-n': pct / 100 } as React.CSSProperties} onChange={e => { const v = e.target.valueAsNumber; onChange(v > max - step / 2 ? max : v); }} /></span>;
 }
 
 /**
@@ -161,7 +167,7 @@ export function PlateBars({ fills }: { fills: number[] }) {
  return <div className="plate-bars" aria-hidden="true" data-binned={per > 1 || undefined}>{bins.map(b => <i key={b.from} title={b.to - b.from > 1 ? `Plates ${pad(b.from + 1)}–${pad(b.to)} · avg ${Math.round(b.fill * 100)}% of bed` : `Plate ${pad(b.from + 1)} · ${Math.round(b.fill * 100)}% of bed`} style={{ '--f': `${Math.max(6, b.fill * 100)}%` } as React.CSSProperties} />)}</div>;
 }
 
-/** Mark: a hairline compartment grid with one signal cell. */
+/** Mark: a hairline compartment grid with one solid cell. */
 export const Glyph = ({ className = 'glyph' }: { className?: string }) => <svg className={className} viewBox="0 0 20 20" aria-hidden="true"><rect className="cell" x="11" y="2.5" width="6.5" height="6.5" /><rect x="2.5" y="2.5" width="15" height="15" /><path d="M11 2.5v15M2.5 9h15M7 9v8.5" /></svg>;
 
 export type TitleCell = { label: string; value: ReactNode; span?: 2 | 3; /** Dropped on smaller screens. */ hide?: 'md' | 'sm'; tone?: 'signal' | 'error'; title?: string };
@@ -171,13 +177,18 @@ export type TitleCell = { label: string; value: ReactNode; span?: 2 | 3; /** Dro
  */
 /** Today in local time (YYYY-MM-DD); toISOString would give the UTC date, a day off around midnight. */
 export const localDate = (d = new Date()) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
-export function TitleBlock({ sheet, cells, footer, caption }: { sheet: number; cells: TitleCell[]; /** Wide cell beside DATE on the last row. */ footer: TitleCell; /** Figure caption, set on its own line right above the block. */ caption?: ReactNode }) {
- const { projectName, setProjectName, drawingNo, revision } = useAppState(), [draft, setDraft] = useState<string | null>(null);
- const all: TitleCell[] = [...cells, { label: 'Rev', value: revLetter(revision), hide: 'sm', title: `${revision} recorded edit${revision === 1 ? '' : 's'} in this session's history` }, { ...footer, span: 3 }, { label: 'Date', value: localDate(), hide: 'sm' }];
+/** The project's name, editable in place. */
+export function ProjectCell({ span = 3 }: { span?: 2 | 3 }) {
+ const { projectName, setProjectName } = useAppState(), [draft, setDraft] = useState<string | null>(null);
  const commit = () => { if (draft !== null) setProjectName(draft.trim() || 'Untitled'); setDraft(null); };
+ return <label className="tb-cell" data-span={span} data-k="project"><span>Project</span><input aria-label="Project name" value={draft ?? projectName} maxLength={40} spellCheck={false} onChange={e => setDraft(e.target.value)} onBlur={commit} onKeyDown={e => { if (e.key === 'Enter') (e.target as HTMLInputElement).blur(); if (e.key === 'Escape') { setDraft(null); (e.target as HTMLInputElement).blur(); } }} /></label>;
+}
+export function TitleBlock({ sheet, cells, footer, caption }: { sheet: number; cells: TitleCell[]; /** Wide cell beside DATE on the last row. */ footer: TitleCell; /** Figure caption, set on its own line right above the block. */ caption?: ReactNode }) {
+ const { drawingNo, revision } = useAppState();
+ const all: TitleCell[] = [...cells, { label: 'Rev', value: revLetter(revision), hide: 'sm', title: `${revision} recorded edit${revision === 1 ? '' : 's'} in this session's history` }, { ...footer, span: 3 }, { label: 'Date', value: localDate(), hide: 'sm' }];
  return <div className="title-block mono" role="group" aria-label="Drawing title block">
   {caption && <div className="fig-caption tb-caption" aria-live="polite">{caption}</div>}
-  <label className="tb-cell" data-span="3" data-k="project"><span>Project</span><input aria-label="Project name" value={draft ?? projectName} maxLength={40} spellCheck={false} onChange={e => setDraft(e.target.value)} onBlur={commit} onKeyDown={e => { if (e.key === 'Enter') (e.target as HTMLInputElement).blur(); if (e.key === 'Escape') { setDraft(null); (e.target as HTMLInputElement).blur(); } }} /></label>
+  <ProjectCell />
   <div className="tb-cell" data-k="dwg" title="Drawing number: changes with the design"><span>Dwg No.</span><b>{drawingNo}</b></div>
   <div className="tb-cell" data-k="sheet" data-hide="sm"><span>Sheet</span><b>{sheet} / 3</b></div>
   {all.map(c => <div key={c.label} className="tb-cell" data-k={c.label === footer.label ? 'footer' : c.label.toLowerCase()} data-span={c.span} data-hide={c.hide} title={c.title}><span>{c.label}</span><b data-tone={c.tone}>{c.value}</b></div>)}

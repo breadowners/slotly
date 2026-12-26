@@ -329,8 +329,8 @@ export function plateSTL(plate:PrintPlate,s:Settings,c:Connection,openJoint:Open
  */
 /** Plate drawing colors. LIGHT (paper) is also the exported SVG; DARK matches the graphite theme on screen. */
 export type PlatePalette={bed:string;margin:string;floor:string;slope:string;hatch:string;walls:string;label:string;caption:string};
-export const PLATE_LIGHT:PlatePalette={bed:'#fbfaf7',margin:'#2f5d8a',floor:'#f3f2ee',slope:'#e9e7e2',hatch:'#6f6e69',walls:'#121212',label:'#121212',caption:'#4a4a47'};
-export const PLATE_DARK:PlatePalette={bed:'#1f1e1b',margin:'#4a7fb5',floor:'#292825',slope:'#34332f',hatch:'#8f8c86',walls:'#efede8',label:'#efede8',caption:'#b8b5ae'};
+export const PLATE_LIGHT:PlatePalette={bed:'#ffffff',margin:'#00a3b7',floor:'#f4f4f3',slope:'#e4e4e2',hatch:'#6e6e6c',walls:'#0a0a0a',label:'#0a0a0a',caption:'#4a4a49'};
+export const PLATE_DARK:PlatePalette={bed:'#0a0a0a',margin:'#2ccfe0',floor:'#1a1a1a',slope:'#2c2c2b',hatch:'#8d8d8a',walls:'#f6f6f3',label:'#f6f6f3',caption:'#b9b9b6'};
 const dividerNote=(l:Layout)=>`${l.columns===2?`, ${Number((dividerFractions(l,'x')[0]*100).toFixed(1))}% column split`:l.xs?', custom column dividers':''}${l.ys?', custom row dividers':''}`;
 /**
  * One surface of a top view as SVG path data: the boundary loops of its triangles (top-view counterclockwise, flat
@@ -398,7 +398,7 @@ export function plateSVG(plate:PrintPlate,s:Settings,c:Connection,caption=true,p
   const stroke=thumb?` stroke="${palette.walls}" stroke-width="1.1" stroke-linejoin="round" vector-effect="non-scaling-stroke"`:` stroke="${palette.walls}" stroke-width="0.35" stroke-linejoin="round"`;
   const tagText=part.tag??(part.rod?`R${String(part.rod.index+1).padStart(2,'0')}`:multi?`L${(part.tile!.level??0)+1}·${String(part.tile!.index+1).padStart(2,'0')}`:String(part.tile!.index+1).padStart(2,'0'));
   const fontSize=part.tag?Math.min(Math.max(bed.width,bed.length)*0.032,Math.min(part.placedWidth,part.placedLength)*0.32):part.rod?Math.min(Math.max(bed.width,bed.length)*0.035,Math.min(part.placedWidth,part.placedLength)*0.75):part.solidBoxes?Math.max(6,Math.min(Math.max(bed.width,bed.length)*0.048,Math.min(part.placedWidth,part.placedLength)*0.6)):Math.min(Math.max(bed.width,bed.length)*0.075,Math.min(part.placedWidth,part.placedLength)*0.4);
-  const label=thumb?'':`<text x="${format(labelX)}" y="${format(labelY)}" font-size="${format(fontSize)}" font-weight="600" font-family="'Martian Mono',ui-monospace,Menlo,monospace" text-anchor="middle" dominant-baseline="middle" fill="${part.rod?palette.floor:palette.label}" stroke="${part.rod?palette.walls:palette.floor}" stroke-width="${format(Math.max(bed.width,bed.length)*(part.rod?0.006:0.012))}" paint-order="stroke">${tagText}</text>`;
+  const label=thumb?'':`<text x="${format(labelX)}" y="${format(labelY)}" font-size="${format(fontSize)}" font-weight="500" font-family="'Helvetica Neue',Helvetica,Arial,sans-serif" text-anchor="middle" dominant-baseline="middle" fill="${part.rod?palette.floor:palette.label}" stroke="${part.rod?palette.walls:palette.floor}" stroke-width="${format(Math.max(bed.width,bed.length)*(part.rod?0.006:0.012))}" paint-order="stroke">${tagText}</text>`;
   return `<g data-part-id="${escapeXML(part.id)}"><title>${escapeXML(description)}</title>${floors.length?`<path data-surface="floor" d="${outline(floors,bed.length)}" fill="${palette.floor}"/>`:''}${slopes.length?`<path data-surface="slope" d="${outline(slopes,bed.length)}" fill="${thumb?palette.slope:'url(#slope)'}"/>`:''}<path data-surface="walls" d="${outline(walls,bed.length)}" fill="${palette.walls}"${stroke}/>${label}</g>`;
  }).join('');
  const hatch=`<defs><pattern id="slope" patternUnits="userSpaceOnUse" width="2.5" height="2.5" patternTransform="rotate(45)"><rect width="2.5" height="2.5" fill="${palette.slope}"/><path d="M0 0V2.5" stroke="${palette.hatch}" stroke-width="0.3"/></pattern></defs>`;

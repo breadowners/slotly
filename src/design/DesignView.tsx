@@ -8,14 +8,16 @@ import { printPack, plateSVG, printPackName } from '../printing';
 import { PRINTERS, BED_MARGIN, PART_GAP, customPrinter, maxTileFor, printerErrors } from '../printers';
 import { parseProject } from '../project';
 import { planDivider, planJointSeam, planSpaceDivider, type DividerPlan, type SpaceDividerPlan } from '../drag';
-import { DimField, MiniTile, NumField, Range, Stepper, fmt, mm, pad } from '../ui';
+import { DimField, MiniTile, NumField, ProjectCell, Range, Stepper, fmt, mm, pad } from '../ui';
 import { COLORS, newDrawerId, useAppState } from '../appState';
 import SaveDialog from '../library/SaveDialog';
 import FinishPanel from './FinishPanel';
 import { clampFinish, finishName, finishable, fittedPreset, followFinish, resolveFinish, type FinishPreset } from '../finish';
 import { defaultOpenJoint, defaultRodConfig, divideMergedSpace, placeSpaceDividers, OPEN_JOINT_LIMITS, ROD_LIMITS, seamKey, spaceDividerCoords, spaceDividerCount, totalStackHeight, type MergedSpace, type OpenSeamJoint, type RodConfig, type RodPlacement } from '../levels';
+import { analyzeStructure, rodFix, trayKey, type StructureReport } from '../structure';
 import { StatusbarSlot, TopbarSlot, useShell, useViewActive } from '../shell';
 
+/** Space between trays in the plan, px: wide enough to click the wall between them. */ const PLAN_GAP = 9;
 const ROUNDED_PRESETS: { id: FinishPreset; label: string }[] = [{ id: 'machined', label: 'Crisp' }, { id: 'standard', label: 'Standard' }, { id: 'soft', label: 'Soft' }];
 const ROD_PLACEMENTS: { id: RodPlacement; label: string }[] = [{ id: 'corners', label: 'Corners' }, { id: 'perimeter', label: 'Edges' }, { id: 'all', label: 'All' }];
 const PRESETS: { columns: number; rows: number; split: number; title: string }[] = [
@@ -83,13 +85,30 @@ function ToggleOption({ label, meta, checked, disabled, onChange, children }: { 
  </div>;
 }
 
+const kilos = (kg: number) => kg < 0.1 ? 'less than 0.1' : kg < 10 ? (Math.floor(kg * 10) / 10).toFixed(1) : String(Math.floor(kg));
+/** Do the stacked layers stay up, and roughly how much do they hold? */
+function Strength({ report, rods, fix, onFix }: { report: StructureReport; rods: number; fix?: { rods: number; left: number }; onFix: () => void }) {
+ const { trays, weak, holds } = report, falls = weak.filter(t => t.state === 'falls').length, tips = weak.length - falls;
+ if (!trays.length) return null;
+ if (!weak.length) return holds ? <div className="strength" title="Estimate for contents spread evenly, with every layer loaded alike and a 3× safety margin. Knocks, weak prints and heat are not covered.">
+  <strong>Every tray is held up</strong>
+  <p>Holds about {holds.kg.slice(1).map((kg, i) => `${kilos(kg)} kg on L${i + 2}`).join(', ')}, spread evenly. {holds.by === 'rods' ? 'The rods are the limit: thicker or shorter ones hold more.' : 'The tray floors are the limit: dividers or a thicker base hold more.'}</p>
+ </div> : null;
+ return <div className="strength weak" role="status">
+  <strong>{weak.length} of {trays.length} upper trays would not stay up</strong>
+  <p>{[falls && `${falls} ${falls === 1 ? 'has' : 'have'} no rods and would drop`, tips && `${tips} would tip over`].filter(Boolean).join(', ')}. Joints only stop trays sliding apart, so each tray needs its own rods.</p>
+  {fix && <button type="button" className="btn primary small" onClick={onFix}>Add rods ({rods} → {fix.rods})</button>}
+  {(!fix || fix.left > 0) && <p>{fix ? `${fix.left} would still not stay up. ` : ''}Rods cannot go inside a merged cell or past the edge of the layer below: split the cell, or resize or move the layer.</p>}
+ </div>;
+}
+
 export default function DesignView() {
  const {
   printer, settings, layouts, connection, color, openSeams, excluded, openJoint, upperLevels, rodConfig, activeLevel, setActiveLevel,
   setSettings, setLayouts, setConnection, setOpenSeams, setExcluded, setOpenJoint, setUpperLevels, setRodConfig, setColor,
   setLevelLayout, setLevelLayoutsAll, toggleLevelSeam, addLevel, removeLevel, updateUpperLevel, restoreModule, deleteModules, editLayerGrid, setLayerCount, evenLayerGrid, setGroups, setLevelGroups,
-  choosePrinter, loadProject, setDrawerId, setRevisionId, setProjectName, tiles, levelTiles, levels, rods, spaces, errors: allErrors, invalid, plates, tilePlateIndex, plateFill, project, theme, notify, undo, redo, projectName, jointTestOpen, setJointTestOpen, setSliceTarget,
- } = useAppState();
+  choosePrinter, loadProject, setDrawerId, setRevisionId, setProjectName, tiles, levelTiles, levels, rods, spaces, errors: allErrors, invalid, plates, tilePlateIndex, plateFill, project, theme, notify, undo, redo, projectName, jointTestOpen, setJointTestOpen, setSliceTarget, drawingNo,
+} = useAppState();
  const { setTab } = useShell();
  const jumpToPlate = (plateIndex: number) => {
   setSliceTarget(plateIndex);
@@ -127,6 +146,10 @@ export default function DesignView() {
  const current = selectedTiles[0] || activeTiles[0];
  /** The selection was clicked and still exists (not the default, nor the stand-in for modules that are gone). */
  const isPicked = picked === activeLevel && selectedIds.some(id => activeTiles.some(t => t.id === id));
+ // Would the stacked layers stay up, and what can they carry? (Layer 1 stands on the drawer.)
+ const structure = useMemo<StructureReport>(() => invalid || levels.length < 2 ? { trays: [], weak: [] } : analyzeStructure(levelTiles, levels, rods, settings, rodConfig), [invalid, levelTiles, levels, rods, settings, rodConfig]);
+ const moreRods = useMemo(() => structure.weak.length ? rodFix({ settings, layouts, connection, printer, openSeams, excluded, groups: [], openJoint, upperLevels, rodConfig }, structure.weak.length) : undefined, [structure, settings, layouts, connection, printer, openSeams, excluded, openJoint, upperLevels, rodConfig]);
+ const weakKeys = useMemo(() => structure.weak.map(trayKey), [structure]);
  const previewState = useRef({ settings: defaults, tiles: makeTiles(defaults), connection: defaultConnection, openJoint: defaultOpenJoint, rods, levels });
  if (!invalid) previewState.current = { settings, tiles, connection, openJoint, rods, levels };
 
@@ -665,6 +688,14 @@ export default function DesignView() {
 
  const activeTileByRC = useMemo(() => new Map(activeTiles.map(t => [`${t.row}-${t.column}`, t])), [activeTiles]);
  const supported = useMemo(() => supportedCells(frame, rz, activeLevel > 0 ? levelTiles[activeLevel - 1] || [] : undefined), [frame, rz, activeLevel, levelTiles]);
+ // The grid is a plan of the layer to scale, unless that would make a tray too small to click.
+ const plan = useMemo(() => {
+  const size = (n: number, axis: 'column' | 'row', side: 'width' | 'length') => Array.from({ length: n }, (_, i) => activeTiles.find(t => t[axis] === i)?.[side] ?? frame[side] / n);
+  const columns = size(colsCount, 'column', 'width'), rows = size(rowsCount, 'row', 'length'), scale = Math.min(270 / frame.width, 300 / frame.length) || 1;
+  const width = Math.min(270, Math.max(frame.width * scale, colsCount * 52)), height = Math.max(frame.length * scale, rowsCount * 38), sum = (a: number[]) => a.reduce((x, y) => x + y, 0) || 1;
+  const w = (width - PLAN_GAP * (colsCount - 1)) / sum(columns), h = (height - PLAN_GAP * (rowsCount - 1)) / sum(rows);
+  return { columns, rows, width, height, w: (c: number) => columns[c] * w, h: (r: number) => rows[r] * h };
+ }, [activeTiles, frame, colsCount, rowsCount]);
  const avgFill = plateFill.length ? Math.round((plateFill.reduce((a, b) => a + b, 0) / plateFill.length) * 100) : 0;
 
  return <>
@@ -732,6 +763,7 @@ export default function DesignView() {
        </div>)}
       </div>
      )}
+     {levels.length > 1 && <Strength report={structure} rods={rods.length} fix={moreRods} onFix={() => { updateRod({ placement: moreRods!.placement }); notify(`Rods added: ${rods.length} → ${moreRods!.rods}.`); }} />}
      <button type="button" className="btn secondary block" onClick={addLevel}>+ Add stacked layer</button>
 
      {levels.length > 1 && <details className="mini-details">
@@ -858,7 +890,7 @@ export default function DesignView() {
 
   {/* ── Center 3D Stage ── */}
   <main className="stage">
-   <Viewport settings={previewState.current.settings} tiles={previewState.current.tiles} selected={current?.id || '0-0'} selectedIds={selectedTiles.map(t => t.id)} selectedElement={liveSelectedElement} onSelect={handleSelect3D} onPick={handlePick3D} color={color} connection={previewState.current.connection} openJoint={previewState.current.openJoint} rods={previewState.current.rods} levels={previewState.current.levels} activeLevel={activeLevel} theme={theme} printer={printer} editable={!invalid} onLimit={setFlash} />
+   <Viewport settings={previewState.current.settings} tiles={previewState.current.tiles} selected={current?.id || '0-0'} selectedIds={selectedTiles.map(t => t.id)} selectedElement={liveSelectedElement} onSelect={handleSelect3D} onPick={handlePick3D} color={color} connection={previewState.current.connection} openJoint={previewState.current.openJoint} rods={previewState.current.rods} levels={previewState.current.levels} activeLevel={activeLevel} weak={weakKeys} theme={theme} printer={printer} editable={!invalid} onLimit={setFlash} />
    {invalid && <div className="issue" role="alert"><span className="tag">Issue</span><div><strong>{allErrors[0]}</strong>{allErrors.length > 1 && <span className="mono"> +{allErrors.length - 1} more</span>}</div></div>}
   </main>
 
@@ -893,7 +925,7 @@ export default function DesignView() {
        return <div className="field" key={axis}><span className="field-label static">{levels.length > 1 ? `L${activeLevel + 1} ${label.toLowerCase()}` : label}</span><Stepper label={label} value={zones.length} options={Array.from({ length: maxDivisions(frame, axis) }, (_, i) => i + 1)} onChange={n => { setLayerCount(activeLevel, axis, n); setSelectedElement(null); setPicked(null); }} /></div>;
       })}
      </div>
-     {rowsCount > 0 && colsCount > 0 && <div className="space-grid" style={{ gridTemplateColumns: Array.from({ length: colsCount * 2 - 1 }, (_, i) => i % 2 === 0 ? 'minmax(0, 1fr)' : '12px').join(' ') }}>
+     {rowsCount > 0 && colsCount > 0 && <div className="space-grid" style={{ width: plan.width, height: plan.height, gridTemplateColumns: plan.columns.map(n => `minmax(0, ${n}fr)`).join(` ${PLAN_GAP}px `), gridTemplateRows: [...plan.rows].reverse().map(n => `minmax(0, ${n}fr)`).join(` ${PLAN_GAP}px `) }}>
       {Array.from({ length: rowsCount * 2 - 1 }, (_, gi) => {
        const isSeamRow = gi % 2 === 1;
        const r = rowsCount - 1 - Math.floor(gi / 2);
@@ -909,23 +941,23 @@ export default function DesignView() {
          }
          const isSel = selectedSet.has(t.id);
          const pIdx = tilePlateIndex[`${t.level ?? 0}:${t.id}`], gIdx = activeGroups.findIndex(g => g.includes(t.id));
-         return <button key={id} type="button" className="sg-cell" aria-pressed={isSel} data-open-r={t.openEdges?.right || undefined} data-open-l={t.openEdges?.left || undefined} data-open-t={t.openEdges?.back || undefined} data-open-b={t.openEdges?.front || undefined} title={`${pIdx !== undefined ? `Plate ${pad(pIdx + 1)} · ` : ''}${gIdx >= 0 ? `Group ${gIdx + 1} · double-click for this module only · ` : ''}Shift-click to select more`} onClick={e => pickOn(activeLevel, { id: t.id, part: null, additive: e.shiftKey || e.metaKey || e.ctrlKey, deeper: e.detail === 2 })}>
+         return <button key={id} type="button" className="sg-cell" aria-pressed={isSel} data-weak={weakKeys.includes(trayKey(t)) || undefined} data-open-r={t.openEdges?.right || undefined} data-open-l={t.openEdges?.left || undefined} data-open-t={t.openEdges?.back || undefined} data-open-b={t.openEdges?.front || undefined} title={`${fmt(t.width)} × ${fmt(t.length)} mm · ${pIdx !== undefined ? `Plate ${pad(pIdx + 1)} · ` : ''}${gIdx >= 0 ? `Group ${gIdx + 1} · double-click for this module only · ` : ''}Shift-click to select more`} onClick={e => pickOn(activeLevel, { id: t.id, part: null, additive: e.shiftKey || e.metaKey || e.ctrlKey, deeper: e.detail === 2 })}>
           {gIdx >= 0 && <span className="mono sg-group">G{gIdx + 1}</span>}
-          {pIdx !== undefined && <span className="mono sg-plate">P{pad(pIdx + 1)}</span>}
+          {pIdx !== undefined && plan.w(c) >= 30 && plan.h(r) >= 24 && <span className="mono sg-plate">P{pad(pIdx + 1)}</span>}
           <MiniTile layout={t.layout} selected={isSel} radius={iconRadius(t.width, t.length)} />
-          <span className="mono sg-dim">{Math.round(t.width)}×{Math.round(t.length)}</span>
+          {plan.w(c) >= (plan.h(r) < 50 ? 82 : 52) && plan.h(r) >= 24 && <span className="mono sg-dim" data-tight={plan.h(r) < 50 || undefined}>{Math.round(t.width)}×{Math.round(t.length)}</span>}
          </button>;
         }
         if (!isSeamRow && isSeamCol) {
          const leftT = activeTileByRC.get(`${r}-${c}`), rightT = activeTileByRC.get(`${r}-${c + 1}`);
          if (!leftT || !rightT) return <span key={`gap:${gi}:${gj}`} className="sg-seam disabled" />;
          const k = seamKey('x', r, c), isAuto = !!leftT.autoOpenEdges?.right, isOpen = isAuto || activeLv?.openSeams.includes(k);
-         return <button key={k} type="button" className={`sg-seam v${isAuto ? ' auto' : ''}`} aria-pressed={isOpen} disabled={isAuto} title={isAuto ? 'Auto-tiled with floor dovetails to fit your printer bed' : isOpen ? 'Close wall' : 'Merge into bigger space'} onClick={() => toggleSeam(k)}><i /></button>;
+         return <button key={k} type="button" className={`sg-seam v${isAuto ? ' auto' : ''}`} data-picked={selectedSet.has(leftT.id) && selectedSet.has(rightT.id) || undefined} aria-pressed={isOpen} disabled={isAuto} title={isAuto ? 'Auto-tiled with floor dovetails to fit your printer bed' : isOpen ? 'Close wall' : 'Merge into bigger space'} onClick={() => toggleSeam(k)}><i /></button>;
         }
         const topT = activeTileByRC.get(`${r}-${c}`), botT = activeTileByRC.get(`${r - 1}-${c}`);
         if (!topT || !botT) return <span key={`gap:${gi}:${gj}`} className="sg-seam disabled" />;
         const k = seamKey('y', r - 1, c), isAuto = !!botT.autoOpenEdges?.back, isOpen = isAuto || activeLv?.openSeams.includes(k);
-        return <button key={k} type="button" className={`sg-seam h${isAuto ? ' auto' : ''}`} aria-pressed={isOpen} disabled={isAuto} title={isAuto ? 'Auto-tiled with floor dovetails to fit your printer bed' : isOpen ? 'Close wall' : 'Merge into bigger space'} onClick={() => toggleSeam(k)}><i /></button>;
+        return <button key={k} type="button" className={`sg-seam h${isAuto ? ' auto' : ''}`} data-picked={selectedSet.has(topT.id) && selectedSet.has(botT.id) || undefined} aria-pressed={isOpen} disabled={isAuto} title={isAuto ? 'Auto-tiled with floor dovetails to fit your printer bed' : isOpen ? 'Close wall' : 'Merge into bigger space'} onClick={() => toggleSeam(k)}><i /></button>;
        });
       })}
      </div>}
@@ -957,6 +989,7 @@ export default function DesignView() {
         </span>;
        })()}
     >
+     {(w => w && !multiSelect && <p className="weak-note">{w.state === 'falls' ? 'No rods under this tray: it would drop.' : `${w.rods === 1 ? 'Its only rod does' : `Its ${w.rods} rods do`} not surround its weight: it would tip over.`}</p>)(structure.weak.find(t => t.level === activeLevel && t.id === current.id))}
      <div className="select-actions" role="group" aria-label="Selection">
       {selectedUnitCount > 1 && !wholeGroup && <button type="button" className="btn secondary small" title="Group: select and delete together (Ctrl/⌘ G)" onClick={groupSelection}>Group</button>}
       {activeGroups.some(g => g.some(id => selectedSet.has(id))) && <button type="button" className="btn secondary small" title="Ungroup (Ctrl/⌘ Shift G)" onClick={ungroupSelection}>Ungroup</button>}
@@ -1097,19 +1130,23 @@ export default function DesignView() {
     </Group>}
    </div>
 
-   <footer className="modules-foot">
-    <div className="plates-compact">
-     <span className="mono"><b>{plates.length || '—'}</b> {plates.length === 1 ? 'plate' : 'plates'}{plates.length ? ` · ${avgFill}%` : ''}</span>
-     <span className="mono dim">{fmt(Math.round(volume))} cm³</span>
-    </div>
-    <button className="btn primary small" onClick={() => setExportOpen(true)} disabled={invalid}>Export</button>
-   </footer>
+   <div className="title-block docked mono" role="group" aria-label="Drawing title block">
+    <ProjectCell span={2} />
+    <div className="tb-cell" data-span="2" title="Drawing number: changes with the design"><span>Dwg No.</span><b>{drawingNo}</b></div>
+    <div className="tb-cell" data-span="2" data-first><span>Size, mm</span><b>{fmt(settings.width)} × {fmt(settings.length)} × {fmt(stackH)}</b></div>
+    <div className="tb-cell"><span>Layers</span><b>{levels.length}</b></div>
+    <div className="tb-cell"><span>Rods</span><b>{rods.length || '—'}</b></div>
+    <div className="tb-cell" data-first><span>Trays</span><b>{tiles.length}</b></div>
+    <div className="tb-cell"><span>Plates</span><b>{plates.length || '—'}</b></div>
+    <div className="tb-cell" title="Average share of the bed covered by parts"><span>Bed used</span><b>{plates.length ? `${avgFill}%` : '—'}</b></div>
+    <div className="tb-cell"><span>Plastic, cm³</span><b>{fmt(Math.round(volume))}</b></div>
+   </div>
   </aside>
 
   <StatusbarSlot>
    {flash
     ? <span className="status-main status-flash" role="alert">{flash}</span>
-    : <span className="status-main"><i className={`status-dot${invalid ? ' warn' : ''}`} />{invalid ? allErrors[0] : `${tiles.length} tiles · ${plates.length} ${plates.length === 1 ? 'plate' : 'plates'}${levels.length > 1 ? ` · ${levels.length} layers` : ''}${rods.length ? ` · ${rods.length} rods` : ''}`}</span>}
+    : <span className="status-main"><i className={`status-dot${invalid ? ' warn' : structure.weak.length ? ' error' : ''}`} />{invalid ? allErrors[0] : structure.weak.length ? `${structure.weak.length} upper ${structure.weak.length === 1 ? 'tray' : 'trays'} would not stay up` : 'Ready to print'}</span>}
    <span className="seg mono">{printer.name}</span>
   </StatusbarSlot>
 
@@ -1126,6 +1163,7 @@ export default function DesignView() {
      <div className="plate-grid">{plates.map((plate, i) => <figure className="plate" key={plate.index}><img src={`data:image/svg+xml;charset=utf-8,${encodeURIComponent(plateSVG(plate, settings, connection, false, printer, undefined, false, openJoint))}`} alt={`Plate ${plate.index + 1}: ${plate.parts.length} parts`} /><figcaption className="mono"><span>P{pad(plate.index + 1)}</span><span>{plate.parts.length} {plate.parts.length === 1 ? 'part' : 'parts'} · {Math.round(plateFill[i] * 100)}%</span></figcaption></figure>)}</div>
      <p className="hint-line mono">{BED_MARGIN} mm margin · {PART_GAP} mm gap{connection.type !== 'none' ? ` · ${joints} joints` : ''}{totalOpenSeams > 0 ? ` · ${totalOpenSeams} merged seams` : ''}{rods.length ? ` · ${rods.length} ${rodConfig.printRods ? 'printed rods' : 'dowel sockets'}` : ''}</p></div>}
    </div>
+   {structure.weak.length > 0 && <p className="weak-note">{structure.weak.length === 1 ? '1 tray' : `${structure.weak.length} trays`} would not stay up once assembled. See Layers in the left panel before printing.</p>}
    <footer className="modal-foot"><small>Ready for PrusaSlicer, OrcaSlicer & Bambu Studio</small><button className="btn primary" onClick={exportFiles}>Download {exportScope === 'all' ? 'ZIP' : 'STL'}</button></footer>
   </section></div>}
 
@@ -1134,7 +1172,7 @@ export default function DesignView() {
    <ol className="modal-body steps">{[
     { title: 'Set drawer & printer', text: 'Enter inside width, length and depth. Tiles automatically fit your printer bed.' },
     { title: 'Merge tiles for bigger spaces', text: 'Click any seam bar in the right grid to remove the wall between tiles. Pieces lock together with flat floor dovetails and stepped wall lap joints.' },
-    { title: 'Add stacked layers', text: 'Click + L2 to add an upper layer held up by rods. Each layer has its own width, length, columns and rows: drag its walls or outer edges in 3D.' },
+    { title: 'Add stacked layers', text: 'Click + L2 to add an upper layer held up by rods. Each layer has its own width, length, columns and rows: drag its walls or outer edges in 3D. Trays shown in red would not stay up: press Add rods.' },
     { title: 'Select, group & delete', text: 'Click a module, or double-click for one wall, divider or floor, then press Delete. Shift-click adds modules; Ctrl/⌘ G groups them so they select and delete together.' },
     { title: 'Export & print', text: 'Download arranged 3MF/STL plates (with flat-printed rods if enabled) or switch to Slice & Print.' },
    ].map((s, i) => <li key={i}><span className="mono step-n">{pad(i + 1)}</span><div><strong>{s.title}</strong><p>{s.text}</p></div></li>)}</ol>

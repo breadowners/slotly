@@ -16,6 +16,7 @@ import { changedPaths, emptyHistory, push, record, redo as redoStep, undo as und
 import { defaultOpenJoint, defaultRodConfig, type LevelData, type LevelGrid, type MergedSpace, type OpenSeam, type OpenSeamJoint, type RodConfig, type RodPart, type UpperLevel } from './levels';
 import { buildJointTestPlate, DEFAULT_JOINT_TEST_CONFIG, type JointFamily, type JointTestBuild, type JointTestConfig } from './jointTest';
 import { baseGrid, deleteModules as removeModules, layerGrid, patchBaseGrid, patchUpperGrids, withLayerCount, withEvenGrid, type DeleteResult, type Stack } from './stack';
+import { startingRods } from './structure';
 import type { Theme } from './Viewport';
 
 const KEY = storageKey('slotly-project-v1'), THEME_KEY = 'slotly-theme-v3', NAME_KEY = storageKey('slotly-project-name');
@@ -252,7 +253,7 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
 
  useEffect(() => { if (!invalid) try { localStorage.setItem(KEY, JSON.stringify({ ...project, drawerId, revisionId, projectName })); } catch { /* Saving the file remains available. */ } }, [project, drawerId, revisionId, projectName, invalid]);
  // Layout effect: the theme attribute is in place before any child effect (the 3D views read the CSS tokens).
- useLayoutEffect(() => { document.documentElement.dataset.theme = theme; document.querySelector('meta[name="theme-color"]')?.setAttribute('content', theme === 'graphite' ? '#111214' : '#f6f6f4'); try { localStorage.setItem(THEME_KEY, theme); } catch { /* Theme stays for this session. */ } }, [theme]);
+ useLayoutEffect(() => { document.documentElement.dataset.theme = theme; document.querySelector('meta[name="theme-color"]')?.setAttribute('content', theme === 'graphite' ? '#0a0a0a' : '#ffffff'); try { localStorage.setItem(THEME_KEY, theme); } catch { /* Theme stays for this session. */ } }, [theme]);
  const setProjectName = useCallback((name: string) => { setName(name); try { localStorage.setItem(NAME_KEY, name); } catch { /* session only */ } }, []);
  const drawingNo = useMemo(() => `SLT-${hashString(stableStringify(project)).slice(-4).toUpperCase().padStart(4, '0')}`, [project]);
  const revision = history.current.past.length;
@@ -302,9 +303,14 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
    ...(prevExcluded?.length ? { excluded: [...prevExcluded] } : {}),
    ...(below?.grid ? { grid: below.grid } : {}),
   };
+  // The first layer starts with rods that hold every tray; later ones keep whatever rods the design has by then.
+  if (!upperLevels.length) {
+   const placement = startingRods({ settings: { ...settings, drawerHeight: Math.max(settings.drawerHeight, needed), flare: 0 }, layouts, connection, printer, openSeams, excluded, groups, openJoint, upperLevels: [newLevel], rodConfig });
+   if (placement !== rodConfig.placement) setRodConfig(r => ({ ...r, placement }));
+  }
   setUpperLevels(prev => [...prev, newLevel]);
   setActiveLevel(upperLevels.length + 1);
- }, [settings.height, levels, upperLevels, excluded]);
+ }, [settings, layouts, connection, printer, openSeams, groups, openJoint, rodConfig, levels, upperLevels, excluded]);
  const removeLevel = useCallback((levelIndex: number) => {
   if (levelIndex <= 0) return;
   setUpperLevels(prev => prev.filter((_, i) => i !== levelIndex - 1));
