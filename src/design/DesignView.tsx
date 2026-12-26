@@ -897,10 +897,11 @@ export default function DesignView() {
       {Array.from({ length: rowsCount * 2 - 1 }, (_, gi) => {
        const isSeamRow = gi % 2 === 1;
        const r = rowsCount - 1 - Math.floor(gi / 2);
+       // Gaps are keyed by screen position and cells by row-column id: the prefix keeps the two from ever matching.
        return Array.from({ length: colsCount * 2 - 1 }, (_, gj) => {
         const isSeamCol = gj % 2 === 1;
         const c = Math.floor(gj / 2);
-        if (isSeamRow && isSeamCol) return <span key={`${gi}-${gj}`} className="sg-corner" />;
+        if (isSeamRow && isSeamCol) return <span key={`gap:${gi}:${gj}`} className="sg-corner" />;
         if (!isSeamRow && !isSeamCol) {
          const id = `${r}-${c}`, t = activeTileByRC.get(id);
          if (!t) {
@@ -917,12 +918,12 @@ export default function DesignView() {
         }
         if (!isSeamRow && isSeamCol) {
          const leftT = activeTileByRC.get(`${r}-${c}`), rightT = activeTileByRC.get(`${r}-${c + 1}`);
-         if (!leftT || !rightT) return <span key={`${gi}-${gj}`} className="sg-seam disabled" />;
+         if (!leftT || !rightT) return <span key={`gap:${gi}:${gj}`} className="sg-seam disabled" />;
          const k = seamKey('x', r, c), isAuto = !!leftT.autoOpenEdges?.right, isOpen = isAuto || activeLv?.openSeams.includes(k);
          return <button key={k} type="button" className={`sg-seam v${isAuto ? ' auto' : ''}`} aria-pressed={isOpen} disabled={isAuto} title={isAuto ? 'Auto-tiled with floor dovetails to fit your printer bed' : isOpen ? 'Close wall' : 'Merge into bigger space'} onClick={() => toggleSeam(k)}><i /></button>;
         }
         const topT = activeTileByRC.get(`${r}-${c}`), botT = activeTileByRC.get(`${r - 1}-${c}`);
-        if (!topT || !botT) return <span key={`${gi}-${gj}`} className="sg-seam disabled" />;
+        if (!topT || !botT) return <span key={`gap:${gi}:${gj}`} className="sg-seam disabled" />;
         const k = seamKey('y', r - 1, c), isAuto = !!botT.autoOpenEdges?.back, isOpen = isAuto || activeLv?.openSeams.includes(k);
         return <button key={k} type="button" className={`sg-seam h${isAuto ? ' auto' : ''}`} aria-pressed={isOpen} disabled={isAuto} title={isAuto ? 'Auto-tiled with floor dovetails to fit your printer bed' : isOpen ? 'Close wall' : 'Merge into bigger space'} onClick={() => toggleSeam(k)}><i /></button>;
        });
