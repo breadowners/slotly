@@ -1,9 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { defaults } from '../geometry';
-import { defaultConnection } from '../connections';
+import { defaults, makeTiles } from '../geometry';
+import { connectionErrors, defaultConnection, startConnection } from '../connections';
 import { defaultOpenJoint } from '../levels';
-import { PRINTERS, defaultPrinter } from '../printers';
+import { PRINTERS, defaultPrinter, maxTileFor } from '../printers';
 import { parseProject, serializeProject, type Project } from '../project';
 import { createDesigns, fileName, isBlank } from './store';
 
@@ -20,6 +20,15 @@ test('the untouched starting drawer is not listed, whatever the printer; any cha
  d.keep('a', 'Drawer 01', drawer(300), 10); assert.deepEqual(d.list().map(x => [x.id, x.name, x.updated, x.project!.settings.width]), [['a', 'Drawer 01', 10, 300]]);
  d.keep('b', 'Cutlery', drawer(), 20); assert.deepEqual(d.list().map(x => x.id), ['b', 'a']); assert.equal(d.nextName(), 'Drawer 02');
  d.keep('a', 'Drawer 01', drawer(), 30); assert.equal(d.list()[0].project!.settings.width, defaults.width, 'a listed design stays listed when it is changed back');
+});
+test('a new drawer starts with one dovetail per edge and is blank; saved drawers without joints stay without', () => {
+ assert.deepEqual([startConnection.type, startConnection.count], ['dovetail', 1]);
+ const started = drawer(undefined, { connection: startConnection }); assert.ok(isBlank(started)); assert.ok(!isBlank(drawer(undefined, { connection: { ...startConnection, count: 2 } })));
+ const read = (p: Project) => parseProject(JSON.parse(JSON.stringify(p))).connection;
+ assert.deepEqual(read(started), startConnection); assert.equal(read(drawer()).type, 'none');
+ const { connection: _c, ...old } = drawer(); assert.equal(read(old as Project).type, 'none');
+ assert.equal(read(drawer(undefined, { connection: { type: 'dovetail' } as Project['connection'] })).count, 2, 'an old file without a count had two');
+ for (const printer of PRINTERS) assert.deepEqual(connectionErrors({ ...defaults, maxTile: maxTileFor(printer) }, startConnection, makeTiles({ ...defaults, maxTile: maxTileFor(printer) }, {}, startConnection, printer), printer), [], printer.name);
 });
 test('opening a design again changes nothing; a new name keeps its date', () => {
  const b = box(), d = createDesigns(() => b); d.keep('a', 'Desk', drawer(300), 10); d.keep('b', 'Kitchen', drawer(500), 20);

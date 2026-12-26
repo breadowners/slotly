@@ -7,7 +7,7 @@
 import { storageKey } from './session';
 import React, { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { buildLevels, defaults, type Axis, type Layout, type Settings, type Tile } from './geometry';
-import { axisLimits, defaultConnection, type Connection } from './connections';
+import { axisLimits, startConnection, type Connection } from './connections';
 import { planPlates, bedFor, type Bed, type PrintPlate } from './printing';
 import { BED_MARGIN, defaultPrinter, maxTileFor, printerErrors, type Printer } from './printers';
 import { parseProject, serializeProject, type Project } from './project';
@@ -148,7 +148,7 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
  const [printer, setPrinter] = useState<Printer>(saved?.printer || defaultPrinter), lastPrinter = useRef(printer);
  const [settings, setSettings] = useState<Settings>(saved?.settings || defaults);
  const [layouts, setLayouts] = useState<Record<string, Layout>>(saved?.layouts || {});
- const [connection, setConnection] = useState<Connection>(saved?.connection || defaultConnection);
+ const [connection, setConnection] = useState<Connection>(saved?.connection || startConnection);
  const [openSeams, setOpenSeams] = useState<OpenSeam[]>(saved?.openSeams || []);
  const [excluded, setExcluded] = useState<string[]>(saved?.excluded || []);
  const [groups, setGroups] = useState<string[][]>(saved?.groups || []);

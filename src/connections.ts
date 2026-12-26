@@ -7,7 +7,10 @@ type Point = [number, number];
 type Ring = Point[];
 type Polygon = Ring[];
 export type Connection = { type: 'none' | 'dovetail' | 'tongue'; width: number; depth: number; tolerance: number; count: number };
+/** No joints: also what a saved design without any means, so it must stay as it is. */
 export const defaultConnection: Connection = { type: 'none', width: 12, depth: 4, tolerance: 0.2, count: 2 };
+/** What a new design starts with, and what Connect trays switches on. */
+export const startConnection: Connection = { ...defaultConnection, type: 'dovetail', count: 1 };
 export function normalizeConnection(value: unknown): Connection {
  const v=value as Partial<Connection>|undefined;
  if(!v||!['none','dovetail','tongue'].includes(String(v.type))||v.type==='none')return {...defaultConnection};

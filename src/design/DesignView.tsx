@@ -3,7 +3,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import Viewport, { type ElementSelection, type PickClick } from '../Viewport';
 import { clickSelection, groupIds, isUneven, layerGrid, maxDivisions, moduleIds, selectionUp, supportedCells, withGroup, withoutGroups, type Click, type Pick3D } from '../stack';
 import { defaults, makeTiles, layoutFits, binarySTL, tileVolume, tileHasSolid, tileSettings, withDivisions, withoutDivider, dividerPositions, levelFrame, resolveZones, MAX_FLARE, type Settings, type Layout, type Side, type Tile } from '../geometry';
-import { defaultConnection, jointCount, openSeamCount, connectionErrors, moduleGrid, JOINT_LIMITS, type Connection } from '../connections';
+import { startConnection, jointCount, openSeamCount, connectionErrors, moduleGrid, JOINT_LIMITS, type Connection } from '../connections';
 import { printPack, plateSVG, printPackName } from '../printing';
 import { PRINTERS, BED_MARGIN, PART_GAP, customPrinter, maxTileFor, printerErrors } from '../printers';
 import { parseProject } from '../project';
@@ -155,7 +155,7 @@ export default function DesignView() {
  const structure = useMemo<StructureReport>(() => invalid || levels.length < 2 ? { trays: [], weak: [] } : analyzeStructure(levelTiles, levels, rods, settings, rodConfig), [invalid, levelTiles, levels, rods, settings, rodConfig]);
  const moreRods = useMemo(() => structure.weak.length ? rodFix({ settings, layouts, connection, printer, openSeams, excluded, groups: [], openJoint, upperLevels, rodConfig }, structure.weak.length) : undefined, [structure, settings, layouts, connection, printer, openSeams, excluded, openJoint, upperLevels, rodConfig]);
  const weakKeys = useMemo(() => structure.weak.map(trayKey), [structure]);
- const previewState = useRef({ settings: defaults, tiles: makeTiles(defaults), connection: defaultConnection, openJoint: defaultOpenJoint, rods, levels });
+ const previewState = useRef({ settings: defaults, tiles: makeTiles(defaults), connection: startConnection, openJoint: defaultOpenJoint, rods, levels });
  if (!invalid) previewState.current = { settings, tiles, connection, openJoint, rods, levels };
 
  const volume = useMemo(() => invalid ? 0 : tiles.reduce((n, t) => n + tileVolume(t, settings, connection, openJoint), 0) / 1000, [tiles, settings, connection, openJoint, invalid]);
@@ -597,7 +597,7 @@ export default function DesignView() {
  const startFresh = () => {
   setDrawerId(newDrawerId()); setRevisionId(undefined); setProjectName(PUBLIC ? designs.nextName() : 'Untitled');
   setSettings(printerErrors(printer).length ? defaults : { ...defaults, maxTile: tileLimit });
-  setLayouts({}); setConnection(defaultConnection);
+  setLayouts({}); setConnection(startConnection);
   setOpenSeams([]); setExcluded([]); setGroups([]); setOpenJoint(defaultOpenJoint);
   setUpperLevels([]); setRodConfig(defaultRodConfig);
   setActiveLevel(0); setSelectedIds(['0-0']); setSelectedElement(null);
@@ -798,7 +798,7 @@ export default function DesignView() {
       label="Connect trays"
       meta={jointsOn ? connection.type : undefined}
       checked={jointsOn}
-      onChange={on => updateConnection({ ...defaultConnection, type: on ? 'dovetail' : 'none' })}
+      onChange={on => updateConnection({ ...startConnection, type: on ? 'dovetail' : 'none' })}
      >
       <div className="seg-control full" role="group" aria-label="Joint style">
        <button type="button" aria-pressed={connection.type === 'dovetail'} onClick={() => updateConnection({ type: 'dovetail' })}>Dovetail</button>
