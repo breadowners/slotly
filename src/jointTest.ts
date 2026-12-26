@@ -5,7 +5,8 @@
  * built with the EXACT same joint geometry as the real organizer:
  *  - Wall joints (dovetail / tongue-and-slot)
  *  - Merged-space open seams (floor dovetails + optional stepped half-lap wall locks)
- *  - Multi-level stacking rod sockets (+ compact flat-printed test rod when printRods is on)
+ *  - Multi-level stacking rod sockets, one in the top and one in the underside of each block as in a stacked tray
+ *    (+ compact flat-printed test rod when printRods is on)
  *
  * In sweep mode (3-step or 5-step), one male key is paired with N receiver coupons spanning
  * around the current design tolerance. Each receiver carries 1..N tactile index pips on its
@@ -412,8 +413,11 @@ export function buildJointTestPlate(
     };
     const tols = sweepTolerances(baseRod.tolerance, config.mode, config.step, ROD_LIMITS.tolerance.min);
     const isSweep = tols.length > 1;
-    // Give rod sockets enough height to reach the actual socketDepth (+ >= 2 mm solid floor) when possible
-    const rodH = round2(Math.min(printer.height, Math.max(effectiveHeight, Math.min(s.height, baseRod.socketDepth + 3))));
+    // Tall enough for both sockets at their real depth, with the 45° roof of the lower one and solid material between them.
+    // The underside matters: it prints on the bed, where the squashed first layer makes the hole tighter than the top one.
+    const maxHoleR = baseRod.diameter / 2 + tols[tols.length - 1];
+    const bothH = Math.ceil((2 * baseRod.socketDepth + maxHoleR + 0.8) * 10 + 1) / 10;
+    const rodH = round2(Math.min(printer.height, Math.max(effectiveHeight, bothH)));
     const rodSettings = couponSettings(s, rodH);
 
     if (baseRod.printRods) {
@@ -448,7 +452,8 @@ export function buildJointTestPlate(
       const cfg = { ...baseRod, tolerance: tol };
       const bossR = rodBossRadius(rodSettings, cfg);
       const holeR = cfg.diameter / 2 + tol;
-      const topDepth = effectiveSocketDepth(rodH, cfg, false);
+      const topDepth = effectiveSocketDepth(rodH, cfg, false), bottomDepth = effectiveSocketDepth(rodH, cfg, true);
+      const through = bottomDepth + holeR + topDepth + 0.8 > rodH; // as attachRods(); only when the printer is too low for both
       const sideW = Math.ceil(Math.max(16, 2 * bossR + 4));
       const sideL = Math.ceil(Math.max(16, 2 * bossR + 4, pipSpanY(isSweep ? tols.length : 0)));
       const id = `test-rod-rx-${i + 1}`;
@@ -464,7 +469,7 @@ export function buildJointTestPlate(
         length: sideL,
         layout: { columns: 1, rows: 1 },
         edges: { left: false, right: false, front: false, back: false },
-        sockets: [{ x: bossR, y: bossR, corner: 'lf', bossR, holeR, topDepth, bottomDepth: 0 }],
+        sockets: [{ x: bossR, y: bossR, corner: 'lf', bossR, holeR, topDepth, bottomDepth, through }],
         height: rodH,
         testCoupon: true,
         testMarks: marks,
@@ -494,7 +499,7 @@ export function buildJointTestPlate(
     groups.push({
       family: 'rod',
       title: 'Stacking rod socket',
-      subtitle: `Ø${baseRod.diameter} mm · ${Math.min(baseRod.socketDepth, rodH - 1.2).toFixed(1)} mm socket${baseRod.printRods ? ' · flat rod included' : ' · test with your dowel'}`,
+      subtitle: `Ø${baseRod.diameter} mm · ${Math.min(baseRod.socketDepth, rodH - 1.2).toFixed(1)} mm deep, top and underside${baseRod.printRods ? ' · flat rod included' : ' · test with your dowel'}`,
       keyLabel: baseRod.printRods ? `ROD (Ø${baseRod.diameter} mm flat)` : `Your Ø${baseRod.diameter} mm dowel`,
       currentTolerance: baseRod.tolerance,
       activeInDesign: active.rod,

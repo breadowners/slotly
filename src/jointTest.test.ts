@@ -149,6 +149,32 @@ test('open-seam test without wall locks and rod test without printed rods (dowel
   }
 });
 
+test('rod blocks test the hole in the top and the one in the underside, at the depth and size of a real stack', () => {
+  for (const s of [defaults, { ...defaults, height: 12 }]) {
+    const jt = buildJointTestPlate(s, defaultConnection, defaultOpenJoint, defaultRodConfig, defaultPrinter, [], [], { ...DEFAULT_JOINT_TEST_CONFIG, include: { wall: false, open: false, rod: true } });
+    assert.deepEqual(jt.errors, []);
+    const blocks = jt.plate!.parts.filter(p => p.tile);
+    assert.equal(blocks.length, 3);
+    blocks.forEach((part, i) => {
+      const [sk] = part.tile!.sockets!;
+      assert.equal(sk.topDepth, 8); assert.equal(sk.bottomDepth, 8); assert.equal(sk.through, false);
+      assert.ok(Math.abs(sk.holeR - (3 + jt.groups[0].coupons[i].tolerance)) < 1e-9);
+      assert.ok(part.height >= 16 + sk.holeR + 0.8, 'solid material between both holes');
+      const g = placedGeometry(part, s, defaultConnection, defaultOpenJoint);
+      inspect(g);
+      // The mesh really is open on both faces: rays up the axis hit the roof of the lower hole and the floor of the upper one
+      const mesh = new THREE.Mesh(g, new THREE.MeshBasicMaterial({ side: THREE.DoubleSide })), p = g.getAttribute('position');
+      const rim = (z: number) => { const xs: number[] = [], ys: number[] = []; for (let k = 0; k < p.count; k++) if (Math.abs(p.getZ(k) - z) < 1e-4) { xs.push(p.getX(k)); ys.push(p.getY(k)); } return [xs, ys]; };
+      const [fx, fy] = rim(part.height - 8), cx = (Math.min(...fx) + Math.max(...fx)) / 2, cy = (Math.min(...fy) + Math.max(...fy)) / 2;
+      const hits = new THREE.Raycaster(new THREE.Vector3(cx + 0.05, cy + 0.03, -5), new THREE.Vector3(0, 0, 1)).intersectObject(mesh).map(h => h.point.z);
+      const zs = [...new Set(hits.map(z => z.toFixed(1)))].map(Number);
+      assert.equal(zs.length, 2, `only the solid middle is hit: ${zs}`);
+      assert.ok(Math.abs(zs[0] - (8 + sk.holeR)) < 0.2 && Math.abs(zs[1] - (part.height - 8)) < 0.1, `${zs}`);
+      g.dispose();
+    });
+  }
+});
+
 test('jobsStore tracks testJob independently from organizer plate jobs and detects stale hashes', () => {
   jobsStore.reset();
   const cfg = configHash(jobsStore.getState().config);

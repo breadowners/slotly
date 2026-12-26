@@ -243,6 +243,7 @@ export default function JointTestModal() {
                         <strong>{g.title}</strong>
                         <span className="mono dim">{g.keyLabel}</span>
                       </div>
+                      {g.family === 'rod' && <p className="jt-note">Each block has a hole on both sides. Try the rod in the top and in the underside, and pick the block where both fit.</p>}
                       <ul className="jt-coupons">
                         {g.coupons.map(cp => {
                           const isDesignVal = Math.abs(cp.tolerance - g.currentTolerance) < 1e-6 && (g.family !== 'wall' || connection.type !== 'none');
