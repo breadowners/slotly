@@ -12,3 +12,10 @@
   Cache-Control: public, max-age=31536000, immutable
 /profiles/*
   Cache-Control: public, max-age=31536000, immutable
+# Shown in the browser instead of downloaded
+/engine/:version/LICENSE
+  Content-Type: text/plain; charset=utf-8
+/engine/:version/NOTICE
+  Content-Type: text/plain; charset=utf-8
+/engine/:version/*.md
+  Content-Type: text/plain; charset=utf-8

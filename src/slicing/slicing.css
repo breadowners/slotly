@@ -189,7 +189,8 @@ button.gc-row[aria-pressed="true"] .gc-on { background: var(--ink); color: var(-
   .engine-pill { display: none; }
 }
 @media (max-width: 640px) {
-  .layer-slider { top: 52px; bottom: 132px; right: 12px; }
+  .gcode-viewport .vp-zoom { top: 48px; right: 12px; }
+  .layer-slider { top: 88px; bottom: 176px; right: 12px; }
   .gc-legend { top: 48px; left: 12px; width: 196px; }
   .gcode-viewport .vp-axes { display: none; }
   .issue.stage-issue { max-width: calc(100% - 24px); }

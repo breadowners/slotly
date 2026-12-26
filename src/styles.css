@@ -3,7 +3,8 @@
    The interface is one drawing sheet. Rules, each taken from Mengxi's own drawings and objects:
    · One white sheet, black linework, square corners. No cards, shadows, blur or tinted panels.
    · Three pens: hairline (--rule) divides, thin (--rule-strong) outlines a control, heavy (--ink) frames the sheet.
-   · Poché: what is pressed, active or cut through is solid black.
+   · Poché: what is pressed, active or cut through is solid black. Black blocks never touch: in a row right under
+     another one, a line marks what is on.
    · Cyan is the dimension pen: only what you are editing, and its sizes.
    · Crimson is the force line: only what would fail or must stop.
    · Words in a light grotesque; figures and codes in drafting lettering (Routed Gothic), sloped on the drawing itself.
@@ -370,16 +371,16 @@ svg { flex: none; }
 
 /* ---------- Layers & rods ---------- */
 .level-strip { display: flex; align-items: stretch; flex: none; height: var(--strip-h); border-bottom: 1px solid var(--rule); }
-.level-pill { padding: 0 13px; border-right: 1px solid var(--rule); font-family: var(--sans); font-size: 12.5px; transition: background var(--ease), color var(--ease); }
+.level-pill { padding: 0 13px; border-right: 1px solid var(--rule); font-family: var(--sans); font-size: 12.5px; color: var(--ink-soft); transition: background var(--ease), color var(--ease); }
 .level-pill:hover { background: var(--paper-2); }
-.level-pill[aria-pressed="true"] { background: var(--ink); color: var(--paper); }
+.level-pill[aria-pressed="true"] { color: var(--ink); }
+.level-strip > .level-pill[aria-pressed="true"], .level-pill-group[data-active="true"] { box-shadow: inset 0 -2px 0 var(--ink); }
 .level-pill-group { display: inline-flex; align-items: stretch; border-right: 1px solid var(--rule); }
 .level-pill-group .level-pill { border: 0; padding-right: 7px; }
 .level-del { display: grid; place-items: center; width: 22px; color: var(--ink-faint); font-size: 14px; line-height: 1; transition: background var(--ease), color var(--ease); }
-.level-pill-group[data-active="true"] .level-del { background: var(--ink); color: var(--paper); }
-.level-del:hover, .level-pill-group[data-active="true"] .level-del:hover { background: var(--danger); color: var(--on-danger); }
+.level-del:hover { background: var(--danger); color: var(--on-danger); }
 .level-pill.add { margin-left: auto; border-right: 0; border-left: 1px solid var(--rule); color: var(--ink-soft); }
-.level-pill.add:hover { background: var(--ink); color: var(--paper); }
+.level-pill.add:hover { color: var(--ink); }
 .level-pill:focus-visible, .level-del:focus-visible { outline-offset: -3px; }
 
 .level-stack-list { display: grid; border-bottom: 1px solid var(--rule); }
@@ -530,8 +531,10 @@ svg { flex: none; }
   display: inline-flex; align-items: center; justify-content: center; min-width: 34px; padding: 0 13px;
   border-right: 1px solid var(--rule); font-size: 12.5px; white-space: nowrap; transition: background var(--ease), color var(--ease);
 }
-.vp-toolbar button:hover:not(:disabled):not([aria-pressed="true"]), .vp-zoom button:hover { background: var(--paper-2); }
-.vp-toolbar button[aria-pressed="true"] { background: var(--ink); color: var(--paper); }
+/* This row sits right under the workspace tabs. Those are solid black, so what is on here gets a line instead: two blacks would merge. */
+.vp-toolbar button { color: var(--ink-soft); }
+.vp-toolbar button:hover:not(:disabled), .vp-zoom button:hover { background: var(--paper-2); }
+.vp-toolbar button[aria-pressed="true"] { color: var(--ink); box-shadow: inset 0 -2px 0 var(--ink); }
 .vp-toolbar button:disabled { opacity: 1; color: var(--rule-strong); }
 .vp-toolbar button:focus-visible, .vp-zoom button:focus-visible { outline-offset: -3px; }
 .vp-strip { align-items: center; gap: 16px; padding-left: 14px; }

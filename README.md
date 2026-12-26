@@ -185,11 +185,12 @@ Paste `http://127.0.0.1:7125` into the **Print** tab to test uploading, slicing,
 
 ## Public website
 
-`npm run site:build` makes a version for everyone in `dist-public/`: **Design** and **Slice** only, as static files. It has no server, no library and no printer connection, so it can be hosted anywhere. Visitors choose their printer from OrcaSlicer's list (399 models), slice in their own browser and download the G-code. **My designs** keeps every drawer they make in that browser (`src/designs/`), and any of them can be saved as a file. Designs and G-code are never uploaded.
+Live at **[slotly-app.pages.dev](https://slotly-app.pages.dev)**. `npm run site:build` makes this version for everyone in `dist-public/`: **Design** and **Slice** only, as static files. It has no server, no library and no printer connection, so it can be hosted anywhere. Visitors choose their printer from OrcaSlicer's list (399 models), slice in their own browser and download the G-code. **My designs** keeps every drawer they make in that browser (`src/designs/`), and any of them can be saved as a file. Designs and G-code are never uploaded.
 
 ```bash
 npm run site:build     # downloads the pinned slicing engine once (checked against its SHA-256), then builds
 npm run site:preview   # http://localhost:4180
+npx wrangler pages deploy dist-public --project-name slotly-app --branch main   # publish (needs the Cloudflare login)
 npm run site:printers  # after a new engine version: rebuilds the printer list and test-slices a full bed on every printer
 ```
 
