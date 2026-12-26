@@ -1,0 +1,14 @@
+#!/bin/sh
+# A push to main updates your home server as soon as GitHub's tests pass (tools/home/after-push.sh).
+# Switch it on once per computer:   git config core.hooksPath .githooks
+#                                   git config slotly.home "-i /path/to/key you@your-server"
+git config slotly.home >/dev/null || exit 0
+while read -r _ sha ref _; do
+  case "$ref $sha" in
+    "refs/heads/main 0000000"*) ;;
+    "refs/heads/main "*)
+      nohup bash tools/home/after-push.sh "$sha" </dev/null >>"$(git rev-parse --absolute-git-dir)/after-push.log" 2>&1 &
+      echo "Slotly: when the tests on GitHub pass, both versions update by themselves. A notification tells you." ;;
+  esac
+done
+exit 0

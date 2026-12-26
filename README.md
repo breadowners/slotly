@@ -203,7 +203,7 @@ npm run site:printers  # after a new engine version: rebuilds the printer list a
 GitHub `main` is the one source. Every push runs the tests and builds both versions (`.github/workflows/publish.yml`). Only if all of it passes:
 
 - **The public website** is published to Cloudflare Pages. This needs two repository secrets: `CLOUDFLARE_API_TOKEN` (permission *Account → Cloudflare Pages → Edit*) and `CLOUDFLARE_ACCOUNT_ID`.
-- **Home servers** follow. The branch `live` moves to the new version, and a server set up once with `sudo bash tools/home/install.sh` picks it up within about five minutes. It builds the version in its own folder, starts it on another port as a trial, and only then replaces the running one. It waits while a plate is being sliced, goes back by itself if the new version does not answer, and never touches the library, settings or printer. `journalctl -u slotly-sync` shows what it did.
+- **Home servers** follow. The branch `live` moves to the new version, and a server set up once with `sudo bash tools/home/install.sh` updates at once: `.githooks/pre-push` on the computer you push from waits for the tests and tells the server (switch it on as described in that file). A version it missed is picked up at start-up or at night. The server builds the version in its own folder, starts it on another port as a trial, and only then replaces the running one. It waits while a plate is being sliced, goes back by itself if the new version does not answer, and never touches the library, settings or printer. `journalctl -u slotly-sync` shows what it did.
 
 To undo an update, revert it on `main`. The pictures in this README are retaken with `npm run screenshots` (on a computer with PrusaSlicer).
 

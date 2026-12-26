@@ -1,20 +1,22 @@
 #!/usr/bin/env bash
 # Keeps a home server on the newest Slotly that passed every test (GitHub branch `live`, see .github/workflows/publish.yml).
-# slotly-sync.timer runs it every five minutes; tools/home/install.sh sets that up. It never touches the library or settings.
+# It runs when a push asks for it with the file `now` (after-push.sh), and once at start-up and at night for anything missed;
+# tools/home/install.sh sets that up. It never touches the library or settings.
 #
 #   sync.sh         builds a new version in its own folder, tries it on another port, then puts it in place
 #   sync.sh check   after the restart: does Slotly answer? If not, the version before comes back
 #
-# Restarting the service needs root, so this script only asks for it with the file `restart`; the timer's unit does it.
+# Restarting the service needs root, so this script only asks for it with the file `restart`; slotly-sync.service does it.
 set -euo pipefail
 export PATH="$HOME/.local/bin:$PATH"
 repo="${SLOTLY_REPO:-$HOME/slotly}" port="${SLOTLY_PORT:-5199}" state="${SLOTLY_SYNC_DIR:-$HOME/.slotly-sync}"
 next="$state/next" before="$state/before"
 mkdir -p "$state"
-exec 9>"$state/lock"; flock -n 9 || exit 0
+exec 9>"$state/lock"; flock -w 1800 9 || exit 0
 cd "$repo"
 answers() { for _ in $(seq 60); do curl -fs -m 5 -o /dev/null "http://127.0.0.1:$1/" && curl -fs -m 5 -o /dev/null "http://127.0.0.1:$1/api/slicer/status" && return 0; sleep 0.5; done; return 1; }
-slicing() { pgrep -u "$(id -u)" -fi '(^|/)prusa-?slicer' >/dev/null; }
+# Waits up to two hours for a plate that is being sliced: a restart would lose it.
+idle() { for i in $(seq 1440); do pgrep -u "$(id -u)" -fi '(^|/)prusa-?slicer' >/dev/null || return 0; [ "$i" = 1 ] && echo "Waiting until the plate is sliced"; sleep 5; done; echo "Not updated: still slicing."; return 1; }
 
 if [ "${1:-}" = check ]; then
   [ -e "$state/restart" ] || exit 0
@@ -27,6 +29,7 @@ if [ "${1:-}" = check ]; then
   rm -rf "$before"; touch "$state/restart"; exit 0
 fi
 
+rm -f "$state/now"
 git fetch --quiet origin live
 new=$(git rev-parse FETCH_HEAD) old=$(git rev-parse HEAD)
 [ "$new" != "$old" ] || exit 0
@@ -34,7 +37,6 @@ new=$(git rev-parse FETCH_HEAD) old=$(git rev-parse HEAD)
 git merge-base --is-ancestor "$old" "$new" || { echo "Not updated: $repo has commits that are not on GitHub."; exit 1; }
 tries=$(grep -c "^$new$" "$state/tries" 2>/dev/null || true)
 [ "${tries:-0}" -lt 3 ] || exit 0  # failed three times: wait for the next version
-if slicing; then echo "A plate is being sliced: updating later."; exit 0; fi
 echo "$new" >>"$state/tries"
 
 echo "Building ${new:0:7}"
@@ -48,7 +50,7 @@ empty=$(mktemp -d); trial=$((port - 1))
 ok=; answers "$trial" && kill -0 "$pid" 2>/dev/null && ok=1
 kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; rm -rf "$empty"
 [ "$ok" ] || { echo "Not updated: the new version does not start. See $state/trial.log"; exit 1; }
-if slicing; then sed -i '$d' "$state/tries"; echo "A plate is being sliced: updating later."; exit 0; fi
+idle
 
 rm -rf "$before"; mkdir "$before"; echo "$old" >"$before/commit"
 touch "$state/restart"
