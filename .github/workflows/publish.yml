@@ -47,14 +47,17 @@ jobs:
       WRANGLER_SEND_METRICS: 'false'
     steps:
       - name: Is the Cloudflare token there?
+        id: token
         run: |
-          if [ -z "$CLOUDFLARE_API_TOKEN" ] || [ -z "$CLOUDFLARE_ACCOUNT_ID" ]; then
-            echo "::error::Not published: add the secrets CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID to this repository."; exit 1
-          fi
+          if [ -n "$CLOUDFLARE_API_TOKEN" ] && [ -n "$CLOUDFLARE_ACCOUNT_ID" ]; then echo "there=1" >> "$GITHUB_OUTPUT"
+          else echo "::warning::The website was not published: add the secrets CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID to this repository."; fi
       - uses: actions/download-artifact@v8
+        if: steps.token.outputs.there
         with: { name: site, path: dist-public }
-      - run: npx --yes wrangler@4.177.0 pages deploy dist-public --project-name slotly-app --branch main --commit-hash "$GITHUB_SHA" --commit-dirty=true
+      - if: steps.token.outputs.there
+        run: npx --yes wrangler@4.177.0 pages deploy dist-public --project-name slotly-app --branch main --commit-hash "$GITHUB_SHA" --commit-dirty=true
       - name: The website shows this version
+        if: steps.token.outputs.there
         run: |
           want=$(grep -o 'assets/index-[^"]*\.js' dist-public/index.html | head -1)
           for i in $(seq 30); do curl -fsS -m 10 https://slotly-app.pages.dev/ | grep -qF "$want" && exit 0; sleep 4; done
