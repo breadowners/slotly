@@ -60,7 +60,7 @@ Store-bought drawer trays never match real furniture dimensions. Grid systems ea
       <img src="docs/screenshots/bottomless-frame-3d.png" alt="Bottomless open-wall divider frame in 3D drawer view" />
       <br />
       <strong>Bottomless &amp; Open-Wall Material Saving</strong><br />
-      Click any cell floor or outer perimeter wall in 3D and press <code>Delete</code> (or toggle <strong>Bottomless</strong>) to let the drawer itself serve as the floor and outer walls. Cuts filament by ~35–60% (here <code>570 cm³ → 226 cm³</code>) and shrinks a 6-plate drawer down to 2 plates — while keeping merged bays locked with full-height stepped half-lap wall joints.
+      Click any cell floor or outer perimeter wall in 3D and press <code>Delete</code> (or toggle <strong>Bottomless</strong>) to let the drawer itself serve as the floor and outer walls. Cuts filament by ~35–60% (here <code>473 cm³ → 187 cm³</code>) and shrinks a 6-plate drawer down to 2 plates — while keeping merged bays locked with full-height stepped half-lap wall joints.
     </td>
     <td width="50%" valign="top">
       <img src="docs/screenshots/nested-plates-2d.png" alt="2D shape-nested print plates in the Export modal" />
@@ -190,13 +190,22 @@ Live at **[slotly-app.pages.dev](https://slotly-app.pages.dev)**. `npm run site:
 ```bash
 npm run site:build     # downloads the pinned slicing engine once (checked against its SHA-256), then builds
 npm run site:preview   # http://localhost:4180
-npx wrangler pages deploy dist-public --project-name slotly-app --branch main   # publish (needs the Cloudflare login)
 npm run site:printers  # after a new engine version: rebuilds the printer list and test-slices a full bed on every printer
 ```
 
+- GitHub publishes it after every push to `main`: see [Updates](#updates).
 - The slicing engine is the unmodified [Muon3D Slicer Engine](https://github.com/Muon-3D/muon3d-slicer-engine) (OrcaSlicer's slicer as WebAssembly, AGPL-3.0). It is not part of this repository; the site serves it with its licence, authors and source links, and the Slice page links to them.
 - `site/_headers` holds the response headers for Cloudflare Pages. With the two cross-origin isolation headers slicing uses several cores; on hosts without them it uses one and is slower.
 - G-code from the site is checked for size and missing parts, but none of it has been printed yet: the calibration below was done with PrusaSlicer. Watch the first layer closely, and compare the start code with your own slicer before a first print.
+
+## Updates
+
+GitHub `main` is the one source. Every push runs the tests and builds both versions (`.github/workflows/publish.yml`). Only if all of it passes:
+
+- **The public website** is published to Cloudflare Pages. This needs two repository secrets: `CLOUDFLARE_API_TOKEN` (permission *Account → Cloudflare Pages → Edit*) and `CLOUDFLARE_ACCOUNT_ID`.
+- **Home servers** follow. The branch `live` moves to the new version, and a server set up once with `sudo bash tools/home/install.sh` picks it up within about five minutes. It builds the version in its own folder, starts it on another port as a trial, and only then replaces the running one. It waits while a plate is being sliced, goes back by itself if the new version does not answer, and never touches the library, settings or printer. `journalctl -u slotly-sync` shows what it did.
+
+To undo an update, revert it on `main`. The pictures in this README are retaken with `npm run screenshots` (on a computer with PrusaSlicer).
 
 ## Private online library
 

@@ -50,7 +50,7 @@ const siteHead = (html: string) => {
 const site = (): UserConfig => {
  if (!existsSync('.site/public/engine')) throw new Error('Run `npm run site:fetch` first: it downloads the slicing engine.');
  rmSync('.site/public/printers', { recursive: true, force: true }); // printers taken off the list
- for (const [from, to] of [['public', ''], ['site/printers.json', 'printers/printers.json'], ['site/presets', 'printers/presets'], ['site/_headers', '_headers']]) cpSync(from, `.site/public/${to}`, { recursive: true });
+ for (const [from, to] of [['public', ''], ['site/printers.json', 'printers/printers.json'], ['site/presets', 'printers/presets'], ['site/_headers', '_headers'], ['site/404.html', '404.html']]) cpSync(from, `.site/public/${to}`, { recursive: true });
  return {
   plugins: [react(), { name: 'slotly-site-head', transformIndexHtml: { order: 'pre', handler: siteHead } }], define: { __SLOTLY_PUBLIC__: true }, publicDir: '.site/public', build: { outDir: 'dist-public', emptyOutDir: true },
   server: { headers: isolation }, preview: { headers: isolation },

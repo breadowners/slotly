@@ -1,0 +1,73 @@
+# GitHub `main` is the one source of Slotly. Every push runs the tests and both builds. When all of it passes on main:
+#   public  publishes the public website (Cloudflare Pages)
+#   home    moves the branch `live` to this version; home servers follow that branch (tools/home/)
+# If anything fails, both keep the version they have.
+name: Publish
+on:
+  push:
+    branches-ignore: [live]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: publish-${{ github.ref }}
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with: { node-version: 22, cache: npm }
+      - run: npm ci --no-audit --no-fund
+      - run: npm test
+
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with: { node-version: 22, cache: npm }
+      - run: npm ci --no-audit --no-fund
+      - run: npm run build
+      - run: npm run site:build
+      - uses: actions/upload-artifact@v7
+        with: { name: site, path: dist-public, include-hidden-files: true, if-no-files-found: error, retention-days: 7 }
+
+  public:
+    needs: [test, build]
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      WRANGLER_SEND_METRICS: 'false'
+    steps:
+      - name: Is the Cloudflare token there?
+        run: |
+          if [ -z "$CLOUDFLARE_API_TOKEN" ] || [ -z "$CLOUDFLARE_ACCOUNT_ID" ]; then
+            echo "::error::Not published: add the secrets CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID to this repository."; exit 1
+          fi
+      - uses: actions/download-artifact@v8
+        with: { name: site, path: dist-public }
+      - run: npx --yes wrangler@4.177.0 pages deploy dist-public --project-name slotly-app --branch main --commit-hash "$GITHUB_SHA" --commit-dirty=true
+      - name: The website shows this version
+        run: |
+          want=$(grep -o 'assets/index-[^"]*\.js' dist-public/index.html | head -1)
+          for i in $(seq 30); do curl -fsS -m 10 https://slotly-app.pages.dev/ | grep -qF "$want" && exit 0; sleep 4; done
+          echo "::error::Published, but the website does not show $want yet."; exit 1
+
+  home:
+    needs: [test, build]
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with: { fetch-depth: 0 }
+      - run: git push origin HEAD:refs/heads/live
