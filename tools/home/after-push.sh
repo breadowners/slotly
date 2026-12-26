@@ -26,7 +26,7 @@ done
 site=$(gh run view "$id" --json jobs -q '.jobs[]|select(.name=="public").steps[]|select(.name|startswith("The website")).conclusion')
 # shellcheck disable=SC2086
 ssh -o BatchMode=yes -o ConnectTimeout=10 $home "
-  if systemctl is-active -q slotly-sync.path; then touch ~/.slotly-sync/now; else bash ~/slotly/tools/home/sync.sh; fi
+  touch ~/.slotly-sync/now
   for i in \$(seq 170); do
     [ \"\$(git -C ~/slotly rev-parse HEAD)\" = $sha ] && [ ! -e ~/.slotly-sync/restart ] && exit 0
     sleep 2
