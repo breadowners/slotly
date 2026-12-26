@@ -7,7 +7,9 @@ import { BridgeError, fetchGcodeBlob } from '../slicing/api';
 import { printerStore } from './printer';
 import { feeds } from './feeds';
 import { MoonrakerError, SLOTLY_DIR, type MoonrakerClient } from './moonraker';
-import { isActive } from './format';
+import { basename, isActive } from './format';
+import { changeName, insertChange, layerUse } from './filament';
+import { spools } from './spools';
 
 export function liveClient(): MoonrakerClient {
  const c = printerStore.client();
@@ -32,7 +34,7 @@ const logged = async <T>(label: string, fn: () => Promise<T>): Promise<T> => {
 };
 
 /** Prepared G-code of a sliced plate: the blob (uploaded later) and what the confirm dialog shows. */
-export type PreparedPlate = { blob: Blob; temps: { extruder?: number; bed?: number }; filament?: string };
+export type PreparedPlate = { blob: Blob; temps: { extruder?: number; bed?: number }; filament?: string; /** Material it was sliced for. */ type?: string };
 /** Fetch a sliced plate's G-code from the local bridge and read its temperatures from the config footer. */
 export async function preparePlate(job: PlateJob): Promise<PreparedPlate> {
  if (!job.jobId) throw new BridgeError('This plate has not been sliced yet.', 404);
@@ -42,7 +44,7 @@ export async function describePlate(blob: Blob): Promise<PreparedPlate> {
  const tail = await blob.slice(Math.max(0, blob.size - 160_000)).text();
  const num = (key: string) => { const m = tail.match(new RegExp(`^; ${key} = ([\\d.]+)`, 'm')); return m ? Number(m[1]) : undefined; };
  const str = (key: string) => tail.match(new RegExp(`^; ${key} = (.+)$`, 'm'))?.[1]?.trim().replace(/^"|"$/g, '');
- return { blob, temps: { extruder: num('first_layer_temperature') ?? num('temperature'), bed: num('first_layer_bed_temperature') ?? num('bed_temperature') }, filament: str('filament_settings_id') ?? str('filament_type') };
+ return { blob, temps: { extruder: num('first_layer_temperature') ?? num('temperature'), bed: num('first_layer_bed_temperature') ?? num('bed_temperature') }, filament: str('filament_settings_id') ?? str('filament_type'), type: str('filament_type') };
 }
 
 /** Upload a sliced plate to gcodes/slotly and remember where it went. Returns the path relative to gcodes. */
@@ -62,6 +64,14 @@ export async function uploadAndPrint(job: PlateJob, prepared?: PreparedPlate, on
  const path = await uploadPlate(job, prepared, onProgress, isTest);
  await startPrint(path);
  return path;
+}
+/** Print a copy of a file that pauses for a filament change in front of `layer`. The file itself stays as it is. */
+export async function printWithChange(blob: Blob, filename: string, layer: number, onProgress?: (f: number) => void): Promise<string> {
+ const c = idleClient(), gcode = await blob.text();
+ const out = insertChange(gcode, layerUse(gcode), layer, spools.getState().can?.macros ? 'M600' : 'PAUSE'), name = changeName(basename(filename), layer);
+ const r = await logged(`upload ${SLOTLY_DIR}/${name}`, () => c.upload(new Blob([out], { type: 'text/x-gcode' }), name, { path: SLOTLY_DIR, onProgress }));
+ await startPrint(r.item.path);
+ return r.item.path;
 }
 export async function startPrint(path: string) { const c = idleClient(); await logged(`print ${path}`, () => c.startPrint(path)); }
 export async function pausePrint() { const c = readyClient(); await logged('pause', () => c.pausePrint()); }

@@ -36,7 +36,7 @@ export type PrinterStatus = {
  extruder?: { temperature: number; target: number; power: number; can_extrude?: boolean; pressure_advance?: number };
  heater_bed?: { temperature: number; target: number; power: number };
  toolhead?: { homed_axes: string; position: number[]; print_time?: number; estimated_print_time?: number; max_velocity?: number; axis_minimum?: number[]; axis_maximum?: number[] };
- idle_timeout?: { state: 'Idle' | 'Ready' | 'Printing'; printing_time: number };
+ idle_timeout?: { state: 'Idle' | 'Ready' | 'Printing'; printing_time: number; /** Seconds without a move until heaters and motors go off (newer Klipper). */ idle_timeout?: number };
  webhooks?: { state: KlippyState; state_message: string };
  [object: string]: Record<string, unknown> | undefined;
 };
@@ -120,6 +120,8 @@ const HTTP_ROUTES: Record<string, (p: any) => HttpRoute> = {
  'server.job_queue.pause': () => ['POST', '/server/job_queue/pause'],
  'server.job_queue.jump': p => ['POST', `/server/job_queue/jump?${qs({ job_id: p.job_id })}`],
  'server.webcams.list': () => ['GET', '/server/webcams/list'],
+ 'server.database.get_item': p => ['GET', `/server/database/item?${qs({ namespace: p.namespace, key: p.key })}`],
+ 'server.database.post_item': p => ['POST', '/server/database/item', p],
  'server.temperature_store': p => ['GET', `/server/temperature_store?${qs({ include_monitors: !!p?.include_monitors })}`],
  'server.gcode_store': p => ['GET', `/server/gcode_store?${qs({ count: p?.count ?? 100 })}`],
  'printer.print.start': p => ['POST', '/printer/print/start', { filename: p.filename }],
@@ -306,23 +308,23 @@ export class MoonrakerClient {
 
  // ---------- Calls ----------
  /** JSON-RPC over the socket when open, otherwise the REST fallback. */
- call<T = unknown>(method: string, params?: Record<string, unknown>): Promise<T> {
+ call<T = unknown>(method: string, params?: Record<string, unknown>, timeoutMs = this.opts.requestTimeoutMs): Promise<T> {
   const ws = this.ws;
   if (ws && ws.readyState === 1) {
    const id = this.nextId++;
    return new Promise<T>((resolve, reject) => {
-    const timer = setTimeout(() => { this.pending.delete(id); reject(new MoonrakerError(`${method} timed out.`, 'timeout')); }, this.opts.requestTimeoutMs);
+    const timer = setTimeout(() => { this.pending.delete(id); reject(new MoonrakerError(`${method} timed out.`, 'timeout')); }, timeoutMs);
     this.pending.set(id, { resolve, reject, timer });
     ws.send(JSON.stringify({ jsonrpc: '2.0', method, params: params ?? {}, id }));
    });
   }
-  return this.http<T>(method, params);
+  return this.http<T>(method, params, timeoutMs);
  }
- private async http<T>(method: string, params?: Record<string, unknown>): Promise<T> {
+ private async http<T>(method: string, params?: Record<string, unknown>, timeoutMs?: number): Promise<T> {
   const route = HTTP_ROUTES[method];
   if (!route) throw new MoonrakerError(`${method} needs the websocket connection.`, 'closed');
   const [verb, path, body] = route(params ?? {});
-  return this.request<T>(verb, path, body);
+  return this.request<T>(verb, path, body, timeoutMs);
  }
  private async request<T>(verb: string, path: string, body?: unknown, timeoutMs = this.opts.requestTimeoutMs): Promise<T> {
   const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : undefined;
@@ -359,6 +361,8 @@ export class MoonrakerClient {
   }
   return this.status;
  }
+ /** Follow more objects on top of the current ones. */
+ watch(objects: Record<string, string[] | null>) { return this.subscribe({ ...this.subscription, ...objects }); }
  listFiles(root = 'gcodes') { return this.call<FileEntry[]>('server.files.list', { root }); }
  /** Files under gcodes/slotly (Slotly uploads), with metadata. Missing folder → empty listing. */
  async listSlotlyFiles(): Promise<DirectoryListing> {
@@ -374,6 +378,12 @@ export class MoonrakerClient {
  /** Last ~20 min of temperatures (1 sample/s) per sensor, for charts. */
  temperatureStore(includeMonitors = false) { return this.call<TemperatureStore>('server.temperature_store', { include_monitors: includeMonitors }); }
  gcodeStore(count = 100) { return this.call<{ gcode_store: { message: string; time: number; type: 'command' | 'response' }[] }>('server.gcode_store', { count }); }
+ /** A value Slotly keeps in Moonraker's database, so every device sees the same (null = never written). */
+ async dbGet<T>(key: string): Promise<T | null> {
+  try { return (await this.call<{ value: T }>('server.database.get_item', { namespace: SLOTLY_DIR, key })).value; }
+  catch (e) { if (e instanceof MoonrakerError && (e.code === 404 || /not found/i.test(e.message))) return null; throw e; }
+ }
+ dbSet(key: string, value: unknown) { return this.call('server.database.post_item', { namespace: SLOTLY_DIR, key, value }); }
  /** Absolute URL to download a file from the gcodes root. */
  fileUrl(path: string, root = 'gcodes') { return `${this.baseUrl}/server/files/${encPath(root)}/${encPath(path)}`; }
  resolve(url: string) { return resolveUrl(this.baseUrl, url); }
@@ -412,7 +422,7 @@ export class MoonrakerClient {
  emergencyStop() { return this.call<string>('printer.emergency_stop'); }
  firmwareRestart() { return this.call<string>('printer.firmware_restart'); }
  /** Run G-code (console, temperature presets). Resolves when Klipper finished executing it. */
- gcode(script: string) { return this.call<string>('printer.gcode.script', { script }); }
+ gcode(script: string, timeoutMs?: number) { return this.call<string>('printer.gcode.script', { script }, timeoutMs); }
  setTemperatures(t: { extruder?: number; bed?: number }) {
   const lines = [t.extruder !== undefined ? `SET_HEATER_TEMPERATURE HEATER=extruder TARGET=${Math.round(t.extruder)}` : '', t.bed !== undefined ? `SET_HEATER_TEMPERATURE HEATER=heater_bed TARGET=${Math.round(t.bed)}` : ''].filter(Boolean);
   return this.gcode(lines.join('\n'));

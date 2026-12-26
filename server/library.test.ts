@@ -38,6 +38,8 @@ test('legacy slices survive cache removal, imports deduplicate, print links surv
  assert.equal(matchPrint([...slices, ...slices], print), undefined);
  assert.equal(matchPrint(slices, { ...print, size: 12 }), undefined);
  assert.equal(matchPrint(slices, { ...print, path: 'slotly/reprint-' + old.id + '-abc.gcode' })?.id, old.id);
+ // A copy with a planned filament change is one block longer than the slice it came from.
+ assert.equal(matchPrint(slices, { ...print, path: print.path.replace('.gcode', '_change-L58.gcode'), size: print.size! + '; Slotly: filament change before layer 58\nM600\n'.length })?.id, old.id);
 });
 
 test('same-name drawers have separate revisions, even after re-import or rename', t => {

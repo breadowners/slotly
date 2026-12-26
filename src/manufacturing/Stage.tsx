@@ -12,6 +12,7 @@ import { usePrinter } from './printer';
 import { feeds, useFeeds } from './feeds';
 import { basename, clockAt, dirname, duration, filament, fileVersion, isActive, printProgress, PRINT_STATE_LABEL, temp } from './format';
 import { useConfirm } from './dialogs';
+import { spools, useSpools } from './spools';
 import { cancelPrint, pausePrint, resumePrint } from './actions';
 import type { FileMetadata, Webcam } from './moonraker';
 import { TitleBlock } from '../ui';
@@ -118,7 +119,7 @@ function JobOverlay() {
 }
 
 export default function Stage({ children }: { children?: React.ReactNode }) {
- const f = useFeeds(), { p, ps, file, meta, pr, thumb, state, version } = useJob(), { confirm } = useConfirm();
+ const f = useFeeds(), { can } = useSpools(), { p, ps, file, meta, pr, thumb, state, version } = useJob(), { confirm } = useConfirm();
  const [camIndex, setCamIndex] = useState(0);
  const cams = f.webcams ?? [], cam = cams[Math.min(camIndex, cams.length - 1)];
  const ready = p.conn === 'connected' && p.klippy === 'ready', loaded = isActive(state);
@@ -131,7 +132,7 @@ export default function Stage({ children }: { children?: React.ReactNode }) {
  });
  const askPause = () => confirm({
   kicker: 'Print · physical action', title: 'Pause this print?', confirm: 'Pause',
-  body: <p>Klipper runs the pause macro (the head parks; heaters stay on). Resume continues from the same layer.</p>,
+  body: <p>The head moves aside and the print waits. {can?.macros ? 'Resume goes on from the same spot, also after hours: the bed stays warm and the nozzle heats up again.' : <>Resume goes on from the same spot. <b>Do that within {Math.round((p.status.idle_timeout?.idle_timeout ?? 600) / 60)} min</b>: after that this printer turns heaters and motors off, and the print is lost.</>}</p>,
   details: [['File', basename(file)], ['Progress', `${Math.floor(pr.progress * 100)}%`]],
   run: () => pausePrint(), done: 'Print paused',
  });
@@ -170,6 +171,7 @@ export default function Stage({ children }: { children?: React.ReactNode }) {
     {file ? <div className="job-pct">{Math.floor(pr.progress * 100)}<i>%</i></div> : <span />}
     <div className="job-actions">
      {state === 'printing' && <button className="btn secondary" onClick={askPause} disabled={!ready}>Pause</button>}
+     {state === 'paused' && <button className="btn secondary" onClick={() => spools.open('change')} disabled={!ready}>Change filament</button>}
      {state === 'paused' && <button className="btn primary" onClick={askResume} disabled={!ready}>Resume</button>}
      {loaded && <button className="btn danger-ghost" onClick={askCancel} disabled={!ready}>Cancel</button>}
     </div>

@@ -52,7 +52,7 @@ Store-bought drawer trays never match real furniture dimensions. Grid systems ea
       <img src="docs/screenshots/print-workspace.png" alt="Slotly Print workspace connected to Klipper and Moonraker with live webcam and temperatures" />
       <br />
       <strong>03 · Print — Direct Klipper / Moonraker Control</strong><br />
-      Upload versioned G-code over Wi-Fi, manage Moonraker's job queue, monitor live nozzle/bed temperature curves, toolhead XYZ, layer progress, and webcam feed — with built-in bed-clear confirmations and a press-and-hold <strong>E-STOP</strong>.
+      Upload versioned G-code over Wi-Fi, manage Moonraker's job queue, keep track of what is left on each spool and pause for a filament change, monitor live nozzle/bed temperature curves, toolhead XYZ, layer progress, and webcam feed — with built-in bed-clear confirmations and a press-and-hold <strong>E-STOP</strong>.
     </td>
   </tr>
   <tr>

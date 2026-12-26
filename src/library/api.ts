@@ -1,4 +1,5 @@
 import type { Artifact, Catalog, PrintRecord, Revision, Snapshot } from '../../server/library';
+import { originalName, originalSizes } from '../manufacturing/filament';
 import { basename } from '../manufacturing/format';
 import type { HistoryJob } from '../manufacturing/moonraker';
 import { toBase64 } from '../slicing/api';
@@ -28,8 +29,9 @@ export const saveHistory = (printer: string, jobs: HistoryJob[]) => request('/hi
 // Recurring filenames in the old cache are common. Never pick an arbitrary match.
 export function matchPrint(slices: Artifact[], print: PrintRecord) {
  if (print.sliceId) return slices.find(s => s.id === print.sliceId);
- const name = basename(print.path);
- const candidates = slices.filter(s => (!print.size || print.size === s.size) &&
+ // A copy with a planned filament change is found by the name and size of the file it came from.
+ const printed = basename(print.path), name = originalName(printed), sizes = originalSizes(printed, print.size);
+ const candidates = slices.filter(s => (!sizes || sizes.includes(s.size)) &&
   (name.startsWith('reprint-' + s.id + '-') || (s.filename === name && s.source !== 'printer' && (s.source === 'import' || s.created <= print.started * 1000 + 1000))));
  return candidates.length === 1 ? candidates[0] : undefined;
 }

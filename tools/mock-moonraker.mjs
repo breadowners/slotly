@@ -5,6 +5,7 @@
  *
  *   npm run mock:printer                       # http://127.0.0.1:7125
  *   npm run mock:printer -- --port 7126 --speed 20 --print-seconds 60
+ *   npm run mock:printer -- --filament-macros --runout-sensor    # with printer/slotly-filament.cfg installed
  *
  * Implements the Moonraker 1.5 subset Slotly uses: JSON-RPC over /websocket (with notifications),
  * the matching REST endpoints, multipart uploads, a job queue, history, a temperature store,
@@ -61,7 +62,7 @@ function placeholderSVG(frame, s) {
  return `<svg xmlns="http://www.w3.org/2000/svg" width="640" height="480" viewBox="0 0 640 480"><rect width="640" height="480" fill="#0b1110"/><g stroke="#1e2a27">${Array.from({ length: 16 }, (_, i) => `<line x1="${i * 40}" y1="300" x2="${320 + (i * 40 - 320) * 1.6}" y2="480"/>`).join('')}</g><rect x="${x}" y="150" width="40" height="18" fill="#34d399" opacity=".8"/><text x="20" y="34" fill="#8b9a95" font-family="monospace" font-size="16">MOCK WEBCAM · ${st.state} ${pct}%</text></svg>`;
 }
 
-export async function startMockMoonraker({ port = 7125, host = '127.0.0.1', speed = 1, tickMs = 250, printSeconds = 180, quiet = true } = {}) {
+export async function startMockMoonraker({ port = 7125, host = '127.0.0.1', speed = 1, tickMs = 250, printSeconds = 180, quiet = true, filamentMacros = false, runoutSensor = false } = {}) {
  const log = (...a) => { if (!quiet) console.log(new Date().toISOString().slice(11, 19), ...a); };
  const frames = ['webcam-a.jpg', 'webcam-b.jpg'].map(f => join(HERE, 'mock-assets', f)).filter(f => existsSync(f)).map(f => readFileSync(f));
  const now = () => Date.now() / 1000;
@@ -76,11 +77,13 @@ export async function startMockMoonraker({ port = 7125, host = '127.0.0.1', spee
    extruder: { temperature: AMBIENT + 1.2, target: 0, power: 0, can_extrude: false, pressure_advance: 0.05, smooth_time: 0.04 },
    heater_bed: { temperature: AMBIENT + 0.4, target: 0, power: 0 },
    toolhead: { homed_axes: '', position: [0, 0, 0, 0], print_time: 0, estimated_print_time: 0, max_velocity: 300, max_accel: 2000, axis_minimum: [-1, -6, 0, 0], axis_maximum: [230, 230, 250, 0], extruder: 'extruder' },
-   idle_timeout: { state: 'Idle', printing_time: 0 },
+   idle_timeout: { state: 'Idle', printing_time: 0, idle_timeout: 1800 },
    gcode_move: { speed_factor: 1, extrude_factor: 1, absolute_coordinates: true, gcode_position: [0, 0, 0, 0] },
    fan: { speed: 0, rpm: null },
    pause_resume: { is_paused: false },
+   ...(runoutSensor ? { 'filament_switch_sensor runout': { filament_detected: true, enabled: true } } : {}),
   },
+  database: {}, // namespace → key → value
   files: new Map(), // path relative to gcodes → { size, modified, data, metadata }
   history: [], // newest last
   queue: [], queueState: 'ready',
@@ -128,7 +131,10 @@ export async function startMockMoonraker({ port = 7125, host = '127.0.0.1', spee
   if (!f) throw new RpcError(400, `File not found: ${filename}`);
   if (s.print) throw new RpcError(400, 'Print is already in progress');
   const jobId = randomUUID().replace(/-/g, '').slice(0, 6).toUpperCase();
-  s.print = { file: filename, progress: 0, heating: true, jobId, start: now(), meta: f.metadata };
+  // Filament changes in the file: the print pauses when it gets there. Without the macros M600 is unknown and skipped, as on a real printer.
+  const text = Buffer.from(f.data).toString('utf8'), marks = [...text.matchAll(/^;LAYER_CHANGE/gm)].map(m => m.index);
+  const stops = [...text.matchAll(/^(M600|PAUSE)\s*$/gm)].map(m => ({ cmd: m[1], at: marks.length ? marks.filter(i => i < m.index).length / marks.length : m.index / text.length }));
+  s.print = { file: filename, progress: 0, heating: true, jobId, start: now(), meta: f.metadata, stops };
   const job = { job_id: jobId, exists: true, end_time: null, filament_used: 0, filename, metadata: f.metadata, print_duration: 0, status: 'in_progress', start_time: now(), total_duration: 0, user: null, auxiliary_data: [] };
   s.history.push(job); notify('notify_history_changed', [{ action: 'added', job }]);
   set('print_stats', 'filename', filename); set('print_stats', 'state', 'printing'); set('print_stats', 'message', ''); set('print_stats', 'print_duration', 0); set('print_stats', 'total_duration', 0); set('print_stats', 'filament_used', 0);
@@ -146,6 +152,7 @@ export async function startMockMoonraker({ port = 7125, host = '127.0.0.1', spee
   try { begin(job.filename); } catch (e) { respond(`!! ${e.message}`); }
   s.queueState = 'ready'; notify('notify_job_queue_changed', [{ action: 'state_changed', updated_queue: null, queue_state: s.queueState }]);
  }
+ const pause = () => { set('print_stats', 'state', 'paused'); set('pause_resume', 'is_paused', true); set('idle_timeout', 'state', 'Ready'); respond('// Print paused'); };
  let sampleClock = 0;
  const tick = () => {
   const dt = tickMs / 1000 * speed;
@@ -172,6 +179,7 @@ export async function startMockMoonraker({ port = 7125, host = '127.0.0.1', spee
     set('display_status', 'progress', Math.round(p.progress * 10000) / 10000);
     const a = p.progress * 4000;
     set('toolhead', 'position', [Math.round((115 + Math.cos(a) * 60) * 100) / 100, Math.round((115 + Math.sin(a * 1.3) * 60) * 100) / 100, Math.round(layer * (p.meta.layer_height || 0.2) * 100) / 100, 0]);
+    if (p.stops[0] && p.progress >= p.stops[0].at) { const { cmd } = p.stops.shift(); if (cmd === 'M600' && !filamentMacros) respond('// Unknown command:"M600"'); else { pause(); if (cmd === 'M600') respond('// Change the filament, then RESUME'); } }
     if (p.progress >= 1) finish('completed');
    }
   }
@@ -198,7 +206,7 @@ export async function startMockMoonraker({ port = 7125, host = '127.0.0.1', spee
   'server.connection.identify': () => ({ connection_id: Math.floor(Math.random() * 1e9) }),
   'server.info': () => ({ klippy_connected: s.klippy !== 'disconnected', klippy_state: s.klippy, components: ['klippy_connection', 'application', 'websockets', 'file_manager', 'data_store', 'history', 'job_queue', 'webcam', 'timelapse'], failed_components: [], registered_directories: ['config', 'logs', 'gcodes', 'config_examples', 'docs'], warnings: [], websocket_count: clients.size, moonraker_version: 'v0.9.3-mock', missing_klippy_requirements: [], api_version: [1, 5, 0], api_version_string: '1.5.0' }),
   'printer.info': () => ({ state: s.klippy, state_message: s.objects.webhooks.state_message, hostname: 'mock-printer', klipper_path: '/home/pi/klipper', python_path: '/home/pi/klippy-env/bin/python', log_file: '/home/pi/printer_data/logs/klippy.log', config_file: '/home/pi/printer_data/config/printer.cfg', software_version: 'v0.12.0-mock', cpu_info: 'Mock CPU (simulated)' }),
-  'printer.objects.list': () => { requireReady(); return { objects: OBJECT_NAMES }; },
+  'printer.objects.list': () => { requireReady(); return { objects: [...OBJECT_NAMES, ...(filamentMacros ? ['gcode_macro M600', 'gcode_macro LOAD_FILAMENT', 'gcode_macro UNLOAD_FILAMENT', 'gcode_macro PURGE_FILAMENT'] : []), ...(runoutSensor ? ['filament_switch_sensor runout'] : [])] }; },
   'printer.objects.query': (p) => { requireReady(); return { eventtime: now() - startedAt, status: pick(p.objects) }; },
   'server.files.list': (p) => { if ((p.root ?? 'gcodes') !== 'gcodes') return []; return [...s.files].map(([path, f]) => ({ path, modified: f.modified, size: f.size, permissions: 'rw' })); },
   'server.files.get_directory': (p) => gcodesDirListing(p.path || 'gcodes', p.extended === true || p.extended === 'true'),
@@ -213,10 +221,17 @@ export async function startMockMoonraker({ port = 7125, host = '127.0.0.1', spee
    return { item, action: 'delete_file' };
   },
   'server.history.list': (p) => {
-   const order = p.order === 'asc' ? 'asc' : 'desc', list = order === 'asc' ? [...s.history] : [...s.history].reverse();
+   const since = Number(p.since) || 0, all = s.history.filter(j => j.start_time > since);
+   const order = p.order === 'asc' ? 'asc' : 'desc', list = order === 'asc' ? all : [...all].reverse();
    const start = Number(p.start) || 0, limit = Number(p.limit) || 50;
-   return { count: s.history.length, jobs: list.slice(start, start + limit) };
+   return { count: all.length, jobs: list.slice(start, start + limit) };
   },
+  'server.database.get_item': (p) => {
+   const ns = s.database[p.namespace]; if (!ns) throw new RpcError(404, `Namespace '${p.namespace}' not found`);
+   if (!(p.key in ns)) throw new RpcError(404, `Key '${p.key}' in namespace '${p.namespace}' not found`);
+   return { namespace: p.namespace, key: p.key, value: ns[p.key] };
+  },
+  'server.database.post_item': (p) => { (s.database[p.namespace] ??= {})[p.key] = p.value; return { namespace: p.namespace, key: p.key, value: p.value }; },
   'server.job_queue.status': () => ({ queued_jobs: s.queue.map(j => ({ ...j, time_in_queue: Math.round((now() - j.time_added) * 100) / 100 })), queue_state: s.queueState }),
   'server.job_queue.post_job': (p) => {
    const filenames = Array.isArray(p.filenames) ? p.filenames : String(p.filenames || '').split(',').filter(Boolean);
@@ -239,7 +254,7 @@ export async function startMockMoonraker({ port = 7125, host = '127.0.0.1', spee
   'server.temperature_store': () => JSON.parse(JSON.stringify(s.temps)),
   'server.gcode_store': (p) => ({ gcode_store: s.gcodeStore.slice(-(Number(p.count) || 100)) }),
   'printer.print.start': (p) => begin(String(p.filename || '')),
-  'printer.print.pause': () => { requireReady(); if (s.objects.print_stats.state !== 'printing') throw new RpcError(400, 'Print is not in progress'); set('print_stats', 'state', 'paused'); set('pause_resume', 'is_paused', true); set('idle_timeout', 'state', 'Ready'); respond('// Print paused'); return 'ok'; },
+  'printer.print.pause': () => { requireReady(); if (s.objects.print_stats.state !== 'printing') throw new RpcError(400, 'Print is not in progress'); pause(); return 'ok'; },
   'printer.print.resume': () => { requireReady(); if (s.objects.print_stats.state !== 'paused') throw new RpcError(400, 'Print is not paused, resume aborted'); set('print_stats', 'state', 'printing'); set('pause_resume', 'is_paused', false); set('idle_timeout', 'state', 'Printing'); respond('// Print resumed'); return 'ok'; },
   'printer.print.cancel': () => { requireReady(); if (!s.print) throw new RpcError(400, 'No print in progress'); finish('cancelled'); return 'ok'; },
   'printer.emergency_stop': () => {
@@ -258,7 +273,18 @@ export async function startMockMoonraker({ port = 7125, host = '127.0.0.1', spee
   setTimeout(() => { s.klippy = 'ready'; set('webhooks', 'state', 'ready'); set('webhooks', 'state_message', 'Printer is ready'); set('print_stats', 'state', 'standby'); set('print_stats', 'filename', ''); flush(); notify('notify_klippy_ready', []); }, 1000 / Math.max(1, speed));
   return 'ok';
  }
+ /** The filament macros take their time, like the real ones (heat, then feed). */
+ async function filamentMacro(line) {
+  const [cmd, ...args] = line.trim().split(/\s+/), temp = Number(args.find(a => /^TEMP=/i.test(a))?.slice(5)) || s.objects.extruder.target || 220;
+  s.gcodeStore.push({ message: line, time: now(), type: 'command' });
+  if (s.objects.print_stats.state === 'printing') { respond('!! Pause the print first'); throw new RpcError(400, 'Pause the print first'); }
+  set('extruder', 'target', temp); flush();
+  await new Promise(r => setTimeout(r, 40000 / speed));
+  respond(cmd.toUpperCase() === 'UNLOAD_FILAMENT' ? 'echo: Filament is out of the tube' : 'echo: Filament is in. Wipe the nozzle.');
+  return 'ok';
+ }
  function runGcode(script) {
+  if (filamentMacros && /^(UN)?LOAD_FILAMENT\b|^PURGE_FILAMENT\b/i.test(script.trim())) return filamentMacro(script);
   for (const raw of script.split('\n')) {
    const line = raw.split(';')[0].trim(); if (!line) continue;
    s.gcodeStore.push({ message: line, time: now(), type: 'command' });
@@ -303,6 +329,7 @@ export async function startMockMoonraker({ port = 7125, host = '127.0.0.1', spee
   ['GET', /^\/server\/files\/list$/, 'server.files.list'], ['GET', /^\/server\/files\/directory$/, 'server.files.get_directory'], ['GET', /^\/server\/files\/metadata$/, 'server.files.metadata'],
   ['GET', /^\/server\/history\/list$/, 'server.history.list'], ['GET', /^\/server\/job_queue\/status$/, 'server.job_queue.status'], ['POST', /^\/server\/job_queue\/job$/, 'server.job_queue.post_job'], ['DELETE', /^\/server\/job_queue\/job$/, 'server.job_queue.delete_job'],
   ['POST', /^\/server\/job_queue\/start$/, 'server.job_queue.start'], ['POST', /^\/server\/job_queue\/pause$/, 'server.job_queue.pause'], ['POST', /^\/server\/job_queue\/jump$/, 'server.job_queue.jump'],
+  ['GET', /^\/server\/database\/item$/, 'server.database.get_item'], ['POST', /^\/server\/database\/item$/, 'server.database.post_item'],
   ['GET', /^\/server\/webcams\/list$/, 'server.webcams.list'], ['GET', /^\/server\/temperature_store$/, 'server.temperature_store'], ['GET', /^\/server\/gcode_store$/, 'server.gcode_store'],
   ['POST', /^\/printer\/print\/start$/, 'printer.print.start'], ['POST', /^\/printer\/print\/pause$/, 'printer.print.pause'], ['POST', /^\/printer\/print\/resume$/, 'printer.print.resume'], ['POST', /^\/printer\/print\/cancel$/, 'printer.print.cancel'],
   ['POST', /^\/printer\/emergency_stop$/, 'printer.emergency_stop'], ['POST', /^\/printer\/firmware_restart$/, 'printer.firmware_restart'], ['POST', /^\/printer\/restart$/, 'printer.restart'], ['POST', /^\/printer\/gcode\/script$/, 'printer.gcode.script'],
@@ -364,7 +391,7 @@ export async function startMockMoonraker({ port = 7125, host = '127.0.0.1', spee
    if (!route) throw new RpcError(404, 'Not Found');
    const params = Object.fromEntries(url.searchParams);
    if (req.method === 'POST') { const body = (await readBody(req)).toString(); if (body && String(req.headers['content-type']).includes('json')) Object.assign(params, JSON.parse(body)); }
-   return sendJSON(res, 200, { result: call(route[2], params) });
+   return sendJSON(res, 200, { result: await call(route[2], params) });
   } catch (e) {
    const code = e instanceof RpcError ? (e.code > 0 ? e.code : 400) : 500;
    sendJSON(res, code, { error: { code, message: e.message, traceback: '' } });
@@ -380,7 +407,8 @@ export async function startMockMoonraker({ port = 7125, host = '127.0.0.1', spee
     const reply = (body) => ws.readyState === 1 && ws.send(JSON.stringify({ jsonrpc: '2.0', id: msg.id, ...body }));
     try {
      if (msg.method === 'printer.objects.subscribe') { requireReady(); client.subs = msg.params?.objects || {}; return reply({ result: { eventtime: now() - startedAt, status: pick(client.subs) } }); }
-     reply({ result: call(msg.method, msg.params) });
+     const result = call(msg.method, msg.params), fail = e => reply({ error: { code: e.code || -32603, message: e.message } });
+     if (result instanceof Promise) result.then(r => reply({ result: r }), fail); else reply({ result });
     } catch (e) { reply({ error: { code: e.code || -32603, message: e.message } }); }
    });
    ws.on('close', () => { clients.delete(client); log('ws closed', clients.size); });
@@ -398,7 +426,7 @@ export async function startMockMoonraker({ port = 7125, host = '127.0.0.1', spee
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
  const arg = (name, fallback) => { const i = process.argv.indexOf(`--${name}`); return i > 0 ? process.argv[i + 1] : process.env[`MOCK_${name.toUpperCase().replace(/-/g, '_')}`] ?? fallback; };
- const mock = await startMockMoonraker({ port: Number(arg('port', 7125)), host: arg('host', '127.0.0.1'), speed: Number(arg('speed', 1)), printSeconds: Number(arg('print-seconds', 180)), quiet: process.argv.includes('--quiet') });
+ const mock = await startMockMoonraker({ port: Number(arg('port', 7125)), host: arg('host', '127.0.0.1'), speed: Number(arg('speed', 1)), printSeconds: Number(arg('print-seconds', 180)), quiet: process.argv.includes('--quiet'), filamentMacros: process.argv.includes('--filament-macros'), runoutSensor: process.argv.includes('--runout-sensor') });
  console.log(`Mock Moonraker (simulated Ender-3 Pro) listening on ${mock.url}\n  Point Slotly's Manufacturing tab at ${mock.url}\n  Ctrl+C to stop.`);
  const stop = () => mock.close().then(() => process.exit(0));
  process.on('SIGINT', stop); process.on('SIGTERM', stop);

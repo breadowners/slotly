@@ -13,7 +13,9 @@ import { printerStore, usePrinter } from './printer';
 import { feeds, useFeeds } from './feeds';
 import { ago, basename, bytes, duration, filament, fileVersion, isActive, reorderQueue, temp } from './format';
 import { useConfirm } from './dialogs';
-import { deleteFile, pauseQueue, preparePlate, queueFiles, removeQueued, setQueueOrder, startPrint, startQueue, uploadAndPrint, uploadPlate } from './actions';
+import { FilamentNeed, QueueNeed, type ChangePlan } from './FilamentPanel';
+import { changeLayer } from './filament';
+import { deleteFile, pauseQueue, preparePlate, printWithChange, queueFiles, removeQueued, setQueueOrder, startPrint, startQueue, uploadAndPrint, uploadPlate } from './actions';
 import { thumbnailUrl } from './Stage';
 import { plateThumb } from './thumbs';
 import { SLOTLY_DIR, type FileMetadata, type HistoryJob } from './moonraker';
@@ -107,21 +109,23 @@ function PlatesPane() {
   let prepared;
   try { prepared = await preparePlate(job); } catch (e) { setError(x => ({ ...x, [String(r.i)]: errText(e) })); settle(r.i); return; }
   settle(r.i);
+  const plan: ChangePlan = { layer: null };
   confirm({
    kicker: `Plate ${pad(r.i + 1)} · start print`, title: 'Upload and start printing?', confirm: 'Upload & print',
    thumb: thumb(r.i), details: printDetails(job, prepared.temps, prepared.filament), checklist: [BED_CHECK],
-   body: <><SliceWarnings job={job} /><p className="readout-note">Uploads to <code>gcodes/{SLOTLY_DIR}/</code>, then the printer heats up and starts right away.</p></>,
-   run: () => run(r.i, () => uploadAndPrint(job, prepared, progress(r.i))), done: `Printing plate ${pad(r.i + 1)}`,
+   body: <><SliceWarnings job={job} /><FilamentNeed mm={job.stats?.filamentMm} seconds={job.stats?.printTimeSeconds} type={prepared.type} blob={async () => prepared.blob} plan={plan} /><p className="readout-note">Uploads to <code>gcodes/{SLOTLY_DIR}/</code>, then the printer heats up and starts right away.</p></>,
+   run: () => run(r.i, () => go(plan, () => uploadAndPrint(job, prepared, progress(r.i)), layer => printWithChange(prepared.blob, job.filename!, layer, progress(r.i)))), done: `Printing plate ${pad(r.i + 1)}`,
   });
  };
  const askPrintUploaded = (r: typeof rows[number]) => {
   const job = r.job!, path = job.uploaded!.path, meta = f.meta[path];
   feeds.ensureMeta(path);
+  const plan: ChangePlan = { layer: null };
   confirm({
    kicker: `Plate ${pad(r.i + 1)} · start print`, title: 'Start printing?', confirm: 'Start print',
    thumb: thumb(r.i), details: printDetails(job, { extruder: meta?.first_layer_extr_temp, bed: meta?.first_layer_bed_temp }, meta?.filament_name), checklist: [BED_CHECK],
-   body: <><SliceWarnings job={job} /><p className="readout-note">Already on the printer as <code>{path}</code>.</p></>,
-   run: () => run(r.i, () => startPrint(path)), done: `Printing plate ${pad(r.i + 1)}`,
+   body: <><SliceWarnings job={job} /><FilamentNeed mm={job.stats?.filamentMm} seconds={job.stats?.printTimeSeconds} type={meta?.filament_type} blob={async () => (await preparePlate(job)).blob} plan={plan} /><p className="readout-note">Already on the printer as <code>{path}</code>.</p></>,
+   run: () => run(r.i, async () => { await go<unknown>(plan, () => startPrint(path), async layer => printWithChange((await preparePlate(job)).blob, path, layer, progress(r.i))); }), done: `Printing plate ${pad(r.i + 1)}`,
   });
  };
  const askUploadPrintTest = async () => {
@@ -157,7 +161,7 @@ function PlatesPane() {
  const askQueueAll = () => { const terms = queueTerms(f.queue, printing); confirm({
   kicker: 'Job queue', title: `Queue ${queueable.length} plate${queueable.length === 1 ? '' : 's'}?`, confirm: pending.length ? 'Upload & queue' : 'Queue',
   details: [['Plates', queueable.map(r => pad(r.i + 1)).join(', ')], ['To upload', String(pending.length)], ...(skipped.length ? [['Left out', `${skipped.map(r => pad(r.i + 1)).join(', ')} · printing now`] as [string, string]] : []), ['Total time', duration(totalTime)], ['Queue', f.queue ? `${f.queue.queued_jobs.length} queued · ${f.queue.queue_state}` : '—']],
-  body: <>{terms.body}{skipped.length ? <p className="readout-note">Plate {skipped.map(r => pad(r.i + 1)).join(', ')} is printing right now; its new G-code cannot replace the loaded file until that print ends.</p> : null}<p className="readout-note">Adds the plates to Moonraker's job queue in plate order.</p></>,
+  body: <><QueueNeed jobs={queueable.map(r => ({ label: `plate ${pad(r.i + 1)}`, mm: r.job?.stats?.filamentMm ?? 0 }))} />{terms.body}{skipped.length ? <p className="readout-note">Plate {skipped.map(r => pad(r.i + 1)).join(', ')} is printing right now; its new G-code cannot replace the loaded file until that print ends.</p> : null}<p className="readout-note">Adds the plates to Moonraker's job queue in plate order.</p></>,
   checklist: terms.checklist,
   run: async () => {
    const paths: string[] = [];
@@ -272,11 +276,13 @@ function FilesPane({ scope, setScope }: { scope: FileScope; setScope: (s: FileSc
   let meta: FileMetadata | null | undefined = f.meta[path];
   if (!meta) { setPendingPrint(true); try { meta = await printerClientMeta(path); } catch { meta = null; } finally { setPendingPrint(false); } }
   if (id !== click.current) return;
+  const plan: ChangePlan = { layer: null };
   confirm({
    kicker: 'Printer file · start print', title: 'Start printing?', confirm: 'Start print',
    thumb: thumbnailUrl(p.url, path, meta),
    details: [['File', <span className="ellipsis" title={path}>{path}</span>], ['Estimated time', duration(meta?.estimated_time)], ['Filament', `${filament(meta?.filament_weight_total, meta?.filament_total)}${meta?.filament_name ? ` · ${meta.filament_name}` : meta?.filament_type ? ` · ${meta.filament_type}` : ''}`], ['Layer · height', meta?.layer_height ? `${meta.layer_height} mm · ${meta.object_height?.toFixed(2) ?? '—'} mm` : '—'], ['Nozzle · bed', `${temp(meta?.first_layer_extr_temp, 0)} · ${temp(meta?.first_layer_bed_temp, 0)}`], ['Printer', p.printer?.hostname ?? p.url]],
-   checklist: [BED_CHECK], run: () => startPrint(path), done: `Printing ${basename(path)}`,
+   body: <FilamentNeed mm={meta?.filament_total} seconds={meta?.estimated_time} type={meta?.filament_type} blob={() => printerBlob(path)} plan={plan} file={path} />,
+   checklist: [BED_CHECK], run: () => go<unknown>(plan, () => startPrint(path), async layer => printWithChange(await printerBlob(path), path, layer)), done: `Printing ${basename(path)}`,
   });
  };
  const askDelete = (path: string) => confirm({ kicker: 'Printer file', title: `Delete ${basename(path)}?`, tone: 'danger', confirm: 'Delete file', body: <p className="readout-note">Removes <code>gcodes/{path}</code> from the printer. This cannot be undone.</p>, run: () => deleteFile(path), done: `Deleted ${basename(path)}` });
@@ -296,7 +302,7 @@ function FilesPane({ scope, setScope }: { scope: FileScope; setScope: (s: FileSc
   <ul className="file-list">
    {visible.map(x => { const m = f.meta[x.path], loaded = x.path === loadedPath, ver = fileVersion(x.path); return <li key={x.path} className="file-row" data-loaded={loaded || undefined}>
     <div className="file-text">
-     <span className="file-name" title={x.path}>{ver && <span className="ver-tag">{ver}</span>}{scope === 'all' ? x.path : basename(x.path)}</span>
+     <span className="file-name" title={x.path}>{ver && <span className="ver-tag">{ver}</span>}{changeLayer(x.path) && <span className="ver-tag" title={`Pauses before layer ${changeLayer(x.path)} to change the filament`}>pause L{changeLayer(x.path)}</span>}{scope === 'all' ? x.path : basename(x.path)}</span>
      <span className="file-sub">{[m?.estimated_time ? duration(m.estimated_time) : null, m ? filament(m.filament_weight_total, m.filament_total) : null, bytes(x.size), ago(x.modified)].filter(v => v && v !== '—').join(' · ')}</span>
     </div>
     <span className="row-actions">
@@ -309,7 +315,17 @@ function FilesPane({ scope, setScope }: { scope: FileScope; setScope: (s: FileSc
   {list.length > visible.length && <p className="readout-note pane-foot">Showing the 60 newest of {list.length} files.</p>}
  </>;
 }
+/** Start with the pause chosen in the dialog, or without one. */
+const go = <T,>(plan: ChangePlan, normal: () => Promise<T>, changed: (layer: number) => Promise<T>) => {
+ if (plan.problem) return Promise.reject(new Error(plan.problem));
+ return plan.layer ? changed(plan.layer) : normal();
+};
 const printerClientMeta = (path: string) => printerStore.client()?.fileMetadata(path);
+async function printerBlob(path: string) {
+ const c = printerStore.client(); if (!c) throw new Error('Not connected to the printer.');
+ const res = await fetch(c.fileUrl(path)); if (!res.ok) throw new Error(`The printer answered ${res.status}.`);
+ return res.blob();
+}
 
 const HISTORY_TONE: Record<HistoryJob['status'], string> = { completed: 'ok', cancelled: 'idle', error: 'error', klippy_shutdown: 'error', klippy_disconnect: 'error', interrupted: 'warn', in_progress: 'busy', server_exit: 'warn' };
 function HistoryPane() {

@@ -5,6 +5,7 @@ import { PRESETS, PRINT_STATE_LABEL, isActive, temp } from './format';
 import { TempChart } from './TempChart';
 import { useConfirm } from './dialogs';
 import { cooldown, setTemperatures } from './actions';
+import { FilamentSection } from './FilamentPanel';
 import type { HintTone } from '../shell';
 import type { PrintState } from './moonraker';
 
@@ -44,6 +45,8 @@ export default function PrinterPanel() {
     </div>
     {(ps?.message || (!ready && p.klippyMessage)) && <p className="readout-note">{ps?.message || p.klippyMessage}</p>}
    </section>
+
+   <FilamentSection />
 
    <section className="section mfg-heaters" aria-label="Temperatures">
     <div className="section-head"><span className="micro">Temperatures</span><span className="section-aside mono">{f.tempsBackfilled ? 'last 10 min' : 'live'}</span></div>

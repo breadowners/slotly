@@ -19,6 +19,8 @@ import PrinterPanel from './PrinterPanel';
 import Stage from './Stage';
 import JobsPanel from './JobsPanel';
 import Console from './Console';
+import { FilamentDialogs, PauseNotice } from './FilamentPanel';
+import { spools } from './spools';
 import './manufacturing.css';
 
 const CONN_LABEL: Record<PrinterSnapshot['conn'], string> = { idle: 'Not connected', closed: 'Disconnected', connecting: 'Connecting', reconnecting: 'Reconnecting', connected: 'Connected', offline: 'Offline' };
@@ -63,6 +65,7 @@ function ConnectionBar() {
   {connected && (p.klippy === 'startup' || p.klippy === 'disconnected') && <div className="mfg-alert" data-tone="warn" role="status">
    <span className="tag">Info</span><span>{p.klippy === 'startup' ? 'Klipper is starting…' : 'Moonraker is up, but Klipper is not connected to it.'} {p.klippyMessage}</span>
   </div>}
+  <PauseNotice />
   {p.conn === 'reconnecting' && p.error && <div className="mfg-alert" data-tone="warn" role="status"><i className="busy" /><span>Connection lost. Reconnecting… <span className="dim">{p.error.message}</span></span></div>}
  </div>;
 }
@@ -107,7 +110,7 @@ function Status() {
 
 export default function ManufacturingView() {
  const { notify } = useAppState(), p = usePrinter();
- useEffect(() => { feeds.start(); }, []);
+ useEffect(() => { feeds.start(); spools.start(); }, []);
  // Keep the workspace up through a brief reconnect; a fresh connect (no server info yet) shows the connect card.
  const live = p.conn === 'connected' || (p.conn === 'reconnecting' && !!p.server);
  return <ConfirmProvider notify={notify}>
@@ -116,6 +119,7 @@ export default function ManufacturingView() {
    <PrinterPanel />
    <Stage><Console /></Stage>
    <JobsPanel />
+   <FilamentDialogs />
   </> : <NotConnected />}
   <Status />
  </ConfirmProvider>;
