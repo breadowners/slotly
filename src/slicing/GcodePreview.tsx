@@ -16,7 +16,6 @@ import { formatMm } from './settings';
 export type Bed = { x0: number; y0: number; x1: number; y1: number };
 export type Ghost = { x: number; y: number; width: number; length: number; label: string };
 type Props = { model: GcodeModel | null; bed?: Bed; ghosts?: Ghost[]; theme: Theme;
- compact?: boolean;
  /** Figure caption after "FIG. 02 —" (the plate); the visible layer and Z are appended. */ caption?: React.ReactNode;
  /** The sheet's title block; the figure caption is handed to it so it sits on its own line right above the block. */ titleBlock?: (caption: React.ReactNode) => React.ReactNode;
  /** Rendered over the canvas (stage cards, the title block). */ children?: React.ReactNode };
@@ -44,12 +43,12 @@ export default function GcodePreview(props: Props) {
  return <Preview {...shown.current} />;
 }
 
-function Preview({ model, bed, ghosts, theme, caption, titleBlock, children, compact }: Props) {
+function Preview({ model, bed, ghosts, theme, caption, titleBlock, children }: Props) {
  const mount = useRef<HTMLDivElement>(null), axes = useRef<SVGSVGElement>(null), api = useRef<Api | null>(null), gl = useRef<THREE.WebGLRenderer | null>(null);
  const layers = model?.layerZ.length ?? 0;
  const [range, setRange] = useState<[number, number]>([0, Math.max(0, layers - 1)]);
  const [hidden, setHidden] = useState<Set<FeatureId>>(() => new Set(DEFAULT_HIDDEN));
- const [view, setView] = useState<'3d' | 'top'>('3d'), [legendOpen, setLegendOpen] = useState(() => !compact && (typeof matchMedia === 'undefined' || matchMedia('(min-width: 1024px)').matches)), [failed, setFailed] = useState(false);
+ const [view, setView] = useState<'3d' | 'top'>('3d'), [legendOpen, setLegendOpen] = useState(false), [failed, setFailed] = useState(false);
  const state = useRef({ range, hidden, layers }); state.current = { range, hidden, layers };
  // A new model shows every layer.
  useEffect(() => { setRange([0, Math.max(0, layers - 1)]); }, [model, layers]);
@@ -171,11 +170,12 @@ function Preview({ model, bed, ghosts, theme, caption, titleBlock, children, com
   <div className="vp-toolbar">
    <div className="vp-group" role="group" aria-label="Camera view"><button aria-label="3D view" aria-pressed={view === '3d'} onClick={() => { setView('3d'); api.current?.reset(); }}>3D</button><button aria-label="Top view" aria-pressed={view === 'top'} onClick={() => { setView('top'); api.current?.top(); }}>Top</button></div>
    {model && layers > 1 && <div className="vp-group"><button aria-pressed={single} onClick={() => setRange(single ? [0, hi] : [hi, hi])} title="Show only the selected layer">Single layer</button></div>}
+   <div className="vp-zoom"><button title="Zoom in" aria-label="Zoom in" onClick={() => api.current?.zoom(0.85)}>+</button><button title="Zoom out" aria-label="Zoom out" onClick={() => api.current?.zoom(1.15)}>−</button><button className="fit" title="Reset camera" aria-label="Reset camera" onClick={() => { setView('3d'); api.current?.reset(); }}>Fit</button></div>
   </div>
   {model && shares.length > 0 && <div className={`gc-legend${legendOpen ? '' : ' collapsed'}`}>
-   <button className="gc-legend-head" aria-expanded={legendOpen} onClick={() => setLegendOpen(o => !o)}><span>Toolpath features</span><span className="dim">{legendOpen ? 'Hide' : 'Show'}</span></button>
+   <button className="gc-legend-head" aria-expanded={legendOpen} onClick={() => setLegendOpen(o => !o)}><span>Colours</span><span className="dim" aria-hidden="true">{legendOpen ? '−' : '+'}</span></button>
    {legendOpen && <div className="gc-table">
-    <div className="gc-row gc-th" aria-hidden="true"><span /><span>Feature</span><span>Share</span><span>Vis.</span></div>
+    <div className="gc-row gc-th" aria-hidden="true"><span /><span>Part of the print</span><span>Share</span><span>Shown</span></div>
     <ul aria-label="Toolpath features">{shares.map(({ def, share }) => { const on = !hidden.has(def.id); return <li key={def.id}><button className="gc-row" aria-pressed={on} onClick={() => toggle(def.id)} title={`${on ? 'Hide' : 'Show'} ${def.label.toLowerCase()}`}>
      <i className="gc-swatch" style={{ '--sw': `var(${def.token})` } as React.CSSProperties} data-travel={def.id === 'travel' || undefined} />
      <span className="gc-name" title={def.label}>{SHORT[def.id] ?? def.label}</span>
@@ -185,12 +185,11 @@ function Preview({ model, bed, ghosts, theme, caption, titleBlock, children, com
    </div>}
   </div>}
   {model && layers > 1 && <LayerSlider layers={layers} value={range} z={model.layerZ} onChange={setRange} />}
-  <div className="vp-zoom"><button title="Zoom in" aria-label="Zoom in" onClick={() => api.current?.zoom(0.85)}>+</button><button title="Zoom out" aria-label="Zoom out" onClick={() => api.current?.zoom(1.15)}>−</button><button className="fit" title="Reset camera" aria-label="Reset camera" onClick={() => { setView('3d'); api.current?.reset(); }}>Fit</button></div>
   <div className="vp-foot">
    <svg ref={axes} className="vp-axes" width="56" height="56" aria-hidden="true">{(['x', 'y', 'z'] as const).map(a => <g key={a} className={`axis-${a}`}><line className={`ax-${a}`} x1="28" y1="28" x2="28" y2="28" /><text className={`at-${a}`} textAnchor="middle">{a.toUpperCase()}</text></g>)}<circle cx="28" cy="28" r="1.5" /></svg>
   </div>
   {children}
-  {titleBlock?.(caption ? <><b>Fig. 02</b> — <span>{caption}</span>{model && layers > 0 ? <><span>Layer {hi + 1}/{layers}</span><span>Z {formatMm(z)}</span>{height ? <span className="dim hide-sm">Δ {formatMm(height)}</span> : null}</> : null}</> : null)}
+  {titleBlock?.(caption ? <><span>{caption}</span>{model && layers > 0 ? <><span>Layer {hi + 1}/{layers}</span><span>Z {formatMm(z)}</span>{height ? <span className="dim hide-sm">Δ {formatMm(height)}</span> : null}</> : null}</> : null)}
  </div>;
 }
 

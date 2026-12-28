@@ -24,9 +24,10 @@ type Label = HTMLDivElement | null;
 declare global { interface Window { __slotlyViewport?: { handles: () => ReturnType<ViewportEngine['handleScreens']>; state: () => ReturnType<ViewportEngine['testState']>; project: ViewportEngine['project']; look: ViewportEngine['look'] } } }
 
 /** Click-to-edit floating dimension label anchored on a 3D dimension line. */
-function EditableDimChip({ chipRef, value, title, ariaLabel, onCommit }: {
+function EditableDimChip({ aside, chipRef, value, name, title, ariaLabel, onCommit }: {
+ /** Stands left of its line, clear of the trays. */ aside?: boolean;
  chipRef: (el: HTMLDivElement | null) => void;
- value: number; title: string; ariaLabel: string;
+ value: number; /** Said before the figure when two sizes could be mixed up. */ name?: string; title: string; ariaLabel: string;
  onCommit: (next: number) => void;
 }) {
  const [editing, setEditing] = useState(false);
@@ -53,7 +54,7 @@ function EditableDimChip({ chipRef, value, title, ariaLabel, onCommit }: {
 
  return <div
   ref={chipRef}
-  className={`dim-chip dim-label mono editable${editing ? ' editing' : ''}`}
+  className={`dim-chip dim-label mono editable${editing ? ' editing' : ''}${aside ? ' aside' : ''}`}
   title={`${title} — click to edit`}
   onPointerDown={e => e.stopPropagation()}
   onClick={e => { e.stopPropagation(); if (!editing) start(); }}
@@ -77,7 +78,7 @@ function EditableDimChip({ chipRef, value, title, ariaLabel, onCommit }: {
    />
   ) : (
    <button type="button" className="dim-btn mono" aria-label={`Edit ${ariaLabel}: ${fmt(value)} mm`} onClick={e => { e.stopPropagation(); start(); }}>
-    {fmt(value)}
+    {name && <small>{name}</small>}{fmt(value)}
    </button>
   )}
  </div>;
@@ -86,8 +87,8 @@ function EditableDimChip({ chipRef, value, title, ariaLabel, onCommit }: {
 export default function Viewport({ settings, tiles, selected, selectedIds, selectedElement, onSelect, onPick, color, connection, openJoint, rods = [], levels = [], activeLevel = 0, weak, theme, printer, editable = false, readOnly = false, onLimit, onScale, children }: Props) {
  const app = useAppState();
  const mount = useRef<HTMLDivElement>(null), callouts = useRef<HTMLDivElement>(null), rulers = useRef<HTMLCanvasElement>(null), scaleText = useRef<HTMLSpanElement>(null), engine = useRef<ViewportEngine | null>(null);
- const labels = useRef<{ width: Label; length: Label; height: Label; bed: Label }>({ width: null, length: null, height: null, bed: null }), axes = useRef<SVGSVGElement>(null);
- const [view, setView] = useState<View>('3d'), [exploded, setExploded] = useState(false), [dimensions, setDimensions] = useState(false), [bed, setBed] = useState(false), [showDrawer, setShowDrawer] = useState(false), [showPlates, setShowPlates] = useState(!readOnly), [isolateLevel, setIsolateLevel] = useState(false), [failed, setFailed] = useState(false);
+ const labels = useRef<{ width: Label; length: Label; height: Label; drawer: Label; bed: Label }>({ width: null, length: null, height: null, drawer: null, bed: null }), axes = useRef<SVGSVGElement>(null);
+ const [view, setView] = useState<View>('3d'), [exploded, setExploded] = useState(false), [dimensions, setDimensions] = useState(!readOnly), [bed, setBed] = useState(false), [showDrawer, setShowDrawer] = useState(!readOnly), [showPlates, setShowPlates] = useState(false), [more, setMore] = useState(false), [isolateLevel, setIsolateLevel] = useState(false), [failed, setFailed] = useState(false);
  const platePartCounts = useMemo(() => {
   const counts: Record<number, number> = {};
   for (const plate of app.plates) counts[plate.index] = plate.parts.filter(p => p.kind === 'module').length;
@@ -154,7 +155,7 @@ export default function Viewport({ settings, tiles, selected, selectedIds, selec
    limited: message => live.current.onLimit?.(message),
    labels: () => labels.current, axes: () => axes.current, callouts: () => callouts.current,
    rulers: () => rulers.current,
-   scale: text => { if (scaleText.current) scaleText.current.textContent = text === 'NTS' ? 'Not to scale' : `Scale ${text}`; live.current.onScale?.(text); },
+   scale: text => { if (scaleText.current) scaleText.current.textContent = text === 'NTS' ? '' : `Scale ${text}`; live.current.onScale?.(text); },
   };
   const e = ViewportEngine.create(host, hooks);
   if (!e) { setFailed(true); return; }
@@ -169,7 +170,8 @@ export default function Viewport({ settings, tiles, selected, selectedIds, selec
  const pick = (v: View) => { setView(v); if (v === 'top') engine.current?.top(); else engine.current?.reset(); };
  const mod = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘' : 'Ctrl+';
 
- const commitDim = (dim: 'width' | 'length' | 'height', next: number) => {
+ const commitDim = (dim: 'width' | 'length' | 'height' | 'drawer', next: number) => {
+  if (dim === 'drawer') { app.setSettings(s => ({ ...s, drawerHeight: next })); return; }
   if (dim === 'width') {
    app.setSettings(s => ({ ...s, width: next, columnWidths: undefined, zoneWidths: undefined, jointSplits: undefined }));
   } else if (dim === 'length') {
@@ -201,25 +203,29 @@ export default function Viewport({ settings, tiles, selected, selectedIds, selec
   {dimensions && <>
    <EditableDimChip chipRef={chip('width')} value={settings.width} title="Drawer inside width (mm)" ariaLabel="Drawer width" onCommit={n => commitDim('width', n)} />
    <EditableDimChip chipRef={chip('length')} value={settings.length} title="Drawer inside length (mm)" ariaLabel="Drawer length" onCommit={n => commitDim('length', n)} />
-   <EditableDimChip chipRef={chip('height')} value={displayHeight} title={multiLevel ? 'Total stacked height (mm)' : 'Organizer height (mm)'} ariaLabel="Organizer height" onCommit={n => commitDim('height', n)} />
+   <EditableDimChip chipRef={chip('height')} value={displayHeight} name={showDrawer ? 'Trays' : undefined} title={multiLevel ? 'Total stacked height (mm)' : 'Tray height (mm)'} ariaLabel="Tray height" onCommit={n => commitDim('height', n)} />
+   {showDrawer && <EditableDimChip aside chipRef={chip('drawer')} value={settings.drawerHeight} name="Drawer" title="Drawer inside height (mm)" ariaLabel="Drawer height" onCommit={n => commitDim('drawer', n)} />}
   </>}
   {showBed && <div ref={chip('bed')} className="dim-chip mono bed-chip">{printer.name} · {fmt(printer.width)} × {fmt(printer.length)} × {fmt(printer.height)}</div>}
   <div ref={callouts} className="vp-callouts" aria-live="polite" />
   <canvas ref={rulers} className="vp-rulers" hidden aria-hidden="true" />
   <div className="vp-toolbar">
    <div className="vp-group" role="group" aria-label="Camera view"><button aria-label="3D view" aria-pressed={view === '3d'} onClick={() => pick('3d')}>3D</button><button aria-label="Top view" aria-pressed={view === 'top'} onClick={() => pick('top')}>Top</button></div>
-   <div className="vp-group">
-    <button aria-pressed={exploded} onClick={() => setExploded(!exploded)} title="Separate modules and levels">Explode</button>
-    {multiLevel && <button aria-pressed={isolateLevel} onClick={() => setIsolateLevel(!isolateLevel)} title="Show only the active level">Solo L{activeLevel + 1}</button>}
-    <button aria-pressed={showDrawer} onClick={() => setShowDrawer(!showDrawer)} title="Show semi-transparent drawer walls and bottom">Drawer</button>
-    {!readOnly && <><button aria-pressed={showPlates} onClick={() => setShowPlates(!showPlates)} title="Show print plate numbers (P01, P02…) on the 3D model">Plates</button>
-    <button aria-pressed={dimensions} onClick={() => setDimensions(!dimensions)} title="Show editable dimensions" aria-label="Toggle dimensions">Dims</button></>}
-    <button aria-pressed={showBed} disabled={!bedValid} onClick={() => setBed(!bed)} title="Show printer build volume">Bed</button>
+   <div className="vp-group" role="group" aria-label="What to show">
+    <button className="vp-show" aria-expanded={more} onClick={() => setMore(!more)} title="Choose what the drawing shows">Show {more ? '−' : '+'}</button>
+    {more && <>
+     <button aria-pressed={showDrawer} onClick={() => setShowDrawer(!showDrawer)}>Drawer</button>
+     {!readOnly && <><button aria-pressed={dimensions} onClick={() => setDimensions(!dimensions)}>Sizes</button>
+     <button aria-pressed={showPlates} onClick={() => setShowPlates(!showPlates)} title="The print plate each tray is on">Plate numbers</button></>}
+     <button aria-pressed={showBed} disabled={!bedValid} onClick={() => setBed(!bed)} title="How much your printer can print at once">Printer bed</button>
+     <button aria-pressed={exploded} onClick={() => setExploded(!exploded)} title="Move the trays apart">Pull apart</button>
+     {multiLevel && <button aria-pressed={isolateLevel} onClick={() => setIsolateLevel(!isolateLevel)} title="Show only the chosen layer">Only L{activeLevel + 1}</button>}
+    </>}
    </div>
    {!readOnly && <div className="vp-group" role="group" aria-label="History"><button aria-label="Undo" title={`Undo (${mod}Z)`} disabled={!app.canUndo} onClick={app.undo}>Undo</button><button aria-label="Redo" title={`Redo (${mod === '⌘' ? '⇧⌘Z' : 'Ctrl+Y'})`} disabled={!app.canRedo} onClick={app.redo}>Redo</button></div>}
   </div>
   <div className="vp-strip">
-   <div className="vp-hint">{editable && !exploded ? <><span>Click a module, double-click for one wall, divider or floor</span><span>⌫ deletes it</span><span>Drag walls to resize</span></> : <><span>Drag to orbit</span><span>Scroll to zoom</span></>}</div>
+   <div className="vp-hint">{editable && !exploded ? <><span>Click a tray to change it</span><span>Drag a wall to move it</span><span>Drag beside it to turn the view</span></> : <><span>Drag to turn the view</span><span>Scroll to zoom</span></>}</div>
    <div className="vp-readout mono">{readOnly && <span>{fmt(settings.width)} × {fmt(settings.length)} × {fmt(displayHeight)}<i>mm</i></span>}<span ref={scaleText} /></div>
    <div className="vp-zoom"><button title="Zoom in" aria-label="Zoom in" onClick={() => engine.current?.zoom(0.85)}>+</button><button title="Zoom out" aria-label="Zoom out" onClick={() => engine.current?.zoom(1.15)}>−</button><button className="fit" title="Fit to view" aria-label="Fit to view" onClick={() => pick(view)}>Fit</button></div>
   </div>

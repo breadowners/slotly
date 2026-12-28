@@ -11,7 +11,7 @@ import { axisLimits, startConnection, type Connection } from './connections';
 import { planPlates, bedFor, type Bed, type PrintPlate } from './printing';
 import { BED_MARGIN, defaultPrinter, maxTileFor, printerErrors, type Printer } from './printers';
 import { parseProject, serializeProject, type Project } from './project';
-import { hashString, plateHashes, stableStringify, type DesignInput } from './jobs';
+import { plateHashes, type DesignInput } from './jobs';
 import { changedPaths, emptyHistory, push, record, redo as redoStep, undo as undoStep, type History } from './history';
 import { defaultOpenJoint, defaultRodConfig, type LevelData, type LevelGrid, type MergedSpace, type OpenSeam, type OpenSeamJoint, type RodConfig, type RodPart, type UpperLevel } from './levels';
 import { buildJointTestPlate, DEFAULT_JOINT_TEST_CONFIG, type JointFamily, type JointTestBuild, type JointTestConfig } from './jointTest';
@@ -48,7 +48,6 @@ function readSaved() {
 function readTheme(): Theme { try { return localStorage.getItem(THEME_KEY) === 'graphite' ? 'graphite' : 'paper'; } catch { return 'paper'; } }
 function readName() { try { return localStorage.getItem(NAME_KEY) || 'Drawer 01'; } catch { return 'Drawer 01'; } }
 /** Revision letter for the drawing title block: A, B … Z, AA, AB … */
-export const revLetter = (n: number): string => (n >= 26 ? revLetter(Math.floor(n / 26) - 1) : '') + String.fromCharCode(65 + n % 26);
 
 export type ToastTone = 'ok' | 'error';
 /** Everything one undo step restores. */
@@ -130,8 +129,8 @@ export type AppState = {
  setSliceTarget: React.Dispatch<React.SetStateAction<number | 'test' | null>>;
  // Shell
  theme: Theme; setTheme: React.Dispatch<React.SetStateAction<Theme>>;
- /** Drawing title block: project name (persisted), drawing number (from the design), revision (undo-history depth). */
- projectName: string; setProjectName: (name: string) => void; drawingNo: string; revision: number;
+ /** Name of the open drawer (persisted). */
+ projectName: string; setProjectName: (name: string) => void;
  /** Show a short toast; 'error' for limits and failures. */ notify: (text: string, tone?: ToastTone) => void;
  toast: string; toastTone: ToastTone; dismissToast: () => void;
 };
@@ -255,8 +254,6 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
  // Layout effect: the theme attribute is in place before any child effect (the 3D views read the CSS tokens).
  useLayoutEffect(() => { document.documentElement.dataset.theme = theme; document.querySelector('meta[name="theme-color"]')?.setAttribute('content', theme === 'graphite' ? '#0a0a0a' : '#ffffff'); try { localStorage.setItem(THEME_KEY, theme); } catch { /* Theme stays for this session. */ } }, [theme]);
  const setProjectName = useCallback((name: string) => { setName(name); try { localStorage.setItem(NAME_KEY, name); } catch { /* session only */ } }, []);
- const drawingNo = useMemo(() => `SLT-${hashString(stableStringify(project)).slice(-4).toUpperCase().padStart(4, '0')}`, [project]);
- const revision = history.current.past.length;
  useEffect(() => { if (!toast) return; const timer = setTimeout(() => setToast(''), toastTone === 'error' ? 6000 : 3500); return () => clearTimeout(timer); }, [toast, toastTone]);
 
  // ── Level & seam editing actions ──
@@ -373,12 +370,12 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
   choosePrinter, loadProject, drawerId, setDrawerId, revisionId, setRevisionId, undo, redo, canUndo, canRedo, beginGesture, endGesture,
   tiles, levelTiles, levels, rods, spaces, errors, invalid, plates, tilePlateIndex, plateFill, bed, design, plateHashes: hashes, project,
   jointTestConfig, setJointTestConfig, jointTest, jointTestOpen, setJointTestOpen, applyTestTolerance, sliceTarget, setSliceTarget,
-  theme, setTheme, projectName, setProjectName, drawingNo, revision, notify, toast, toastTone, dismissToast,
+  theme, setTheme, projectName, setProjectName, notify, toast, toastTone, dismissToast,
  }), [printer, settings, layouts, connection, color, openSeams, excluded, groups, openJoint, upperLevels, rodConfig, activeLevel,
   setLevelLayout, setLevelLayoutsAll, toggleLevelSeam, addLevel, removeLevel, updateUpperLevel, restoreModule, deleteModules, editLayerGrid, setLayerCount, evenLayerGrid, setLevelGroups,
   choosePrinter, loadProject, drawerId, setDrawerId, revisionId, setRevisionId, undo, redo, canUndo, canRedo, beginGesture, endGesture,
   tiles, levelTiles, levels, rods, spaces, errors, invalid, plates, tilePlateIndex, plateFill, bed, design, hashes, project,
   jointTestConfig, jointTest, jointTestOpen, applyTestTolerance, sliceTarget,
-  theme, projectName, setProjectName, drawingNo, revision, notify, toast, toastTone, dismissToast]);
+  theme, projectName, setProjectName, notify, toast, toastTone, dismissToast]);
  return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }

@@ -155,8 +155,8 @@ export function planZoneSeam(ctx: EditContext, axis: Axis, index: number, start:
  const { rz } = layerGrid(withLayerGrid(stack, level, { [zoneKey]: committed }), level);
  const pcs = axis === 'x' ? rz.piecesX : rz.piecesY;
  const notes: [string | undefined, string | undefined] = [
-  pcs[index] > 1 ? `auto-tiled · ${pcs[index]} pcs` : undefined,
-  pcs[index + 1] > 1 ? `auto-tiled · ${pcs[index + 1]} pcs` : undefined,
+  pcs[index] > 1 ? `prints in ${pcs[index]} pieces` : undefined,
+  pcs[index + 1] > 1 ? `prints in ${pcs[index + 1]} pieces` : undefined,
  ];
  return { sizes: committed, requested, errors, notes, limit, marks };
 }

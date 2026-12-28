@@ -5,7 +5,7 @@ import { jobsStore, type SliceConfig } from '../../jobs';
 import { Modal } from '../../manufacturing/dialogs';
 import { printerErrors, type Printer } from '../../printers';
 import { fetchGcodeBlob } from '../api';
-import { FILAMENT_GROUPS, POPULAR, brandOf, filamentGroup, isGeneric, loadCatalog, loadSetup, modelOf, presetLabel, printerFor, printerKey, profileId, type Brand, type Catalog, type Model, type Setup } from './catalog';
+import { FILAMENT_GROUPS, POPULAR, brandOf, filamentGroup, loadCatalog, loadSetup, modelOf, presetLabel, printerFor, printerKey, profileId, type Brand, type Catalog, type Model, type Setup } from './catalog';
 import { PLATES, first } from './presets';
 
 // ---------- Which printer the visitor said is theirs ----------
@@ -37,7 +37,7 @@ function search(cat: Catalog, query: string): { brand: Brand; model: Model }[] {
   .map(x => ({ ...x, score: x.text.replace(/ /g, '').endsWith(tight) ? 0 : x.text.replace(/ /g, '').includes(tight) ? 1 : parts.every(p => x.text.includes(p)) ? 2 : 9 }))
   .filter(x => x.score < 9 && x.brand.id !== 'Custom').sort((a, b) => a.score - b.score || a.model.name.length - b.model.name.length);
 }
-export function PrinterPicker({ onClose, welcome = false }: { onClose: () => void; welcome?: boolean }) {
+export function PrinterPicker({ onClose }: { onClose: () => void }) {
  const { choosePrinter, printer, notify } = useAppState(), [cat, setCat] = useState<Catalog | null>(null), [error, setError] = useState('');
  const [query, setQuery] = useState(''), [other, setOther] = useState(false), [firmware, setFirmware] = useState('Generic Marlin Printer'), [size, setSize] = useState({ width: printer.width, length: printer.length, height: printer.height });
  useEffect(() => { let live = true; loadCatalog().then(c => { if (live) setCat(c); }, e => { if (live) setError((e as Error).message); }); return () => { live = false; }; }, []);
@@ -52,7 +52,7 @@ export function PrinterPicker({ onClose, welcome = false }: { onClose: () => voi
  const row = ({ brand, model }: { brand: Brand; model: Model }) => { const p = printerFor(brand, model); return <li key={`${brand.id}/${model.name}`}><button type="button" className="pp-row" onClick={() => use(brand, model)}><span>{model.name}</span><span className="mono">{p.width} × {p.length}</span></button></li>; };
  const wrong = printerErrors({ id: 'custom', name: '', ...size })[0];
  return <Modal labelledBy="pp-title" onClose={onClose} className="pp-modal">
-  <header className="modal-head"><div><h2 id="pp-title">Which printer do you have?</h2>{welcome && <p className="pp-intro">Slotly fits your drawer with trays that fit your printer, and makes the G-code for it. Free, no account, and your design stays in this browser.</p>}</div><button className="icon-btn" aria-label="Close" onClick={onClose}>×</button></header>
+  <header className="modal-head"><div><h2 id="pp-title">Which printer do you have?</h2></div><button className="icon-btn" aria-label="Close" onClick={onClose}>×</button></header>
   {other ? <form className="modal-body" onSubmit={e => { e.preventDefault(); const model = generic?.models.find(m => m.name === firmware); if (generic && model && !wrong) use(generic, model, size); }}>
    <p className="pp-note">Slotly uses plain start code and careful speeds for the firmware. Compare them with your own slicer before the first print.</p>
    <div className="field"><label className="field-label static" htmlFor="pp-fw">Firmware</label><select id="pp-fw" className="select" data-autofocus value={firmware} onChange={e => setFirmware(e.target.value)}>{generic?.models.filter(m => !/tool/i.test(m.name)).map(m => <option key={m.name} value={m.name}>{m.name.replace(/^Generic | Printer$/g, '')}</option>)}</select></div>
@@ -72,15 +72,9 @@ export function PrinterPicker({ onClose, welcome = false }: { onClose: () => voi
 /** The printer as a row in a settings panel: its name, and the way to change it. */
 export function PrinterRow({ hint = false }: { hint?: boolean }) {
  const { printer } = useAppState(), [open, setOpen] = useState(false), ok = useConfirmed(printer);
- return <><div className="field pp-field"><span className="field-label static">Printer</span><button type="button" className="select pp-button" onClick={() => setOpen(true)} title="Choose your printer">{ok ? printer.name : 'Choose…'}</button></div>
-  {hint && !ok && <p className="readout-note">Trays are sized for {printer.name} until you choose yours.</p>}
+ return <><div className="field pp-field"><span className="field-label static">Printer</span><button type="button" className="select pp-button" onClick={() => setOpen(true)} title="Choose your printer">{ok ? printer.name : 'Choose yours'}</button></div>
+  {hint && !ok && <p className="readout-note">So that every tray fits on its bed.</p>}
   {open && <PrinterPicker onClose={() => setOpen(false)} />}</>;
-}
-/** First visit: ask for the printer straight away, since every tray size follows from it. */
-export function Welcome() {
- const { printer } = useAppState(), [open, setOpen] = useState(() => mine === null);
- void printer;
- return open ? <PrinterPicker welcome onClose={() => setOpen(false)} /> : null;
 }
 /** On the empty stage of the Slice page, instead of the Slice button, until the printer is known. */
 export function PrinterPrompt() {
@@ -125,7 +119,7 @@ export function guideSteps(s: Setup): { title: string; text: string }[] {
  const start = first(s.configs.machine.machine_start_gcode), macro = start.match(/^\s*(PRINT_START|START_PRINT)\b/m)?.[1], flavor = s.profile.gcodeFlavor ?? '';
  const last = { title: 'Watch the first layer', text: 'It should stick everywhere and look closed. If it does not, stop the print and set the nozzle height on the printer.' };
  if (s.brand.id === 'BBL') return [
-  { title: 'Open the plates in Bambu Studio', text: 'Bambu printers work best with files sent from Bambu Studio. In Design press Export and open a plate’s 3MF there; the parts are already in place.' },
+  { title: 'Open the plates in Bambu Studio', text: 'Bambu printers work best with files sent from Bambu Studio. Press “Use another slicer” on this page and open a plate’s 3MF there; the parts are already in place.' },
   { title: 'Choose the filament and send it', text: 'Pick your printer, plate and AMS slot, then print.' },
   { title: 'Or try the G-code', text: 'Some owners print a G-code file straight from the memory card, without choosing an AMS slot. Slotly has not tested this on a Bambu printer.' }, last];
  if (flavor === 'klipper') return [
@@ -137,10 +131,9 @@ export function guideSteps(s: Setup): { title: string; text: string }[] {
  return [{ title: 'Copy the G-code to the memory card', text: 'Or upload it with OctoPrint or the maker’s app, if you use one.' }, { title: 'Load the filament and start', text: `Load ${presetLabel(s.filament)} and choose the file on the printer’s screen.` }, last];
 }
 export function PrintGuide({ setup, onClose }: { setup: Setup; onClose: () => void }) {
- const { setTab } = { setTab: (t: string) => { location.hash = `#${t}`; } };
  return <Modal labelledBy="pg-title" onClose={onClose} className="help-modal">
   <header className="modal-head"><h2 id="pg-title">Print on your {setup.model.name}</h2><button className="icon-btn" aria-label="Close" onClick={onClose}>×</button></header>
-  <ol className="modal-body steps">{guideSteps(setup).map((s, i) => <li key={s.title}><span className="mono step-n">{String(i + 1).padStart(2, '0')}</span><div><strong>{s.title}</strong><p>{s.text}</p></div></li>)}</ol>
-  <footer className="modal-foot"><small>{setup.nozzle.n} mm nozzle, {presetLabel(setup.filament)}</small>{setup.brand.id === 'BBL' ? <button className="btn primary" onClick={() => { onClose(); setTab('design'); }}>Go to Export</button> : <button className="btn primary" onClick={onClose}>Done</button>}</footer>
+  <ol className="modal-body steps">{guideSteps(setup).map((s, i) => <li key={s.title}><span className="step-no">{i + 1}</span><div><strong>{s.title}</strong><p>{s.text}</p></div></li>)}</ol>
+  <footer className="modal-foot"><small>{setup.nozzle.n} mm nozzle, {presetLabel(setup.filament)}</small><button className="btn primary" onClick={onClose}>Done</button></footer>
  </Modal>;
 }

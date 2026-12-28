@@ -6,7 +6,7 @@ import { useAppState } from '../appState';
 import { buildLevels } from '../geometry';
 import { parseProject } from '../project';
 import { StatusbarSlot, TopbarSlot, useShell, useViewActive } from '../shell';
-import { download } from '../design/DesignView';
+import { download } from '../download';
 import Viewport from '../Viewport';
 import GcodePreview from '../slicing/GcodePreview';
 import { loadGcodeModel } from '../slicing/loader';
@@ -38,7 +38,7 @@ function Toolpaths({ id }: { id: string }) {
   }, e => { if (live) setError(e.message); });
   return () => { live = false; };
  }, [id]);
- return model ? <GcodePreview compact theme={theme} model={model} bed={model.bed} /> : <p className="lib-center">{error || 'Reading toolpaths…'}</p>;
+ return model ? <GcodePreview theme={theme} model={model} bed={model.bed} /> : <p className="lib-center">{error || 'Reading toolpaths…'}</p>;
 }
 
 function Reprint({ file }: { file: Artifact }) {

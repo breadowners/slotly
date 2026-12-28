@@ -58,10 +58,10 @@ export function validate(s: Settings, printer: Printer = defaultPrinter): string
   const tileLimit = maxTileFor(printer), heightLimit = Math.min(s.drawerHeight - 1, printer.height);
   if (s.width - 2 * s.clearance < 20 || s.length - 2 * s.clearance < 20) errors.push('Allow at least 20 mm of usable space in each direction after edge clearance.');
   if (s.drawerHeight < 6) errors.push('Drawer height must be at least 6 mm.');
-  if (s.height < 5) errors.push('Organizer height must be at least 5 mm.');
+  if (s.height < 5) errors.push('Trays must be at least 5 mm high.');
   else if (s.height > heightLimit) errors.push(printer.height < s.drawerHeight - 1
-    ? `Organizer height is limited by your ${printer.name}'s ${printer.height} mm build height. Your drawer would allow ${mmText(s.drawerHeight - 1)} mm.`
-    : `Organizer height must fit your drawer (≤ ${mmText(s.drawerHeight - 1)} mm) and your ${printer.name}'s ${printer.height} mm build height.`);
+    ? `The trays are too high. They are limited by your ${printer.name}'s ${printer.height} mm build height; your drawer would allow ${mmText(s.drawerHeight - 1)} mm.`
+    : `The trays are too high. At most ${mmText(s.drawerHeight - 1)} mm fits in your drawer.`);
   if (s.wall < 0.8) errors.push('Walls need at least 0.8 mm (two perimeters).');
   if (s.base < 0.6 || s.base >= s.height) errors.push('Base thickness must be at least 0.6 mm and below the organizer height.');
   if (s.bottomless !== undefined && typeof s.bottomless !== 'boolean') errors.push('Invalid bottomless setting.');

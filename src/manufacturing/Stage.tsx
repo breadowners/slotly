@@ -148,7 +148,7 @@ export default function Stage({ children }: { children?: React.ReactNode }) {
    {cam ? <CameraFeed key={cam.uid ?? cam.name} cam={cam} label={cam.name} />
     : <figure className="cam-frame cam-empty"><div className="cam-note"><span>{f.webcams === null ? 'Loading webcams…' : f.webcamError ? 'Webcams unavailable' : 'No webcam configured in Moonraker'}</span></div><JobOverlay /><figcaption className="cam-bar"><span className="fig-caption cam-caption"><b>Fig. 01</b> — No camera</span></figcaption></figure>}
    {cams.length > 1 && <div className="cam-pick seg-control" role="group" aria-label="Webcam">{cams.map((c, i) => <button key={c.uid ?? c.name} aria-pressed={c === cam} onClick={() => setCamIndex(i)}>{c.name}</button>)}</div>}
-   <TitleBlock sheet={3} cells={[{ label: 'Klipper', value: p.conn === 'connected' ? p.klippy : p.conn, tone: p.klippy === 'shutdown' || p.klippy === 'error' ? 'error' : undefined }, { label: 'Link', value: p.transport === 'websocket' ? 'WS' : p.transport ? 'HTTP' : '—', hide: 'sm' }]} footer={{ label: 'Host', value: p.printer?.hostname || p.url.replace(/^https?:\/\//, ''), hide: 'sm' }} />
+   <TitleBlock cells={[{ label: 'Klipper', value: p.conn === 'connected' ? p.klippy : p.conn, tone: p.klippy === 'shutdown' || p.klippy === 'error' ? 'error' : undefined }, { label: 'Link', value: p.transport === 'websocket' ? 'WS' : p.transport ? 'HTTP' : '—', hide: 'sm' }]} footer={{ label: 'Host', value: p.printer?.hostname || p.url.replace(/^https?:\/\//, ''), hide: 'sm' }} />
   </div>
 
   <section className="job-strip" aria-label="Current job" data-state={state ?? 'none'}>

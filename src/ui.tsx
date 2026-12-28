@@ -1,8 +1,7 @@
-import { PUBLIC } from './site';
 import React, { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
 import { dividerFractions, type Layout, type Settings, type Tile } from './geometry';
 import type { Printer } from './printers';
-import { revLetter, useAppState } from './appState';
+import { useAppState } from './appState';
 import { graduations } from './rulers';
 
 export const mm = (n: number) => Number(n.toFixed(1));
@@ -29,11 +28,11 @@ function useScrub(value: number, onChange: (n: number) => void, step: number, mi
  };
 }
 
-type FieldProps = { label: string; value: number; onChange: (n: number) => void; min: number; max?: number; step?: number; unit?: string; hint?: string };
-function FieldRow({ id, label, value, onChange, min, max, step = 1, unit = 'mm', hint, inputMax }: FieldProps & { id: string; inputMax?: number }) {
+type FieldProps = { label: string; value: number; onChange: (n: number) => void; min: number; max?: number; step?: number; unit?: string; hint?: string; /** Said next to the label, for words that people read in different ways. */ note?: string };
+function FieldRow({ id, label, value, onChange, min, max, step = 1, unit = 'mm', hint, note, inputMax }: FieldProps & { id: string; inputMax?: number }) {
  const scrub = useScrub(value, onChange, step, min, max);
  return <div className="field">
-  <label htmlFor={id} className="field-label" title={`${hint ? hint + ' · ' : ''}Drag to adjust · Shift ×10`} {...scrub}>{label}</label>
+  <label htmlFor={id} className="field-label" title={`${hint ? hint + ' · ' : ''}Drag to adjust · Shift ×10`} {...scrub}>{label}{note && <small>{note}</small>}</label>
   <div className="num-input"><input id={id} aria-label={label} type="number" inputMode="decimal" value={Number.isFinite(value) ? value : ''} min={min} max={inputMax} step={step} onChange={e => onChange(e.target.value === '' ? NaN : Number(e.target.value))} /><span>{unit}</span></div>
  </div>;
 }
@@ -55,14 +54,14 @@ export function Range({ label, value, min, max, step = 0.1, onChange, valueText 
  * unbounded. With span, the slider covers min..span (a practical range inside a far larger max) and expands, never
  * shrinking, to twice any larger typed value, up to max; typing still reaches max.
  */
-export function DimField({ label, value, onChange, min, max, grow = false, span, step = 0.1, unit = 'mm', hint, children }: FieldProps & { max: number; grow?: boolean; span?: number; children?: ReactNode }) {
+export function DimField({ label, value, onChange, min, max, grow = false, span, step = 0.1, unit = 'mm', hint, note, children }: FieldProps & { max: number; grow?: boolean; span?: number; children?: ReactNode }) {
  const id = useId(), [range, setRange] = useState(0);
  useEffect(() => { if (grow && Number.isFinite(value) && value > Math.max(max, range)) setRange(Math.ceil(value * 2 / 100) * 100); }, [grow, value, max, range]);
  useEffect(() => { if (span !== undefined && Number.isFinite(value) && value > Math.max(span, range)) setRange(value * 2); }, [span, value, range]);
  const limit = Number.isFinite(max) ? Math.max(min, max, grow ? range : 0) : min, slider = span === undefined ? limit : Math.min(limit, Math.max(span, range));
  const sliderValue = Number.isFinite(value) ? clamp(value, min, slider) : min;
  return <div className="dim-field">
-  <FieldRow id={id} label={label} value={value} onChange={onChange} min={min} max={grow ? undefined : limit} step={step} unit={unit} hint={hint} inputMax={grow ? undefined : limit} />
+  <FieldRow id={id} label={label} value={value} onChange={onChange} min={min} max={grow ? undefined : limit} step={step} unit={unit} hint={hint} note={note} inputMax={grow ? undefined : limit} />
   <Range label={`${label} slider`} step={unit === '°' || step < 0.1 ? step : undefined} valueText={`${sliderValue} ${unit === '°' ? 'degrees' : 'millimeters'}`} value={sliderValue} min={min} max={slider} onChange={onChange} />
   {children}
  </div>;
@@ -173,25 +172,16 @@ export const Glyph = ({ className = 'glyph' }: { className?: string }) => <svg c
 
 export type TitleCell = { label: string; value: ReactNode; span?: 2 | 3; /** Dropped on smaller screens. */ hide?: 'md' | 'sm'; tone?: 'signal' | 'error'; title?: string };
 /**
- * Engineering title block for the bottom-right corner of a workspace's main view: PROJECT (editable) · DWG No. on top,
- * the workspace's own cells in between, REV (advances with each undo step) and DATE.
+ * Engineering title block for the bottom-right corner of a workspace's main view: the drawer's name, the workspace's own
+ * cells, and the date.
  */
 /** Today in local time (YYYY-MM-DD); toISOString would give the UTC date, a day off around midnight. */
 export const localDate = (d = new Date()) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
-/** The project's name, editable in place. */
-export function ProjectCell({ span = 3 }: { span?: 2 | 3 }) {
- const { projectName, setProjectName } = useAppState(), [draft, setDraft] = useState<string | null>(null);
- const commit = () => { if (draft !== null) setProjectName(draft.trim() || 'Untitled'); setDraft(null); };
- return <label className="tb-cell" data-span={span} data-k="project"><span>Project</span><input aria-label="Project name" value={draft ?? projectName} maxLength={40} spellCheck={false} onChange={e => setDraft(e.target.value)} onBlur={commit} onKeyDown={e => { if (e.key === 'Enter') (e.target as HTMLInputElement).blur(); if (e.key === 'Escape') { setDraft(null); (e.target as HTMLInputElement).blur(); } }} /></label>;
-}
-export function TitleBlock({ sheet, cells, footer, caption }: { sheet: number; cells: TitleCell[]; /** Wide cell beside DATE on the last row. */ footer: TitleCell; /** Figure caption, set on its own line right above the block. */ caption?: ReactNode }) {
- const { drawingNo, revision } = useAppState();
- const all: TitleCell[] = [...cells, { label: 'Rev', value: revLetter(revision), hide: 'sm', title: `${revision} recorded edit${revision === 1 ? '' : 's'} in this session's history` }, { ...footer, span: 3 }, { label: 'Date', value: localDate(), hide: 'sm' }];
+export function TitleBlock({ cells, footer, caption }: { cells: TitleCell[]; /** Wide cell beside the date on the last row. */ footer: TitleCell; /** Figure caption, set on its own line right above the block. */ caption?: ReactNode }) {
+ const { projectName } = useAppState();
+ const all: TitleCell[] = [{ label: 'Drawer', value: projectName, span: cells.length > 1 ? 2 : 3 }, ...cells, { ...footer, span: 3 }, { label: 'Date', value: localDate(), hide: 'sm' }];
  return <div className="title-block mono" role="group" aria-label="Drawing title block">
   {caption && <div className="fig-caption tb-caption" aria-live="polite">{caption}</div>}
-  <ProjectCell />
-  <div className="tb-cell" data-k="dwg" title="Drawing number: changes with the design"><span>Dwg No.</span><b>{drawingNo}</b></div>
-  <div className="tb-cell" data-k="sheet" data-hide="sm"><span>Sheet</span><b>{sheet} / {PUBLIC ? 2 : 3}</b></div>
   {all.map(c => <div key={c.label} className="tb-cell" data-k={c.label === footer.label ? 'footer' : c.label.toLowerCase()} data-span={c.span} data-hide={c.hide} title={c.title}><span>{c.label}</span><b data-tone={c.tone}>{c.value}</b></div>)}
  </div>;
 }

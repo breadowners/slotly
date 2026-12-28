@@ -2,7 +2,7 @@
  * Joint Fit Test modal: configure, preview, slice, export, and calibrate tolerances for
  * wall joints, merged-seam floor dovetails + wall laps, and multi-level stacking rod sockets.
  */
-import React, { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useAppState } from './appState';
 import { useShell } from './shell';
 import { configHash, effectiveStatus, useJobs } from './jobs';
@@ -14,12 +14,12 @@ import { engineStore, gcodeUrl, openInPrusaSlicer, slicerStatus } from './slicin
 import { sliceRunner, useSliceRunner } from './slicing/runner';
 import { formatDuration, formatGrams } from './slicing/settings';
 import { NumField, fmt } from './ui';
-import { download } from './design/DesignView';
+import { download } from './download';
 
 const MODES: { id: SweepMode; label: string }[] = [
-  { id: 'single', label: 'Current (1)' },
-  { id: 'sweep3', label: '3-step' },
-  { id: 'sweep5', label: '5-step' },
+  { id: 'single', label: 'Only 1' },
+  { id: 'sweep3', label: '3 sockets' },
+  { id: 'sweep5', label: '5 sockets' },
 ];
 
 const STEPS = [0.05, 0.1];
@@ -29,7 +29,7 @@ export default function JointTestModal() {
     jointTestOpen, setJointTestOpen, jointTestConfig, setJointTestConfig, jointTest, applyTestTolerance, setSliceTarget,
     settings, connection, openJoint, rodConfig, printer, tiles, design, theme, notify, invalid,
   } = useAppState();
-  const { setTab } = useShell();
+  const { tab, setTab } = useShell();
   const jobs = useJobs();
   const run = useSliceRunner();
   const [bridgeReady, setBridgeReady] = useState(() => engineStore.getState().state === 'ready');
@@ -56,7 +56,10 @@ export default function JointTestModal() {
     if (!jointTestOpen || !jointTest.plate) return null;
     const palette = theme === 'graphite' ? PLATE_DARK : PLATE_LIGHT;
     const raw = plateSVG(jointTest.plate, settings, connection, false, printer, palette, false, openJoint);
-    return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(raw)}`;
+    // The pieces are small on a big bed: show the corner they lie in.
+    const parts = jointTest.plate.parts, bed = printer.length, m = 5;
+    const x0 = Math.min(...parts.map(p => p.x)) - m, x1 = Math.max(...parts.map(p => p.x + p.placedWidth)) + m, y0 = Math.min(...parts.map(p => bed - p.y - p.placedLength)) - m, y1 = Math.max(...parts.map(p => bed - p.y)) + m;
+    return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(raw.replace(/viewBox="[^"]*"/, `viewBox="${x0} ${y0} ${x1 - x0} ${y1 - y0}"`).replace(/>\d:(\.\d+)</g, '>0$1<'))}`;
   }, [jointTestOpen, jointTest.plate, settings, connection, printer, theme, openJoint]);
 
   if (!jointTestOpen) return null;
@@ -77,13 +80,13 @@ export default function JointTestModal() {
   const handleDownload3MF = () => {
     if (!jointTest.plate) return;
     download(plate3MF(jointTest.plate, settings, connection, printer, openJoint), 'slotly-joint-fit-test.3mf', 'model/3mf');
-    notify('Joint fit test 3MF downloaded.');
+    notify('Fit test downloaded as 3MF.');
   };
 
   const handleDownloadSTL = () => {
     if (!jointTest.plate) return;
     download(plateSTL(jointTest.plate, settings, connection, openJoint), 'slotly-joint-fit-test.stl', 'model/stl');
-    notify('Joint fit test STL downloaded.');
+    notify('Fit test downloaded as STL.');
   };
 
   const handleOpenPrusa = async () => {
@@ -91,7 +94,7 @@ export default function JointTestModal() {
     setOpening(true);
     try {
       await openInPrusaSlicer(jointTest.plate, design, jobs.config.profileId);
-      notify('Joint fit test opened in PrusaSlicer.');
+      notify('Fit test opened in PrusaSlicer.');
     } catch (e) {
       notify((e as Error).message, 'error');
     } finally {
@@ -120,19 +123,19 @@ export default function JointTestModal() {
   const familyRows: { id: JointFamily; label: string; meta: string; active: boolean }[] = [
     {
       id: 'wall',
-      label: connection.type === 'tongue' ? 'Tray wall tongue' : 'Tray wall dovetail',
+      label: connection.type === 'tongue' ? 'Tongue between trays' : 'Dovetail between trays',
       meta: `${connection.width}×${connection.depth} mm · ±${connection.tolerance.toFixed(2)}`,
       active: jointTest.active.wall,
     },
     {
       id: 'open',
-      label: 'Merged seam joint',
+      label: 'Joint inside a joined tray',
       meta: `${openJoint.floorWidth}×${openJoint.floorDepth} mm${openJoint.wallLock ? ' + wall lap' : ''} · ±${openJoint.tolerance.toFixed(2)}`,
       active: jointTest.active.open,
     },
     {
       id: 'rod',
-      label: 'Stacking rod socket',
+      label: 'Rod between layers',
       meta: `Ø${rodConfig.diameter} mm · ±${rodConfig.tolerance.toFixed(2)}`,
       active: jointTest.active.rod,
     },
@@ -143,180 +146,164 @@ export default function JointTestModal() {
     <div className="modal-backdrop" onClick={() => setJointTestOpen(false)}>
       <section className="modal jt-modal" role="dialog" aria-modal="true" aria-labelledby="jt-title" onClick={e => e.stopPropagation()}>
         <header className="modal-head">
-          <div>
-            <span className="micro">Calibration gauge · {printer.name}</span>
-            <h2 id="jt-title">Joint fit test</h2>
-          </div>
-          <button className="icon-btn" aria-label="Close joint fit test" onClick={() => setJointTestOpen(false)}>×</button>
+          <h2 id="jt-title">Fit test</h2>
+          <button className="icon-btn" aria-label="Close fit test" onClick={() => setJointTestOpen(false)}>×</button>
         </header>
 
         <div className="modal-body jt-body">
-          {/* ── Left column: Configuration & Tactile Calibration Legend ── */}
+          {/* ── Left: what to do; the settings are folded away ── */}
           <div className="jt-col">
-            <div className="jt-section">
-              <div className="readout-head">
-                <span className="micro">Joints on test plate</span>
-                <span className="mono dim">Exact design geometry</span>
-              </div>
-              {!anyActiveInDesign && (
-                <p className="jt-note">Your current design has no joints turned on yet. Toggle any joint below to test-print a sample and calibrate your printer.</p>
-              )}
-              <div className="jt-families">
-                {familyRows.map(row => {
-                  const checked = jointTest.selected[row.id];
-                  return (
-                    <div key={row.id} className="jt-family-row" data-checked={checked || undefined}>
-                      <label className="jt-check">
-                        <input type="checkbox" checked={checked} onChange={e => toggleFamily(row.id, e.target.checked)} />
-                        <span className="jt-family-text">
-                          <span>{row.label}</span>
-                          <small className="mono dim">{row.meta}</small>
-                        </span>
-                      </label>
-                      {row.active && <span className="jt-pill">In design</span>}
-                    </div>
-                  );
-                })}
-              </div>
-              {jointTest.selected.wall && connection.type === 'none' && (
-                <div className="field">
-                  <span className="field-label static">Wall joint style</span>
-                  <div className="seg-control" role="group" aria-label="Test wall joint style">
-                    <button type="button" aria-pressed={jointTestConfig.fallbackWallType === 'dovetail'} onClick={() => setJointTestConfig(c => ({ ...c, fallbackWallType: 'dovetail' }))}>Dovetail</button>
-                    <button type="button" aria-pressed={jointTestConfig.fallbackWallType === 'tongue'} onClick={() => setJointTestConfig(c => ({ ...c, fallbackWallType: 'tongue' }))}>Tongue</button>
-                  </div>
+            <p className="jt-intro">A small print that shows how loose the joints must be on your printer. Print it once, before the trays.</p>
+            <ol className="steps jt-steps">
+              <li>
+                <span className="step-no" aria-hidden="true">1</span>
+                <div>
+                  <strong>Print these pieces</strong>
+                  <p>{testStatus === 'done' && testJob?.stats
+                    ? `${formatDuration(testJob.stats.printTimeSeconds)}, ${formatGrams(testJob.stats.filamentGrams)} of filament.`
+                    : testStatus === 'slicing' ? 'Slicing…' : testStatus === 'queued' ? 'Waiting to be sliced…'
+                    : `They need about ${jointTest.volumeCm3.toFixed(0)} cm³ of filament${savedPct ? `, ${savedPct}% less than the trays` : ''}.`}</p>
                 </div>
-              )}
-            </div>
-
-            <div className="jt-section">
-              <div className="readout-head">
-                <span className="micro">Tolerance sweep</span>
-                <span className="mono dim">{jointTestConfig.mode === 'single' ? '1 pair' : '1 key + notched sockets'}</span>
-              </div>
-              <div className="seg-control full" role="group" aria-label="Sweep mode">
-                {MODES.map(m => (
-                  <button key={m.id} type="button" aria-pressed={jointTestConfig.mode === m.id} onClick={() => setJointTestConfig(c => ({ ...c, mode: m.id }))}>
-                    {m.label}
-                  </button>
-                ))}
-              </div>
-              <div className="jt-params">
-                {jointTestConfig.mode !== 'single' && (
+              </li>
+              <li>
+                <span className="step-no" aria-hidden="true">2</span>
+                <div>
+                  <strong>Push the key into every socket</strong>
+                  <p>{jointTestConfig.mode === 'single' ? 'It should click in and hold.' : <>Small dots on the right side tell the sockets apart: <span className="mono jt-pips">●</span> is the tightest, <span className="mono jt-pips">{pipDots(jointTestConfig.mode === 'sweep5' ? 5 : 3)}</span> the loosest.</>}</p>
+                </div>
+              </li>
+              <li>
+                <span className="step-no" aria-hidden="true">3</span>
+                <div>
+                  <strong>Pick the one that clicks in best</strong>
+                  <p>Slotly then uses this gap for all your trays.</p>
+                  {jointTest.groups.length > 0 && (
+                      <div className="jt-groups">
+                        {jointTest.groups.map(g => (
+                          <div key={g.family} className="jt-group">
+                            {jointTest.groups.length > 1 && <div className="jt-group-head">
+                              <strong>{familyRows.find(r => r.id === g.family)?.label}</strong>
+                            </div>}
+                            {g.family === 'rod' && <p className="jt-note">Each block has a hole on both sides. Try the rod in the top and in the underside, and pick the block where both fit.</p>}
+                            <ul className="jt-coupons">
+                              {g.coupons.map(cp => {
+                                const isDesignVal = Math.abs(cp.tolerance - g.currentTolerance) < 1e-6 && (g.family !== 'wall' || connection.type !== 'none');
+                                return (
+                                  <li key={cp.partId} className="jt-coupon-row" data-current={isDesignVal || undefined}>
+                                    <span className="jt-pips mono" title={cp.marks ? `${cp.marks} tactile ${cp.marks === 1 ? 'pip' : 'pips'} on the right outer edge` : 'Single test receiver'}>
+                                      {cp.marks > 0 ? pipDots(cp.marks) : '—'}
+                                    </span>
+                                    <span className="jt-tol mono"><b>{cp.tolerance.toFixed(2)}</b><i className="u">mm gap</i></span>
+                                    <button
+                                      type="button"
+                                      className={`btn ${isDesignVal ? 'ghost' : 'secondary'} small jt-apply`}
+                                      disabled={isDesignVal}
+                                      onClick={() => applyTestTolerance(g.family, cp.tolerance)}
+                                    >
+                                      {isDesignVal ? 'In use' : 'This one fits'}
+                                    </button>
+                                  </li>
+                                );
+                              })}
+                            </ul>
+                          </div>
+                        ))}
+                      </div>
+                  )}
+                </div>
+              </li>
+            </ol>
+            <details className="mini-details">
+              <summary><span>Change the test</span></summary>
+              <div className="mini-details-body jt-more">
+              <div className="jt-section">
+                <span className="micro">Joints to test</span>
+                {!anyActiveInDesign && (
+                  <p className="jt-note">Your current design has no joints turned on yet. Turn one on to try it on your printer.</p>
+                )}
+                <div className="jt-families">
+                  {familyRows.map(row => {
+                    const checked = jointTest.selected[row.id];
+                    return (
+                      <div key={row.id} className="jt-family-row" data-checked={checked || undefined}>
+                        <label className="jt-check">
+                          <input type="checkbox" checked={checked} onChange={e => toggleFamily(row.id, e.target.checked)} />
+                          <span className="jt-family-text">
+                            <span>{row.label}</span>
+                            <small className="mono dim">{row.meta}</small>
+                          </span>
+                        </label>
+                        {row.active && <span className="jt-pill">In design</span>}
+                      </div>
+                    );
+                  })}
+                </div>
+                {jointTest.selected.wall && connection.type === 'none' && (
                   <div className="field">
-                    <span className="field-label static">Step</span>
-                    <div className="seg-control" role="group" aria-label="Tolerance step">
-                      {STEPS.map(st => (
-                        <button key={st} type="button" className="mono" aria-pressed={Math.abs(jointTestConfig.step - st) < 1e-6} onClick={() => setJointTestConfig(c => ({ ...c, step: st }))}>
-                          ±{st.toFixed(2)}
-                        </button>
-                      ))}
+                    <span className="field-label static">Wall joint style</span>
+                    <div className="seg-control" role="group" aria-label="Test wall joint style">
+                      <button type="button" aria-pressed={jointTestConfig.fallbackWallType === 'dovetail'} onClick={() => setJointTestConfig(c => ({ ...c, fallbackWallType: 'dovetail' }))}>Dovetail</button>
+                      <button type="button" aria-pressed={jointTestConfig.fallbackWallType === 'tongue'} onClick={() => setJointTestConfig(c => ({ ...c, fallbackWallType: 'tongue' }))}>Tongue</button>
                     </div>
                   </div>
                 )}
-                <div className="jt-height-row">
-                  <NumField
-                    label="Test height"
-                    value={jointTestConfig.fullHeight ? settings.height : jointTest.effectiveHeight}
-                    min={minHeight}
-                    max={settings.height}
-                    step={1}
-                    onChange={n => setJointTestConfig(c => ({ ...c, fullHeight: false, height: Math.max(minHeight, Math.min(settings.height, n)) }))}
-                  />
-                  <label className="check-row jt-full-h">
-                    <input type="checkbox" checked={jointTestConfig.fullHeight} onChange={e => setJointTestConfig(c => ({ ...c, fullHeight: e.target.checked }))} />
-                    <span>Full ({fmt(settings.height)} mm)</span>
-                  </label>
-                </div>
               </div>
-            </div>
 
-            {jointTest.groups.length > 0 && (
               <div className="jt-section">
-                <div className="readout-head">
-                  <span className="micro">Pick best fit after printing</span>
-                  <span className="mono dim">Right-edge pips</span>
-                </div>
-                <div className="jt-groups">
-                  {jointTest.groups.map(g => (
-                    <div key={g.family} className="jt-group">
-                      <div className="jt-group-head">
-                        <strong>{g.title}</strong>
-                        <span className="mono dim">{g.keyLabel}</span>
-                      </div>
-                      {g.family === 'rod' && <p className="jt-note">Each block has a hole on both sides. Try the rod in the top and in the underside, and pick the block where both fit.</p>}
-                      <ul className="jt-coupons">
-                        {g.coupons.map(cp => {
-                          const isDesignVal = Math.abs(cp.tolerance - g.currentTolerance) < 1e-6 && (g.family !== 'wall' || connection.type !== 'none');
-                          return (
-                            <li key={cp.partId} className="jt-coupon-row" data-current={isDesignVal || undefined}>
-                              <span className="jt-pips mono" title={cp.marks ? `${cp.marks} tactile ${cp.marks === 1 ? 'pip' : 'pips'} on the right outer edge` : 'Single test receiver'}>
-                                {cp.marks > 0 ? pipDots(cp.marks) : '—'}
-                              </span>
-                              <span className="jt-tol mono"><b>{cp.tolerance.toFixed(2)}</b><i className="u">mm</i></span>
-                              <span className="jt-tag mono dim">{cp.tag}</span>
-                              <button
-                                type="button"
-                                className={`btn ${isDesignVal ? 'ghost' : 'secondary'} small jt-apply`}
-                                disabled={isDesignVal}
-                                onClick={() => applyTestTolerance(g.family, cp.tolerance)}
-                              >
-                                {isDesignVal ? 'Current' : 'Apply'}
-                              </button>
-                            </li>
-                          );
-                        })}
-                      </ul>
-                    </div>
+                <span className="micro">Sockets to try</span>
+                <div className="seg-control full" role="group" aria-label="Sweep mode">
+                  {MODES.map(m => (
+                    <button key={m.id} type="button" aria-pressed={jointTestConfig.mode === m.id} onClick={() => setJointTestConfig(c => ({ ...c, mode: m.id }))}>
+                      {m.label}
+                    </button>
                   ))}
                 </div>
+                <div className="jt-params">
+                  {jointTestConfig.mode !== 'single' && (
+                    <div className="field">
+                      <span className="field-label static">Difference between them</span>
+                      <div className="seg-control" role="group" aria-label="Tolerance step">
+                        {STEPS.map(st => (
+                          <button key={st} type="button" className="mono" aria-pressed={Math.abs(jointTestConfig.step - st) < 1e-6} onClick={() => setJointTestConfig(c => ({ ...c, step: st }))}>
+                            ±{st.toFixed(2)}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                  <div className="jt-height-row">
+                    <NumField
+                      label="Height of the pieces"
+                      value={jointTestConfig.fullHeight ? settings.height : jointTest.effectiveHeight}
+                      min={minHeight}
+                      max={settings.height}
+                      step={1}
+                      onChange={n => setJointTestConfig(c => ({ ...c, fullHeight: false, height: Math.max(minHeight, Math.min(settings.height, n)) }))}
+                    />
+                    <label className="check-row jt-full-h">
+                      <input type="checkbox" checked={jointTestConfig.fullHeight} onChange={e => setJointTestConfig(c => ({ ...c, fullHeight: e.target.checked }))} />
+                      <span>Full ({fmt(settings.height)} mm)</span>
+                    </label>
+                  </div>
+                </div>
               </div>
-            )}
+              </div>
+            </details>
           </div>
 
-          {/* ── Right column: Actual-Mesh Bed Preview & Slice Status ── */}
+          {/* ── Right: the pieces on the bed ── */}
           <div className="jt-col jt-preview-col">
-            <div className="readout-head">
-              <span className="micro">Test plate preview</span>
-              <span className="mono dim">{printer.width} × {printer.length} mm bed</span>
-            </div>
             {svgPreview ? (
               <figure className="jt-plate-figure">
-                <img src={svgPreview} alt="Joint fit test bed layout" />
+                <img src={svgPreview} alt="The test pieces on the print bed" />
               </figure>
             ) : (
               <div className="jt-empty-preview">
-                <span>Select at least one joint above to generate test coupons.</span>
+                <span>Choose a joint under “Change the test”.</span>
               </div>
             )}
 
-            {jointTest.plate && (
-              <dl className="jt-stats">
-                <div>
-                  <dt>Footprint</dt>
-                  <dd className="mono">{fmt(jointTest.footprint.width)} × {fmt(jointTest.footprint.length)} × {fmt(jointTest.footprint.height)}<i className="u">mm</i></dd>
-                </div>
-                <div>
-                  <dt>Pieces</dt>
-                  <dd className="mono">{jointTest.plate.parts.length} parts</dd>
-                </div>
-                <div>
-                  <dt>Volume</dt>
-                  <dd className="mono">{jointTest.volumeCm3.toFixed(1)}<i className="u">cm³</i>{savedPct !== null && savedPct > 0 ? <small className="jt-save">−{savedPct}%</small> : null}</dd>
-                </div>
-                <div>
-                  <dt>Slice estimate</dt>
-                  <dd className="mono">
-                    {testStatus === 'done' && testJob?.stats
-                      ? `${testJob.version ? `v${testJob.version} · ` : ''}${formatDuration(testJob.stats.printTimeSeconds)} · ${formatGrams(testJob.stats.filamentGrams)}`
-                      : testStatus === 'slicing' ? 'Slicing…'
-                      : testStatus === 'queued' ? 'Queued…'
-                      : testStatus === 'stale' ? 'Out of date'
-                      : 'Not sliced'}
-                  </dd>
-                </div>
-              </dl>
-            )}
+            {jointTest.plate && <p className="jt-tip">{jointTest.plate.parts.length} pieces, {fmt(jointTest.footprint.width)} × {fmt(jointTest.footprint.length)} mm, on the bed of your {printer.name}</p>}
 
             {jointTest.errors.length > 0 && (
               <div className="info-line error" role="alert">
@@ -331,10 +318,6 @@ export default function JointTestModal() {
                 <span>{testJob.error}</span>
               </div>
             )}
-
-            <p className="jt-tip">
-              Coupons print base-down using your exact wall, base, and joint dimensions. Count the tactile pips on the right outer wall of each socket (<span className="mono">●</span> tightest → <span className="mono">{pipDots(jointTestConfig.mode === 'sweep5' ? 5 : 3)}</span> loosest), then click <b>Apply</b> on the best-fitting one.
-            </p>
           </div>
         </div>
 
@@ -352,7 +335,7 @@ export default function JointTestModal() {
             )}
           </div>
           <div className="jt-foot-right">
-            {bridgeReady && (
+            {PUBLIC && tab === 'slicing' ? <button type="button" className="btn primary small" onClick={() => setJointTestOpen(false)}>Got it</button> : bridgeReady && (
               <button
                 type="button"
                 className={`btn ${testStatus === 'done' ? 'secondary' : 'primary'} small`}
@@ -360,7 +343,7 @@ export default function JointTestModal() {
                 onClick={PUBLIC ? handleViewGcode : handleSlice}
               >
                 {isBusy && <i className="busy" />}
-                {PUBLIC ? 'Open in Slice' : isBusy ? 'Slicing…' : testStatus === 'done' || testStatus === 'stale' ? 'Re-slice test' : 'Slice fit test'}
+                {PUBLIC ? 'Go to Print' : isBusy ? 'Slicing…' : testStatus === 'done' || testStatus === 'stale' ? 'Slice again' : 'Slice the fit test'}
               </button>
             )}
             {testStatus === 'done' && testJob?.jobId && !PUBLIC && (

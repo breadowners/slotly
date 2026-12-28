@@ -62,6 +62,8 @@ export function createDesigns(box: () => Box | null) {
   copy(id: string, to: string, now = Date.now()) { const d = read(id); return !!d && write(to, `${d.name.slice(0, NAME - 5)} copy`, now, JSON.parse(d.text)); },
   remove(id: string) { known.delete(id); try { box()?.removeItem(PREFIX + id); } catch { /* nothing kept */ } changed(); },
   has: (id: string) => { try { return !!box()?.getItem(PREFIX + id); } catch { return false; } },
+  /** Whether anything is saved in this browser. */
+  any: () => { try { const b = box(); for (let i = 0; b && i < b.length; i++) if (b.key(i)?.startsWith(PREFIX)) return true; } catch { /* nothing kept */ } return false; },
   /** "Drawer 04" after "Drawer 03". */
   nextName: () => `Drawer ${String(Math.max(0, ...list().map(d => Number(d.name.match(/^Drawer (\d{1,4})$/)?.[1] ?? 0))) + 1).padStart(2, '0')}`,
   failed: () => failed,

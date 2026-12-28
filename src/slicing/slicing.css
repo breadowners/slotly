@@ -1,6 +1,6 @@
 /* ==========================================================================
    Slicing workspace (sheet 02). Uses the tokens in ../styles.css (paper default, [data-theme="graphite"]).
-   Sections: feature palette · empty state · top bar · inspector · overrides · G-code preview · plates · responsive
+   Sections: feature palette · empty state · inspector · overrides · G-code preview · plates · responsive
    ========================================================================== */
 
 /* ---------- G-code feature palette (system colors, no rainbow) ---------- */
@@ -29,9 +29,6 @@
 .slicing-steps li { display: flex; gap: 14px; padding: 9px 12px; border-bottom: 1px solid var(--rule); font-size: 11.5px; color: var(--ink-soft); line-height: 1.55; }
 .slicing-steps li:last-child { border-bottom: 0; }
 .slicing-steps li > .mono:first-child { color: var(--ink-faint); font-size: 14px; font-weight: 300; line-height: 1.2; font-stretch: var(--wide); }
-
-/* ---------- Top bar ---------- */
-.engine-pill { display: inline-flex; align-items: center; gap: 8px; height: 24px; padding: 0 10px; border: 1px solid var(--rule-strong); font-size: 11.5px; color: var(--ink-soft); white-space: nowrap; }
 
 /* ---------- Inspector ---------- */
 .slicing-inspector .section { gap: 8px; }
@@ -103,14 +100,16 @@ button.gc-row[aria-pressed="false"] .gc-swatch { opacity: .25; }
 .gc-share { font-size: 11.5px; color: var(--ink-soft); font-stretch: var(--wide); }
 .gc-on { font-size: 11.5px; font-weight: 500; }
 button.gc-row[aria-pressed="true"] .gc-on { background: var(--ink); color: var(--paper); line-height: 14px; }
-.gcode-viewport .vp-zoom { position: absolute; right: 16px; top: calc(var(--strip-h) + 18px); z-index: 4; height: 28px; background: var(--paper); border: 1px solid var(--ink); }
+.gcode-viewport .vp-toolbar .vp-group + .vp-group { margin-left: 0; }
+.gcode-viewport .vp-zoom { margin-left: auto; }
+.gc-caption { position: absolute; right: 18px; bottom: 16px; z-index: 4; }
 /* Figure caption, under the drawing */
 .fig-caption { min-width: 0; max-width: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 11.5px; line-height: 16px; color: var(--ink-soft); }
 .fig-caption b { font-weight: 400; color: var(--ink); }
 .fig-caption > span + span::before { content: " · "; white-space: pre; }
 
 /* Vertical layer range slider: a hairline scale with ticks, square handles */
-.layer-slider { position: absolute; right: 16px; top: 132px; bottom: 186px; z-index: 4; width: 30px; display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 6px 0; background: var(--paper); border: 1px solid var(--ink); }
+.layer-slider { position: absolute; right: 16px; top: 52px; bottom: 52px; z-index: 4; width: 30px; display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 6px 0; background: var(--paper); border: 1px solid var(--ink); }
 .ls-label { font-size: 11.5px; color: var(--ink); font-stretch: var(--wide); }
 .ls-label.dim { color: var(--ink-faint); }
 .ls-track { position: relative; flex: 1; width: 100%; margin: 6px 0; cursor: pointer; touch-action: none;
@@ -143,10 +142,10 @@ button.gc-row[aria-pressed="true"] .gc-on { background: var(--ink); color: var(-
 .stage-issue .btn { flex: none; margin-left: 4px; }
 
 /* ---------- Plates panel ---------- */
-.slice-summary { display: grid; grid-template-columns: 1fr 1.2fr .8fr; gap: 1px; flex: none; border-bottom: 1px solid var(--rule); background: var(--rule); }
+.slice-summary { display: grid; grid-template-columns: 1fr 1fr; gap: 1px; flex: none; border-bottom: 1px solid var(--rule); background: var(--rule); }
 .slice-summary > div { display: grid; align-content: start; gap: 4px; padding: 10px 12px 12px; background: var(--paper); min-width: 0; overflow: hidden; container-type: inline-size; }
 .slice-summary > div:first-child { padding-left: 16px; }
-.slice-summary b { font-weight: 300; font-size: clamp(15px, 21cqi, 24px); line-height: 1.1; letter-spacing: -.02em; white-space: nowrap; font-stretch: var(--wide); }
+.slice-summary b { font-weight: 300; font-size: 22px; line-height: 1.1; letter-spacing: -.02em; white-space: nowrap; font-stretch: var(--wide); }
 .slice-summary b i, .slice-summary b .u { font-style: normal; color: var(--ink-faint); font-size: 12px; font-weight: 400; margin: 0 .35em 0 .15em; }
 .slice-summary b .u:last-child { margin-right: 0; }
 .slice-summary small { font-size: 11.5px; color: var(--ink-soft); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-stretch: var(--wide); }
@@ -160,7 +159,7 @@ button.gc-row[aria-pressed="true"] .gc-on { background: var(--ink); color: var(-
 .pr-thumb { width: 44px; height: 44px; padding: 2px; background: var(--paper); border: 1px solid var(--ink); object-fit: contain; }
 .pr-title { display: grid; gap: 3px; min-width: 0; }
 .pr-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; }
-.pr-title b { font-weight: 500; font-size: 12px; white-space: nowrap; }
+.pr-title b { font-weight: 500; font-size: 13px; white-space: nowrap; }
 .pr-title small { font-size: 11.5px; color: var(--ink-soft); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-stretch: var(--wide); }
 .pr-chip { flex: none; display: inline-flex; align-items: center; gap: 5px; height: 18px; padding: 0 5px; font-size: 11.5px; white-space: nowrap; color: var(--ink-soft); border: 1px solid var(--rule-strong); font-stretch: var(--wide); }
 .pr-chip .busy { width: 5px; height: 5px; }
@@ -175,7 +174,11 @@ button.gc-row[aria-pressed="true"] .gc-on { background: var(--ink); color: var(-
 .pr-act[aria-pressed="true"] { background: var(--paper-3); }
 .pr-act:disabled { color: var(--ink-faint); }
 .plates-foot { flex: none; display: grid; gap: 6px; padding: 12px 16px; border-top: 1px solid var(--ink); }
-.plates-foot .btn { height: 32px; }
+.plates-foot .btn { height: 36px; font-size: 14px; }
+.plates-foot .other-slicer { justify-self: center; margin-top: 2px; }
+.pr-title small.wrap { white-space: normal; line-height: 1.4; }
+.sl-plate > .pr-main:last-child { padding-bottom: 10px; }
+.sl-more > .section { border-top: 1px solid var(--rule); border-bottom: 0; }
 
 /* ---------- Responsive ---------- */
 @media (max-width: 1279px) {
@@ -186,10 +189,8 @@ button.gc-row[aria-pressed="true"] .gc-on { background: var(--ink); color: var(-
   .slicing-view .modules { order: 2; border-bottom: 1px solid var(--ink); }
   .slicing-view .inspector { order: 3; border-bottom: 0; }
   .sl-plate-list { overflow: visible; max-height: none; }
-  .engine-pill { display: none; }
 }
 @media (max-width: 640px) {
-  .gcode-viewport .vp-zoom { top: 48px; right: 12px; }
   .layer-slider { top: 88px; bottom: 176px; right: 12px; }
   .gc-legend { top: 48px; left: 12px; width: 196px; }
   .gcode-viewport .vp-axes { display: none; }

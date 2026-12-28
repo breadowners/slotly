@@ -16,8 +16,8 @@ function box(limit = Infinity) {
 test('the untouched starting drawer is not listed, whatever the printer; any change or name of its own is', () => {
  const d = createDesigns(() => b), b = box();
  assert.ok(isBlank(drawer())); assert.ok(isBlank(drawer(undefined, { printer: PRINTERS.find(p => p.id === 'prusamini')!, settings: { ...defaults, maxTile: 170 } })));
- d.keep('a', 'Drawer 01', drawer()); assert.equal(d.list().length, 0); assert.equal(d.nextName(), 'Drawer 01');
- d.keep('a', 'Drawer 01', drawer(300), 10); assert.deepEqual(d.list().map(x => [x.id, x.name, x.updated, x.project!.settings.width]), [['a', 'Drawer 01', 10, 300]]);
+ d.keep('a', 'Drawer 01', drawer()); assert.equal(d.list().length, 0); assert.ok(!d.any(), 'a first visit'); assert.equal(d.nextName(), 'Drawer 01');
+ d.keep('a', 'Drawer 01', drawer(300), 10); assert.ok(d.any()); assert.deepEqual(d.list().map(x => [x.id, x.name, x.updated, x.project!.settings.width]), [['a', 'Drawer 01', 10, 300]]);
  d.keep('b', 'Cutlery', drawer(), 20); assert.deepEqual(d.list().map(x => x.id), ['b', 'a']); assert.equal(d.nextName(), 'Drawer 02');
  d.keep('a', 'Drawer 01', drawer(), 30); assert.equal(d.list()[0].project!.settings.width, defaults.width, 'a listed design stays listed when it is changed back');
 });

@@ -71,13 +71,12 @@ try {
   return { page, shot, sliceAll, done: () => ctx.close() };
  };
  type Shoot = Awaited<ReturnType<typeof open>>;
- const toggle = (s: Shoot, name: string) => s.page.locator('.vp-toolbar button', { hasText: name }).click();
  const jobs: [string, string, (s: Shoot) => Promise<void>][] = [
-  ['design-drawer-3d', 'Bedside drawer', s => toggle(s, 'Drawer')],
-  ['bottomless-frame-3d', 'Bedside frame', s => toggle(s, 'Drawer')],
-  ['multilevel-stack-3d', 'Kitchen drawer', async s => { if (await s.page.locator('.strength.weak').count()) throw new Error('The example has trays that would not stay up.'); await toggle(s, 'Drawer'); }],
-  ['nested-plates-2d', 'Bedside frame', async s => { await s.page.locator('.topbar-actions .btn.primary').click(); await s.page.waitForTimeout(900); }],
-  ['joint-fit-test', 'Kitchen drawer', async s => { await s.page.locator('.topbar-actions button', { hasText: 'Test joints' }).click(); await s.page.waitForTimeout(1500); }],
+  ['design-drawer-3d', 'Bedside drawer', async () => undefined],
+  ['bottomless-frame-3d', 'Bedside frame', async () => undefined],
+  ['multilevel-stack-3d', 'Kitchen drawer', async s => { if (await s.page.locator('.strength.weak').count()) throw new Error('The example has trays that would not stay up.'); }],
+  ['nested-plates-2d', 'Bedside frame', async s => { await s.sliceAll(); await s.page.locator('.slicing-view').getByRole('button', { name: 'Top view' }).click(); await s.page.waitForTimeout(900); }],
+  ['joint-fit-test', 'Kitchen drawer', async s => { await s.page.click('#ws-tab-slicing'); await s.page.waitForSelector('#slicer-profile'); await s.page.getByRole('button', { name: 'What it tests' }).click(); await s.page.waitForTimeout(1500); }],
   ['slice-workspace', 'Bedside drawer', s => s.sliceAll()],
   ['print-workspace', 'Bedside drawer', async s => {
    await s.sliceAll(); await s.page.click('#ws-tab-manufacturing'); await s.page.getByRole('button', { name: 'Upload & print', exact: true }).first().click();

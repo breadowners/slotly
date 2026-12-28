@@ -19,6 +19,7 @@ for (const filamentMacros of [false, true]) test(`a planned change ${filamentMac
  t.after(async () => { printerStore.disconnect(); await mock.close(); });
  feeds.start(); spools.start();
  assert.ok(await printerStore.connect(mock.url));
+ await until(() => printerStore.client()?.klippy === 'ready', 'Klipper ready');
  await until(() => spools.getState().book && spools.getState().can, 'spool book');
  assert.deepEqual(spools.getState().can, { macros: filamentMacros, sensor: filamentMacros ? 'filament_switch_sensor runout' : null });
  if (filamentMacros) await until(() => (printerStore.client()!.status['filament_switch_sensor runout'] as { filament_detected: boolean })?.filament_detected === true, 'sensor state');

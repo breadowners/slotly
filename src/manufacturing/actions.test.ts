@@ -39,6 +39,8 @@ test('manufacturing workspace flows against the mock printer', async t => {
  feeds.start();
  assert.ok(await printerStore.connect(mock.url), 'connects');
  assert.equal(printerStore.getState().url, mock.url);
+ // Connected comes a moment before Klipper reports ready; every write below needs the second.
+ await until(() => printerStore.client()?.klippy, k => k === 'ready', 5000, 'Klipper ready');
 
  await t.test('feeds load lists, webcams and the temperature history', async () => {
   await feed(s => s.webcams, w => !!w?.length, 'webcams');

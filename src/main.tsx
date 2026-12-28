@@ -3,7 +3,7 @@ import { createRoot } from 'react-dom/client';
 // Base styles first: the workspace stylesheets (imported by the views) cascade after them.
 import './styles.css';
 import { AppStateProvider, useAppState } from './appState';
-import { ShellProvider, TABS, ViewProvider, useTabRoute, type TabHint, type TabId, type LibraryTarget } from './shell';
+import { ShellProvider, TABS, TAB_TITLES, ViewProvider, useTabRoute, type TabHint, type TabId, type LibraryTarget } from './shell';
 import DesignView from './design/DesignView';
 import SlicingView from './slicing/SlicingView';
 import ManufacturingView from './manufacturing/ManufacturingView';
@@ -15,24 +15,27 @@ import LibraryView from './library/LibraryView';
 import JointTestModal from './JointTestModal';
 import { PUBLIC } from './site';
 import About from './About';
-import { KeepDesign } from './designs/MyDesigns';
-import { Welcome } from './slicing/browser/ui';
+import DocBar from './DocBar';
+import Guide from './Guide';
+import MyDesigns, { KeepDesign } from './designs/MyDesigns';
 
-const META: Record<TabId, { label: string; View: () => React.ReactNode }> = {
- design: { label: 'Design', View: DesignView },
- slicing: { label: 'Slice', View: SlicingView },
- manufacturing: { label: 'Print', View: PUBLIC ? () => null : ManufacturingView },
- library: { label: 'Library', View: PUBLIC ? () => null : LibraryView },
+const VIEWS: Record<TabId, () => React.ReactNode> = {
+ design: DesignView,
+ slicing: SlicingView,
+ manufacturing: PUBLIC ? () => null : ManufacturingView,
+ library: PUBLIC ? MyDesigns : LibraryView,
 };
 
 function useDesignHint(): TabHint {
- const { invalid, errors, tiles } = useAppState();
- return invalid ? { text: 'Error', tone: 'error', title: errors[0] } : { text: `${tiles.length}`, tone: 'ok', title: `${tiles.length} module${tiles.length === 1 ? '' : 's'}, ready` };
+ const { invalid, errors } = useAppState();
+ return invalid ? { text: 'Error', tone: 'error', title: errors[0] } : null;
 }
+/** A mark on a tab means something is going on there, or wrong. All well needs none. */
+const worthShowing = (hint: TabHint) => hint && hint.tone !== 'ok' && hint.tone !== 'idle' ? hint : null;
 
 function App() {
  const { tab, setTab, about, openAbout } = useTabRoute();
- const [libraryTarget, setLibraryTarget] = useState<LibraryTarget>();
+ const [libraryTarget, setLibraryTarget] = useState<LibraryTarget>(), [help, setHelp] = useState(false);
  const { theme, setTheme, toast, toastTone, dismissToast } = useAppState();
  const [topbar, setTopbar] = useState<HTMLElement | null>(null), [status, setStatus] = useState<HTMLElement | null>(null);
  // Views mount when first shown (the 3D ones need their size) and then stay mounted, so their state survives tab switches.
@@ -56,13 +59,15 @@ function App() {
      <span className="brand-by">by Mengxi He</span>
     </a>
     <nav className="workspaces" role="tablist" aria-label="Workspace" onKeyDown={onTabKey}>
-     {TABS.map(id => { const hint = hints[id]; return <button key={id} id={`ws-tab-${id}`} ref={el => { tabRefs.current[id] = el; }} role="tab" aria-selected={!about && tab === id} aria-controls={`ws-panel-${id}`} tabIndex={tab === id ? 0 : -1} className="ws-tab" onClick={() => setTab(id)} title={hint?.title}>
-      <span className="ws-label">{META[id].label}</span>
+     {TABS.map(id => { const hint = worthShowing(hints[id]); return <button key={id} id={`ws-tab-${id}`} ref={el => { tabRefs.current[id] = el; }} role="tab" aria-selected={!about && tab === id} aria-controls={`ws-panel-${id}`} tabIndex={tab === id ? 0 : -1} className="ws-tab" onClick={() => setTab(id)} title={hint?.title}>
+      <span className="ws-label">{TAB_TITLES[id]}</span>
       {hint && <span className="ws-hint" data-tone={hint.tone}><i className="hint-dot" /></span>}
      </button>; })}
     </nav>
+    {!about && tab !== 'library' && <DocBar />}
     <div className="topbar-slot" ref={setTopbar} />
     <div className="topbar-end">
+     <button type="button" className="theme-btn" onClick={() => setHelp(true)}>Help</button>
      <a className="theme-btn" href="#about" aria-current={about ? 'page' : undefined} onClick={e => { e.preventDefault(); openAbout(); }}>About</a>
      <button type="button" className="theme-btn" aria-label={`Switch to ${theme === 'paper' ? 'dark' : 'light'} theme`} title={`Theme: ${theme === 'paper' ? 'Light' : 'Dark'}`} onClick={() => setTheme(theme === 'paper' ? 'graphite' : 'paper')}>
       {theme === 'paper' ? 'Dark' : 'Light'}
@@ -70,7 +75,7 @@ function App() {
     </div>
    </header>
 
-   {TABS.map(id => { const { View } = META[id]; return <section key={id} id={`ws-panel-${id}`} role="tabpanel" aria-labelledby={`ws-tab-${id}`} className={`view ${id}-view`} hidden={about || tab !== id}>
+   {TABS.map(id => { const View = VIEWS[id]; return <section key={id} id={`ws-panel-${id}`} role="tabpanel" aria-labelledby={`ws-tab-${id}`} className={`view ${id}-view`} hidden={about || tab !== id}>
     {visited.has(id) && <ViewProvider value={{ id, active: !about && tab === id }}><View /></ViewProvider>}
    </section>; })}
 
@@ -78,7 +83,8 @@ function App() {
 
    <footer className="statusbar" ref={setStatus} />
    <JointTestModal />
-   {PUBLIC && <><KeepDesign />{!about && <Welcome />}</>}
+   {PUBLIC && <KeepDesign />}
+   {help && <Guide onClose={() => setHelp(false)} />}
    {toast && <div className="toast" role={toastTone === 'error' ? 'alert' : 'status'} data-tone={toastTone}><span>{toast}</span><button aria-label="Dismiss notification" onClick={dismissToast}>×</button></div>}
   </div>
  </ShellProvider>;

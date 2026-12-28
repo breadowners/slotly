@@ -64,7 +64,7 @@ export type EngineHooks = {
  labels: () => Partial<Record<Anchor, HTMLDivElement | null>>; axes: () => SVGSVGElement | null; callouts: () => HTMLElement | null; /** Canvas for the Top view's millimeter rulers. */ rulers?: () => HTMLCanvasElement | null;
  /** Drawing scale at the orbit target, e.g. "1:4.2" in Top view, "NTS" in perspective (called when it changes). */ scale?: (text: string) => void;
 };
-type Anchor = 'width' | 'length' | 'height' | 'bed';
+type Anchor = 'width' | 'length' | 'height' | 'drawer' | 'bed';
 type Plan = SeamPlan | JointSeamPlan | DividerPlan | SpaceDividerPlan | EdgePlan;
 type Drag = { handle: Handle; pointerId: number; grab: number; origin: number; ctx: EditContext; start: number[]; /** Module to select once the drag moves something. */ select?: string; tile?: Tile; space?: MergedSpace; pending?: { x: number; y: number; shiftKey: boolean; altKey: boolean }; last: { x: number; y: number }; plan?: Plan; committed: string; cursor: string };
 type Chip = { text: string; tone: 'ok' | 'error' | 'mark'; at: THREE.Vector3 };
@@ -90,7 +90,7 @@ export class ViewportEngine {
  private detailGap = Infinity; private detailShown = false; private landGap = Infinity; private landShown = false;
  private meshes: THREE.Mesh[] = []; private handles: Handle[] = []; private pickBox = new THREE.BoxGeometry(1, 1, 1); private pickMaterial = new THREE.MeshBasicMaterial();
  private input?: SceneInput; private stageKey = ''; private corners: THREE.Vector3[] = []; private target = new THREE.Vector3(); private radius = 1; private span = 1;
- private anchors: [Anchor, THREE.Vector3][] = []; private chips: Chip[] = []; private chipEls: HTMLDivElement[] = [];
+ private drawerWall = 0; private anchors: [Anchor, THREE.Vector3][] = []; private chips: Chip[] = []; private chipEls: HTMLDivElement[] = [];
  private plateTags: { text: string; selected: boolean; weak: boolean; at: THREE.Vector3 }[] = []; private plateTagEls: HTMLDivElement[] = [];
  private pointer?: { x: number; y: number }; private rulerKey = ''; private auto = true; private frame = 0; private resize: ResizeObserver; private raycaster = new THREE.Raycaster(); private ndc = new THREE.Vector2();
  private hover?: Handle; private hoverPending?: PointerEvent; private drag?: Drag; private down?: { x: number; y: number; handled: boolean }; private lastClick?: { x: number; y: number; at: number; key: string };
@@ -210,7 +210,7 @@ export class ViewportEngine {
   const { settings: s, tiles, printer, showBed, showDrawer = false, exploded, theme, levels = [], isolateLevel = false, activeLevel = 0 } = input, C = this.C = readTokens(theme);
   const { width: w, length: l } = s;
   const dH = Number.isFinite(s.drawerHeight) && s.drawerHeight > 0 ? s.drawerHeight : s.height;
-  const drawerWall = showDrawer ? Math.max(6, Math.min(12, Math.min(w, l) * 0.025)) : 0;
+  const drawerWall = this.drawerWall = showDrawer ? Math.max(6, Math.min(12, Math.min(w, l) * 0.025)) : 0;
   const stackH = levels.length ? totalStackHeight(levels) : s.height;
   const zSpread = exploded && levels.length > 1 ? Math.max(22, stackH * 0.28) : 0;
   const h = isolateLevel && levels[activeLevel] ? levels[activeLevel].baseZ + levels[activeLevel].height : stackH + (levels.length > 1 ? (levels.length - 1) * zSpread : 0);
@@ -289,7 +289,7 @@ export class ViewportEngine {
  }
  /** Overall W, L and H as drawing dimensions in blueprint: extension lines with a gap, arrowheads, figures on the line (HTML labels). */
  private buildDims(stageKey: string) {
-  const { settings: s, dimensions, view, levels = [] } = this.input!, C = this.C, key = `${stageKey}|${dimensions}|${view}`;
+  const { settings: s, dimensions, view, levels = [], showDrawer } = this.input!, C = this.C, key = `${stageKey}|${dimensions}|${view}`;
   if (key === this.dimsKey) return; this.dimsKey = key;
   clear(this.dims); this.anchors = this.anchors.filter(([n]) => n === 'bed');
   if (!dimensions) return;
@@ -308,6 +308,12 @@ export class ViewportEngine {
    const x = w - c, y = c - off * 0.55, face = V(1, -1, 0).normalize();
    seg(V(x, y, 0), V(x, y, H), V(x, c - gap, 0), V(x, y - over, 0), V(x, c - gap, H), V(x, y - over, H)); head(V(x, y, 0), Z.clone().negate(), face); head(V(x, y, H), Z, face);
    this.anchors.push(['height', V(x, y, H / 2)]);
+   // The drawer's own height at its left corner, so it is never mistaken for the height of the trays.
+   if (showDrawer && s.drawerHeight > 0) {
+    const t = this.drawerWall, dx = -t - off * 0.7, D = s.drawerHeight;
+    seg(V(dx, -t, 0), V(dx, -t, D), V(-t - gap, -t, 0), V(dx - over, -t, 0), V(-t - gap, -t, D), V(dx - over, -t, D)); head(V(dx, -t, 0), Z.clone().negate(), face); head(V(dx, -t, D), Z, face);
+    this.anchors.push(['drawer', V(dx, -t, D / 2)]);
+   }
   }
  }
  /** Close enough that the land spans ~1.5 px / the smallest fillet ~3 px: show those tangent lines too. */
@@ -355,6 +361,8 @@ export class ViewportEngine {
    const isSelected = selSet.has(tile.id) && (tile.level ?? 0) === activeLevel && !allSelected, [dx, dy, dz] = offset(tile);
    const mesh = new THREE.Mesh(entry.geometry, weak.includes(tk) ? weakMaterial : isSelected ? pickedMaterial : material); mesh.position.set(tile.x + dx, tile.y + dy, (tile.z ?? 0) + dz);
    mesh.castShadow = true; mesh.receiveShadow = true; mesh.userData.tileId = tile.id; mesh.userData.level = tile.level ?? 0; mesh.userData.tileKey = tk; this.trays.add(mesh); this.meshes.push(mesh);
+   // A second click can come before the next frame: the new tray must be where the pointer looks for it.
+   mesh.updateMatrixWorld();
    const lines = new THREE.LineSegments(entry.edges, isSelected ? pickedEdge : this.hoverKeys.includes(tk) ? hoverEdge : edge); lines.position.copy(mesh.position); lines.userData = { selected: isSelected }; this.trays.add(lines); this.lines.set(tk, lines);
    for (const tier of ['land', 'detail'] as const) if (entry[tier].getAttribute('position').count) { const child = new THREE.LineSegments(entry[tier], lines.material); child.userData.tier = tier; child.visible = tier === 'land' ? this.landShown : this.detailShown; lines.add(child); }
    if (showPlates && tilePlateIndex && tk in tilePlateIndex) {
@@ -861,7 +869,7 @@ export class ViewportEngine {
    const visible = v.z < 1 && (keep || Math.abs(v.x) < 1.1 && Math.abs(v.y) < 1.1); el.style.opacity = visible ? '' : '0'; el.style.pointerEvents = visible ? '' : 'none'; el.style.transform = `translate(${x.toFixed(1)}px,${y.toFixed(1)}px) translate(-50%,-50%)`;
   };
   // The drawer chips step aside while a drag shows its own dimensions.
-  for (const name of ['width', 'length', 'height', 'bed'] as const) { const el = labels[name], at = this.anchors.find(([n]) => n === name)?.[1]; if (!el) continue; if (!at) { el.style.opacity = '0'; el.style.pointerEvents = 'none'; continue; } put(el, at); if (this.drag && name !== 'bed') { el.style.opacity = '0'; el.style.pointerEvents = 'none'; } }
+  for (const name of ['width', 'length', 'height', 'drawer', 'bed'] as const) { const el = labels[name], at = this.anchors.find(([n]) => n === name)?.[1]; if (!el) continue; if (!at) { el.style.opacity = '0'; el.style.pointerEvents = 'none'; continue; } put(el, at); if (this.drag && name !== 'bed') { el.style.opacity = '0'; el.style.pointerEvents = 'none'; } }
   this.dims.visible = !this.drag;
   const layer = this.hooks.callouts();
   if (layer) {

@@ -322,7 +322,7 @@ test('free 3D seam drag past printer bed auto-tiles with floor dovetails and col
  const plan = planZoneSeam(ctx, 'x', 0, rz0.zonesX, 100);
  assert.equal(plan.limit, undefined, 'No bed-limit wall when dragging freely');
  assert.ok(plan.sizes[0] > 250, 'Zone 0 grew freely past 210 mm');
- assert.match(plan.notes?.[0] ?? '', /auto-tiled · 2 pcs/);
+ assert.match(plan.notes?.[0] ?? '', /prints in 2 pieces/);
 
  const sTiled = { ...defaults, zoneWidths: plan.sizes };
  const built = buildLevels(sTiled, {}, defaultConnection, defaultPrinter, [], defaultOpenJoint);

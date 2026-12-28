@@ -15,14 +15,14 @@ test('printer presets have sensible build volumes and derived tile limits',()=>{
  assert.ok(printerErrors(customPrinter(49,200,200)).length);assert.ok(printerErrors(customPrinter(200,NaN,200)).length);assert.deepEqual(printerErrors(customPrinter(2000,1500,900)),[]);
  assert.equal(parsePrinter('prusaxl'),xl);assert.equal(parsePrinter({id:'nope'}),undefined);assert.equal(parsePrinter({id:'custom',width:40,length:300,height:300}),undefined);assert.deepEqual(parsePrinter({id:'custom',width:300,length:300,height:400}),customPrinter(300,300,400));
 });
-test('organizer height is limited by the drawer and by the selected printer only',()=>{
+test('tray height is limited by the drawer and by the selected printer only',()=>{
  const s={...defaults,drawerHeight:400,height:300};
  const ender=validate(s);assert.equal(ender.length,1);assert.match(ender[0],/Ender 3 Pro's 250 mm build height/);assert.match(ender[0],/limited by your/);
  assert.equal(makeTiles(s).length,0);
  assert.deepEqual(validate(s,xl),[]);const tiles=makeTiles(s,{},undefined,xl);assert.ok(tiles.length);
  const plates=planPlates(tiles,s,defaultConnection,xl);assert.ok(plates.every(p=>p.parts.every(x=>x.height===300)));
  assert.throws(()=>planPlates(tiles,s,defaultConnection),/taller than the 250 mm/);
- const drawer=validate({...defaults,drawerHeight:100,height:120});assert.match(drawer[0],/fit your drawer \(≤ 99 mm\)/);
+ const drawer=validate({...defaults,drawerHeight:100,height:120});assert.match(drawer[0],/At most 99 mm fits in your drawer/);
  assert.deepEqual(validate({...defaults,drawerHeight:6,height:5,base:0.6}),[]);assert.ok(validate({...defaults,drawerHeight:1000,height:999},customPrinter(400,400,1000)).length===0);
 });
 test('huge drawers are valid and every module respects the printer tile limit',()=>{

@@ -14,8 +14,8 @@ import React, { createContext, useCallback, useContext, useEffect, useRef, useSt
 import { createPortal } from 'react-dom';
 
 export type TabId = 'design' | 'slicing' | 'manufacturing' | 'library';
-/** The public site has no printer and no library of its own. */
-export const TABS: readonly TabId[] = PUBLIC ? ['design', 'slicing'] : ['design', 'slicing', 'manufacturing', 'library'];
+/** The public site has no printer of its own, and its library is what the visitor's browser keeps: My designs. */
+export const TABS: readonly TabId[] = PUBLIC ? ['design', 'slicing', 'library'] : ['design', 'slicing', 'manufacturing', 'library'];
 export type HintTone = 'idle' | 'ok' | 'busy' | 'warn' | 'error';
 /** Small status shown next to a workspace tab, e.g. "4/6 sliced" or "Printing 42%". Empty text shows just the dot. */
 export type TabHint = { text: string; tone: HintTone; title?: string } | null;
@@ -23,7 +23,8 @@ export type TabHint = { text: string; tone: HintTone; title?: string } | null;
 /** Status-bar dot for a tone: accent for ok/busy, amber for warn, red for error (matching the tab hints), grey when idle. */
 export const statusDotClass = (tone: HintTone) => `status-dot${tone === 'warn' ? ' warn' : tone === 'error' ? ' error' : tone === 'idle' ? ' idle' : ''}`;
 const TAB_KEY = storageKey('slotly-tab');
-const TAB_TITLES: Record<TabId, string> = { design: 'Design', slicing: 'Slicing', manufacturing: 'Manufacturing', library: 'Library' };
+/** What each tab is called: on the bar, and in the window's title. */
+export const TAB_TITLES: Record<TabId, string> = PUBLIC ? { design: 'Design', slicing: 'Print', manufacturing: '', library: 'My designs' } : { design: 'Design', slicing: 'Slice', manufacturing: 'Print', library: 'Library' };
 const isTab = (v: unknown): v is TabId => typeof v === 'string' && (TABS as readonly string[]).includes(v);
 function initialTab(): TabId {
  const hash = typeof location !== 'undefined' ? location.hash.replace(/^#\/?/, '') : '';

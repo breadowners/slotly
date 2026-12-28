@@ -29,12 +29,12 @@ Store-bought drawer trays never match real furniture dimensions. Grid systems ea
 
 | Step | What you do | What Slotly handles automatically |
 | :--- | :--- | :--- |
-| **1. Measure** | Enter inside drawer **Width**, **Length**, **Depth**, and choose your **Printer** (or custom bed size). | Calculates the minimum tile grid that fits your bed with safe margins and automatically orients rectangular beds. |
-| **2. Sculpt in 3D** | Drag dividers, click seams to **merge bays**, press **`+ L2`** for a stacked layer and drag its walls or outer edges to size it on its own. Click a module, or double-click for one wall, divider or floor, then hit **`Delete`**. **`Ctrl/⌘ G`** groups modules. Trays that would not stay up turn red, with a one-click rod fix. | Keeps every geometry watertight with 45° FDM tip bevels, floor dovetails, stepped half-lap wall locks, and support-free rod sockets. |
-| **3. Test the Fit** | Click **Test joints** in the top bar and print the compact 14 mm calibration plate. | Generates labeled tolerance coupons (`-0.05` / `0` / `+0.05 mm`) for only the joint types active in your design. |
-| **4. Nest & Slice** | Click **Export** (3MF / STL / SVG / ZIP) or open the **Slice** workspace. | Packs solid trays with MaxRects and interlocks hollow bottomless frames inside each other's cavities (`0° / 90° / 180° / 270°`, ≥ 6 mm clearance). |
+| **1. Measure** | Enter the inside **Width**, **Length** and **Height** of your drawer, and choose your **Printer** (or custom bed size). | Calculates the minimum tile grid that fits your bed with safe margins and automatically orients rectangular beds. |
+| **2. Sculpt in 3D** | Drag dividers, click seams to **merge bays**, press **More options → Add a layer on top** for a stacked layer and drag its walls or outer edges to size it on its own. Click a module, or double-click for one wall, divider or floor, then hit **`Delete`**. **`Ctrl/⌘ G`** groups modules. Trays that would not stay up turn red, with a one-click rod fix. | Keeps every geometry watertight with 45° FDM tip bevels, floor dovetails, stepped half-lap wall locks, and support-free rod sockets. |
+| **3. Test the Fit** | Slice and print the **Fit test**, the first entry on the **Slice** page, and pick the socket that clicks in best. | Generates labeled tolerance coupons (`-0.05` / `0` / `+0.05 mm`) for only the joint types active in your design. |
+| **4. Nest & Slice** | Press **Next: slice** and slice every plate, or choose **Use another slicer** there to download 3MF, STL and SVG files as a ZIP. | Packs solid trays with MaxRects and interlocks hollow bottomless frames inside each other's cavities (`0° / 90° / 180° / 270°`, ≥ 6 mm clearance). |
 | **5. Print** | Open the **Print** workspace and send versioned plates (`v1`, `v2`, …) to Klipper / Moonraker. | Streams live temperatures, progress, webcam feed, and job queue with confirmation gates on every physical action. |
-| **6. Save & revisit** | Choose **Save** in Design, then open **Library** to revisit a drawer or reprint a plate. | Keeps design revisions, sliced files and print runs together for each drawer. |
+| **6. Save & revisit** | Give the drawer a name in the top bar and choose **Save**, then open **Library** to revisit a drawer or reprint a plate. | Keeps design revisions, sliced files and print runs together for each drawer. |
 
 ---
 
@@ -63,7 +63,7 @@ Store-bought drawer trays never match real furniture dimensions. Grid systems ea
       Click any cell floor or outer perimeter wall in 3D and press <code>Delete</code> (or toggle <strong>Bottomless</strong>) to let the drawer itself serve as the floor and outer walls. Cuts filament by ~35–60% (here <code>473 cm³ → 187 cm³</code>) and shrinks a 6-plate drawer down to 2 plates — while keeping merged bays locked with full-height stepped half-lap wall joints.
     </td>
     <td width="50%" valign="top">
-      <img src="docs/screenshots/nested-plates-2d.png" alt="2D shape-nested print plates in the Export modal" />
+      <img src="docs/screenshots/nested-plates-2d.png" alt="2D shape-nested print plates in the Slice workspace" />
       <br />
       <strong>True 2D Hollow-Shape Nesting</strong><br />
       Instead of wasting bed space on rectangular bounding boxes, Slotly computes the exact 2D wall silhouette of hollow L-shapes, U-shapes, and divider blades and nests them inside each other's open cavities across <code>0° / 90° / 180° / 270°</code> rotations — guaranteeing <strong>≥ 6 mm</strong> part clearance and <code>5 mm</code> bed margins.
@@ -77,10 +77,10 @@ Store-bought drawer trays never match real furniture dimensions. Grid systems ea
       Deep drawers shouldn't waste vertical space. Add full or partial upper shelves (<code>+ L2</code>, <code>+ L3</code>) supported by corner or edge rods with 45° conical blind roofs (zero supports required). Print flat 45°-chord rods right alongside your trays or drop in standard store-bought dowels.
     </td>
     <td width="50%" valign="top">
-      <img src="docs/screenshots/joint-fit-test.png" alt="Joint Fit Test modal with 3-step tolerance sweep" />
+      <img src="docs/screenshots/joint-fit-test.png" alt="Fit test in three steps: print, try, pick" />
       <br />
       <strong>Built-In Joint Fit Test Calibration</strong><br />
-      Every filament and printer holds tolerances slightly differently. Print a single ~14 mm test plate containing 3-step or 5-step clearance coupons for your active joints (wall dovetails, merged seams, rod sockets). Feel the tactile pips on the right edge (<code>•</code> tightest → <code>•••</code> loosest), pick the smoothest fit, and click <strong>Apply</strong>.
+      Every filament and printer holds tolerances slightly differently. Print a single ~14 mm test plate containing 3-step or 5-step clearance coupons for your active joints (wall dovetails, merged seams, rod sockets). Feel the tactile pips on the right edge (<code>•</code> tightest → <code>•••</code> loosest), and press <strong>This one fits</strong> beside the best one.
     </td>
   </tr>
 </table>
@@ -108,7 +108,7 @@ Open **`http://localhost:5173`** in your browser.
 
 > **Prefer a production build?** Run `npm start` to build and serve at **`http://localhost:4173`**.
 
-Both `npm run dev` and `npm start` automatically start the local slicer bridge (`/api/slicer/*`), which only accepts loopback/same-origin requests from your computer. If you host the static build (`dist/`) on any web server, **Design** and **Export (3MF / STL / SVG / ZIP)** continue to work 100% client-side in the browser.
+Both `npm run dev` and `npm start` automatically start the local slicer bridge (`/api/slicer/*`), which only accepts loopback/same-origin requests from your computer. If you host the static build (`dist/`) on any web server, **Design** and the **3MF / STL / SVG download** continue to work 100% client-side in the browser.
 
 ---
 
@@ -145,7 +145,7 @@ Open the **Print** workspace and enter your printer's Moonraker URL (defaults to
 
 #### Reference Hardware Setup (Modified Ender-3 Pro)
 
-> **Using a stock printer (Marlin, Prusa, Bambu Lab, etc.)?** No hardware modifications are required to use Slotly — **Design**, **Joint Fit Test**, **2D Nesting**, **Export (3MF / STL / ZIP)**, and **Local PrusaSlicer CLI Slicing** work with any 3D printer.
+> **Using a stock printer (Marlin, Prusa, Bambu Lab, etc.)?** No hardware modifications are required to use Slotly — **Design**, **Joint Fit Test**, **2D Nesting**, **3MF / STL download**, and **Local PrusaSlicer CLI Slicing** work with any 3D printer.
 
 The wireless **Print** workspace and bundled default slicing profile were built and tested on a **modified Creality Ender-3 Pro** upgraded for Klipper over Wi-Fi:
 
@@ -185,7 +185,7 @@ Paste `http://127.0.0.1:7125` into the **Print** tab to test uploading, slicing,
 
 ## Public website
 
-Live at **[slotly-app.pages.dev](https://slotly-app.pages.dev)**. `npm run site:build` makes this version for everyone in `dist-public/`: **Design** and **Slice** only, as static files. It has no server, no library and no printer connection, so it can be hosted anywhere. Visitors choose their printer from OrcaSlicer's list (399 models), slice in their own browser and download the G-code. **My designs** keeps every drawer they make in that browser (`src/designs/`), and any of them can be saved as a file. Designs and G-code are never uploaded.
+Live at **[slotly-app.pages.dev](https://slotly-app.pages.dev)**. `npm run site:build` makes this version for everyone in `dist-public/`: **Design**, **Print** and **My designs**, as static files. It has no server, no library and no printer connection, so it can be hosted anywhere. Visitors choose their printer from OrcaSlicer's list (399 models), slice in their own browser and download the G-code. **My designs** keeps every drawer they make in that browser (`src/designs/`), and any of them can be saved as a file. Designs and G-code are never uploaded.
 
 ```bash
 npm run site:build     # downloads the pinned slicing engine once (checked against its SHA-256), then builds
@@ -260,13 +260,13 @@ These commands write to the local owner’s library. The first command reads Moo
 
 | Action | How |
 | :--- | :--- |
-| **Select a tile / zone** | Click any module in the 3D viewport or the right-hand Grid map |
+| **Select a tile / zone** | Click any tray in the 3D view or in the plan on the right |
 | **Resize compartments** | Drag divider handles in 3D or Top view (`0.5 mm` / `5 mm` / free snap) |
 | **Delete a single wall, divider, or floor** | Click the specific wall, shared seam, outer wall, or floor in 3D, then press **`Delete`** or **`Backspace`** |
 | **Undo / Redo** | **`Ctrl+Z` / `⌘Z`** and **`Ctrl+Shift+Z` / `⌘Shift+Z`** (or toolbar buttons) |
-| **Inspect inside the drawer** | Toggle **Drawer** in the top viewport bar for a semi-transparent drawer shell |
-| **Jump to a print plate** | Toggle **Plates** in the top viewport bar and click any `P01`, `P02`, … badge |
-| **Check clearance & height** | Toggle **Explode**, **Dims**, or **Bed** in the top viewport bar |
+| **Inspect inside the drawer** | **Show → Drawer** above the 3D view, on from the start |
+| **See which plate a tray is on** | **Show → Plate numbers** |
+| **Check clearance & height** | **Show → Pull apart**, **Sizes** or **Printer bed** |
 
 ### Supported Printers & Physical Limits
 
@@ -274,10 +274,10 @@ These commands write to the local owner’s library. The first command reads Moo
 - **Physical-only guardrails:** organizer height scales up to your printer's Z height (and `1 mm` below inside drawer depth). Physical minimums: `0.8 mm` walls, `0.6 mm` base, `20 mm` modules, `2 mm` compartment openings.
 - **Watertight edge finishes & flare:** contour-lofted outer corner radii, concentric pocket fillets, floor scoop fillets, top chamfers/fillets, 45° anti-elephant's-foot bottom chamfers, and `0–45°` outward wall flare (ideal for EDC entry trays).
 
-### Export Package Contents
+### What You Download
 
-- **Export → Whole organizer (ZIP):** arranged `.3mf` per plate, alternate combined `.stl` per plate, top-view `.svg` bed maps rendered from the exact exported meshes, `plate-manifest.json`, `project.slotly.json` (schema v5; v1–v4 migrate automatically), and `START-HERE.txt`.
-- **Export → Single tray:** binary `.stl` for the currently selected module.
+- **Slice → Use another slicer (ZIP):** arranged `.3mf` per plate, alternate combined `.stl` per plate, top-view `.svg` bed maps rendered from the exact exported meshes, `plate-manifest.json`, `project.slotly.json` (schema v5; v1–v4 migrate automatically), and `START-HERE.txt`.
+- **Design → More for this tray → Download as STL:** binary `.stl` for the selected tray.
 - **Print orientation:** all modules print flat, base-down at `Z = 0` in millimeters — no supports, no rafts, no glue.
 
 ---

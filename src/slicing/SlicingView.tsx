@@ -8,11 +8,11 @@ import { isOwner } from '../session';
 import { PUBLIC } from '../site';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useAppState } from '../appState';
-import { StatusbarSlot, TopbarSlot, statusDotClass, useShell, useViewActive } from '../shell';
+import { StatusbarSlot, statusDotClass, useShell, useViewActive } from '../shell';
 import { configHash, effectiveStatus, jobsStore, slicingSummary, useJobs, type PlateJob, type SliceStatus } from '../jobs';
 import type { PrintPlate } from '../printing';
 import { plateThumb } from '../manufacturing/thumbs';
-import { NumField, Range, Stepper, TitleBlock, pad } from '../ui';
+import { NumField, Range, Stepper, pad } from '../ui';
 import { finishName } from '../finish';
 import { plateOffset } from '../../server/profiles';
 import { BridgeError, FILL_PATTERNS, OVERRIDES, SEAM_POSITIONS, gcodeExists, gcodeUrl, openInPrusaSlicer, profileMismatch, profileTooSmall, slicerStatus, type SlicerStatus } from './api';
@@ -23,15 +23,22 @@ import type { GcodeModel } from './gcode';
 import { FILL_LABELS, LAYER_PRESETS, SEAM_LABELS, baseValues, changedKeys, checkAdvanced, clampOverride, effectiveValue, formatCost, formatDuration, formatGrams, formatMeters, formatMm, normalizeOverride, type BaseValues, type Overrides } from './settings';
 import { ORCA_PATTERNS, ORCA_SEAMS } from './browser/presets';
 import { EngineNote, PresetFields, PrintGuide, PrinterPrompt, saveGcode, usePublicSetup } from './browser/ui';
+import { useDesignActions } from '../design/actions';
 import './slicing.css';
+
+const MORE_KEY = 'slotly-more-settings';
 
 const Section = ({ title, aside, children }: { title: string; aside?: React.ReactNode; children: React.ReactNode }) => <section className="section"><header className="section-head"><h3 className="micro">{title}</h3>{aside}</header>{children}</section>;
 /** Instrument readout: "8h 22m" → 8 H 22 M, numbers in the readout size, units in small faint caps. */
 const Readout = ({ text }: { text: string }) => <>{text.split(/(\d[\d.,]*)/).filter(t => t.trim()).map((t, i) => /\d/.test(t) ? <React.Fragment key={i}>{t}</React.Fragment> : <i key={i} className="u">{t.trim()}</i>)}</>;
 const range = (a: number, b: number) => Array.from({ length: b - a + 1 }, (_, i) => a + i);
+/** What lies on a plate, in the words of the Design page: "Trays 1, 2 · Rod 01". */
+const partList = (parts: PrintPlate['parts']) => {
+ const trays = parts.filter(p => p.kind === 'module').map(p => p.label.replace(/Module 0*/, '')).sort((a, b) => a.localeCompare(b, 'en', { numeric: true })), rest = parts.filter(p => p.kind !== 'module').map(p => p.label);
+ return [...(trays.length ? [`${trays.length === 1 ? 'Tray' : 'Trays'} ${trays.join(', ')}`] : []), ...rest].join(' · ');
+};
 const plateName = (i: number) => `Plate ${pad(i + 1)}`;
 const EXPIRED = `This result is no longer ${PUBLIC ? 'in this browser' : 'on this computer'}. Slice the plate again.`;
-const SLICER = PUBLIC ? 'OrcaSlicer engine' : 'PrusaSlicer';
 /** A sliced plate's G-code: a link to the server's copy, or the file kept in this browser. */
 function GcodeLink({ job, label, children, onError }: { job: PlateJob; label: string; children: React.ReactNode; onError: (message: string) => void }) {
  if (!PUBLIC) return <a className="pr-act" title={`Download ${job.filename}`} aria-label={label} href={gcodeUrl(job.jobId!)} download={job.filename}>{children}</a>;
@@ -84,12 +91,14 @@ function chip(status: SliceStatus, job?: PlateJob): { text: string; tone: string
 }
 
 export default function SlicingView() {
- const { plates, plateHashes: hashes, plateFill, printer, invalid, errors, design, project, projectName, drawerId, revisionId, settings, connection, theme, notify, bed: slotlyBed, tiles, jointTest, setJointTestOpen, sliceTarget, setSliceTarget } = useAppState();
+ const { plates, plateHashes: hashes, printer, invalid, errors, design, project, projectName, drawerId, revisionId, settings, connection, theme, notify, bed: slotlyBed, tiles, jointTest, setJointTestOpen, sliceTarget, setSliceTarget } = useAppState();
  const finish = useMemo(() => finishName(settings, tiles, connection).toLowerCase(), [settings, tiles, connection]);
  const jobs = useJobs(), run = useSliceRunner(), active = useViewActive(), { setTab } = useShell();
  const [status, setStatus] = useState<SlicerStatus | null>(null), [bridgeError, setBridgeError] = useState<BridgeError | null>(null), [checking, setChecking] = useState(false);
  const [selected, setSelected] = useState<number | 'test'>(0), [customLayer, setCustomLayer] = useState(false), [opening, setOpening] = useState(false);
- const stage = useRef<HTMLElement>(null);
+ const stage = useRef<HTMLElement>(null), { savePack } = useDesignActions();
+ const [moreOpen, setMoreOpen] = useState(() => { try { return localStorage.getItem(MORE_KEY) === '1'; } catch { return false; } });
+ useEffect(() => { try { localStorage.setItem(MORE_KEY, moreOpen ? '1' : '0'); } catch { /* this visit only */ } }, [moreOpen]);
 
  const check = () => { setChecking(true); slicerStatus().then(s => { setStatus(s); setBridgeError(null); }, e => { setBridgeError(e instanceof BridgeError ? e : new BridgeError(String(e), 0)); }).finally(() => setChecking(false)); };
  useEffect(() => { if (active) check(); }, [active]);
@@ -185,6 +194,7 @@ export default function SlicingView() {
   setOpening(true);
   try { await openInPrusaSlicer(plate, design, profile?.id); notify(`${selectedLabel} opened in PrusaSlicer.`); } catch (e) { notify((e as Error).message); } finally { setOpening(false); }
  };
+ const resettable = changed.length > 0 || cfg.advanced.length > 0;
  const resetAll = () => { jobsStore.setConfig({ overrides: {}, advanced: [] }); setCustomLayer(false); notify('Settings reset to the profile.'); };
  const setAdvanced = (rows: [string, string][]) => jobsStore.setConfig({ advanced: rows });
  const sendToManufacturing = () => {
@@ -199,18 +209,14 @@ export default function SlicingView() {
  const preview = (target: number | 'test') => { setSelected(target); if (!matchMedia('(min-width: 1024px)').matches) stage.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }); };
 
  const statusbar = <StatusbarSlot>
-  <span className="status-main" title={status?.binary ?? bridgeError?.message}><i className={statusDotClass(engineTone === 'ok' ? (run.running ? 'busy' : 'ok') : engineTone === 'busy' ? 'busy' : 'error')} />{engine}{profile ? ` · ${profile.name}` : ''}</span>
-  {ready && <span className="seg">Layer <b>{formatMm(layer)}<i className="u">mm</i></b></span>}
-  {ready && <span className="seg">Infill <b>{Math.round(infill)}%</b></span>}
-  <span className="seg">Sliced <b>{sum.done}/{sum.total}</b>{sum.stale ? ` · ${sum.stale} stale` : ''}</span>
-  {sum.done > 0 && <span className="seg">Est <b>{formatDuration(sum.printTimeSeconds)} · {formatGrams(sum.filamentGrams)}</b></span>}
-  {!PUBLIC && <button className="seg seg-btn" onClick={() => setTab('manufacturing')} title="Open Manufacturing">03 Make →</button>}
+  <span className="status-main" title={status?.binary ?? bridgeError?.message}><i className={statusDotClass(engineTone === 'ok' ? (run.running ? 'busy' : 'ok') : engineTone === 'busy' ? 'busy' : 'error')} />{engineTone !== 'ok' ? engine : `${sum.done} of ${sum.total} ${sum.total === 1 ? 'plate' : 'plates'} sliced${sum.stale ? `, ${sum.stale} no longer up to date` : ''}`}</span>
+  {!PUBLIC && ready && <span className="seg">{engine}</span>}
  </StatusbarSlot>;
 
  if (PUBLIC && unavailable) return <>
   <div className="ws-empty slicing-empty sheet"><section className="ws-card crop" aria-labelledby="slicing-title">
    <h2 id="slicing-title">This browser cannot slice</h2><p>{status?.error} You can still export the plates and slice them in your own slicer.</p>
-   <footer className="ws-card-foot"><button className="btn secondary" onClick={() => setTab('design')}><span className="arrow">←</span> Back to Design</button></footer>
+   <footer className="ws-card-foot"><button className="btn secondary" onClick={() => setTab('design')}><span className="arrow">←</span> Back to Design</button><button className="btn primary" disabled={invalid || !plates.length} onClick={savePack}>Download 3MF and STL</button></footer>
   </section></div>
   {statusbar}
  </>;
@@ -235,6 +241,7 @@ export default function SlicingView() {
     {bridgeError && !bridgeError.unavailable && <div className="info-line warn"><span className="tag">Warn</span><span>{bridgeError.message}</span></div>}
     <footer className="ws-card-foot">
      <button className="btn ghost" onClick={() => setTab('design')}><span className="arrow">←</span> Back to Design</button>
+     <button className="btn ghost" disabled={invalid || !plates.length} onClick={savePack}>Download 3MF and STL</button>
      <button className="btn secondary" onClick={check} disabled={checking}>{checking && <i className="busy" />}Recheck</button>
     </footer>
    </section>
@@ -244,16 +251,9 @@ export default function SlicingView() {
 
  const cost = formatCost(sum.filamentCost);
  return <>
-  <TopbarSlot>
-   <span className="crumb mono" title={status?.binary ?? undefined}><span>{status?.version ? `PrusaSlicer ${status.version}` : SLICER}</span><i>/</i><b>{profile?.name ?? '…'}</b><i>/</i><b>{Number.isFinite(layer) ? `${formatMm(layer)} mm` : '—'}</b></span>
-   <nav className="topbar-actions" aria-label="Slicing actions">
-    <span className="engine-pill hide-sm" title={status?.binary ?? bridgeError?.message}><i className="dot" data-tone={run.running ? 'busy' : engineTone} />{ready ? (run.running ? 'Engine busy' : 'Engine ready') : engine}</span>
-   </nav>
-  </TopbarSlot>
-
   <aside className="inspector slicing-inspector" aria-label="Slicing settings">
    <div className="panel-scroll">
-    <Section title={PUBLIC ? 'Printer' : 'Profile'} aside={changed.length ? <button className="section-aside reset-link" onClick={resetAll}>{changed.length} changed · Reset</button> : <span className="section-aside">As profile</span>}>
+    <Section title={PUBLIC ? 'Your printer' : 'Profile'}>
      {PUBLIC ? <PresetFields pub={pub!} /> : <><div className="sl-stack"><label className="field-label static" htmlFor="slicer-profile">Printer profile</label>
       <select id="slicer-profile" className="select wide" value={profile?.id ?? ''} disabled={!status} onChange={e => jobsStore.setConfig({ profileId: e.target.value === status?.defaultProfile ? null : e.target.value })}>{status?.profiles.map(p => <option key={p.id} value={p.id}>{p.name}</option>) ?? <option>Loading…</option>}</select>
      </div>
@@ -273,6 +273,8 @@ export default function SlicingView() {
      {!status && <p className="readout-note">{checking ? 'Checking the slicing engine…' : 'Engine status unknown.'}</p>}
     </Section>
 
+    <details className="adv-details sl-more" open={moreOpen} onToggle={e => setMoreOpen(e.currentTarget.open)}>
+     <summary><span>More settings</span><span className="dim">{changed.length ? `${changed.length} changed` : 'Layers, infill, heat'}</span></summary>
     <Section title="Quality">
      {PUBLIC ? <OvrNum k="layer_height" ctx={ctx} label="Layer height" unit="mm" step={0.02} /> : <><Row k="layer_height" ctx={ctx} label="Layer height"><div className="sl-stack">
       <span className="field-label static">Layer height</span>
@@ -330,17 +332,18 @@ export default function SlicingView() {
      </div>}
     </Section>
     {PUBLIC && <EngineNote />}
+    </details>
    </div>
-   <footer className="inspector-foot">
-    <button className="btn ghost small" onClick={resetAll} disabled={!changed.length && !cfg.advanced.length && (PUBLIC || !cfg.filamentId)}>Reset to profile</button>
+   {(resettable || (!PUBLIC && isOwner())) && <footer className="inspector-foot">
+    {resettable && <button className="btn ghost small" onClick={resetAll}>Reset {changed.length > 1 ? `${changed.length} changes` : 'the change'}</button>}
     {!PUBLIC && isOwner() && <button className="btn ghost small" onClick={openDesktop} disabled={!ready || !plate || opening} title={plate ? `Open ${selectedLabel} in the PrusaSlicer desktop app` : undefined}>{opening && <i className="busy" />}Open in PrusaSlicer ↗</button>}
-   </footer>
+   </footer>}
   </aside>
 
   <main className="stage" ref={stage}>
    <GcodePreview model={shown} bed={profile?.bed ?? shown?.bed} ghosts={ghosts} theme={theme}
     caption={plate ? <>{selectedLabel}{job?.version ? ` · v${job.version}` : ''}{shown ? null : <> · {plate.parts.length} {plate.parts.length === 1 ? 'part' : 'parts'}{isTestSelected ? ' · calibration gauge' : ` · ${finish} finish`} · not sliced</>}</> : null}
-    titleBlock={figure => <TitleBlock sheet={2} caption={figure} cells={[{ label: 'Layer', value: Number.isFinite(layer) ? <>{formatMm(layer)} <i className="u">mm</i></> : '—' }, { label: 'Plate', value: isTestSelected ? 'TEST' : plates.length ? `${pad((plate?.index ?? 0) + 1)}/${pad(plates.length)}` : '—', hide: 'sm' }]} footer={{ label: 'Profile', value: profile?.name ?? (ready ? '—' : engine), hide: 'sm' }} />}>
+    titleBlock={figure => shown && <div className="fig-caption gc-caption mono" aria-live="polite">{figure}</div>}>
     {plate && !shown && <div className="sl-stage-card" role="status" data-tone={(!isTestSelected && invalid) || st === 'error' ? 'error' : undefined}>
      {!isTestSelected && invalid ? <><span className="sc-tag">Err</span><strong>Resolve the design issue first</strong><small>{errors[0]}</small><button className="btn secondary small" onClick={() => setTab('design')}><span className="arrow">←</span> Back to Design</button></>
       : st === 'slicing' ? <><span className="sc-tag busy-tag"><i className="busy" />Slicing</span><strong>Slicing {selectedLabel}…</strong>{PUBLIC ? <><small>{run.progress?.text ?? 'Getting ready'}{run.progress?.percent !== undefined ? `, ${Math.round(run.progress.percent)}%` : ''}</small><i className="gauge"><i style={{ width: `${run.progress?.percent ?? 0}%` }} /></i></> : <small>PrusaSlicer is generating toolpaths.</small>}</>
@@ -348,7 +351,8 @@ export default function SlicingView() {
       : loadingModel || (previewId && !modelError) ? <><span className="sc-tag busy-tag"><i className="busy" />Reading</span><strong>Reading toolpaths…</strong></>
       : st === 'error' ? <><span className="sc-tag">Err</span><strong>{selectedLabel} did not slice</strong><small>{job?.error ?? modelError}</small><button className="btn secondary small" disabled={isTestSelected ? !canSliceTest : !canSlice} onClick={() => isTestSelected ? sliceTestPlate() : sliceItems([plate.index])}>Try again</button></>
       : askPrinter ? <PrinterPrompt />
-      : <><span className="sc-tag">Not sliced</span><strong>{selectedLabel} is not sliced yet</strong><small>{plate.parts.length} {plate.parts.length === 1 ? 'part' : 'parts'}{isTestSelected ? ', tolerance coupons ready to calibrate fit.' : ', placed as in Design. Dashed outlines show where they print.'}</small><button className="btn primary small" disabled={isTestSelected ? !canSliceTest : !canSlice} onClick={() => isTestSelected ? sliceTestPlate() : sliceItems([plate.index])}>Slice {selectedLabel.toLowerCase()}</button></>}
+      : isTestSelected ? <><strong>Do the trays click together?</strong><small>Print these small pieces first. They show if the joints are too tight or too loose on your printer.</small><button className="btn secondary small" disabled={!canSliceTest} onClick={sliceTestPlate}>Slice the fit test</button></>
+      : <><strong>{selectedLabel} is not sliced yet</strong><small>Slicing turns a plate into a file that your printer can read (G-code).</small><button className="btn secondary small" disabled={!canSlice} onClick={() => sliceItems([plate.index])}>Slice only {selectedLabel.toLowerCase()}</button></>}
     </div>}
     {plate && shown && st === 'stale' && <div className="issue stage-issue" role="alert" data-tone="warn"><span className="tag">Stale</span><div><strong>Out of date</strong><small>{job?.designHash !== (isTestSelected ? jointTest.hash : hashes[plate.index]) ? 'The design changed since this plate was sliced.' : 'Slicing settings changed since this plate was sliced.'}</small></div><button className="btn secondary small" disabled={isTestSelected ? !canSliceTest : !canSlice} onClick={() => isTestSelected ? sliceTestPlate() : sliceItems([plate.index])}>Re-slice</button></div>}
     {plate && shown && st === 'done' && job?.warnings?.length ? <div className="issue stage-issue" role="note" data-tone="warn"><span className="tag">Warn</span><div><strong>{job.warnings.length === 1 ? 'Slicer warning' : `${job.warnings.length} slicer warnings`}</strong><small>{job.warnings[0]}</small></div></div> : null}
@@ -358,15 +362,14 @@ export default function SlicingView() {
 
   <aside className="modules slicing-plates" aria-label="Plates">
    <header className="panel-head"><h2>Plates</h2><span className="mono count">{plates.length}</span></header>
-   <div className="slice-summary">
+   {(sum.done > 0 || run.running) && <div className="slice-summary">
     <div><span className="micro">Print time</span><b>{sum.done ? <Readout text={formatDuration(sum.printTimeSeconds)} /> : '—'}</b></div>
-    <div><span className="micro">Filament</span><b>{sum.done ? <Readout text={formatGrams(sum.filamentGrams)} /> : '—'}</b><small>{sum.done ? formatMeters(sum.filamentMm) : ''}</small>{sum.done && cost ? <small title="Estimated filament cost: the profile's filament_cost (price per kg) × weight. No currency is set in the profile.">est. cost {cost}</small> : null}</div>
-    <div><span className="micro">Sliced</span><b>{sum.done}<i>/{sum.total}</i></b></div>
+    <div><span className="micro">Filament</span><b>{sum.done ? <Readout text={formatGrams(sum.filamentGrams)} /> : '—'}</b>{sum.done && cost ? <small title="Estimated filament cost: the profile's filament_cost (price per kg) × weight. No currency is set in the profile.">about {cost}</small> : null}</div>
     {run.running && <div className="slice-progress" role="progressbar" aria-label="Slicing progress" aria-valuemin={0} aria-valuemax={run.total} aria-valuenow={run.finished + run.failed}>
      <div className="sp-head"><span>{run.currentIsTest ? 'Slicing fit test' : run.current !== null ? `Slicing ${plateName(run.current).toLowerCase()}` : 'Finishing…'}</span><span className="dim">{run.finished + run.failed + 1 > run.total ? run.total : run.finished + run.failed + 1} of {run.total}</span></div>
      <i className="gauge"><i style={{ width: `${(run.finished + run.failed) / Math.max(1, run.total) * 100}%` }} /></i>
     </div>}
-   </div>
+   </div>}
    <ul className="sl-plate-list">
     {jointTest.plate && testThumb ? (() => {
      const c = chip(testStatus, testJob);
@@ -374,42 +377,40 @@ export default function SlicingView() {
       ? `${testJob?.stats?.layers ?? '—'} layers · ${formatMeters(testJob?.stats?.filamentMm)}`
       : testStatus === 'stale' ? (testJob?.designHash !== jointTest.hash ? 'Test changed' : 'Settings changed')
       : testStatus === 'error' ? testJob?.error ?? 'Failed'
-      : `${jointTest.plate.parts.length} coupons · ${jointTest.volumeCm3.toFixed(1)} cm³`;
+      : 'Do the trays click together? Print this small piece first.';
      const downloadable = (testStatus === 'done' || testStatus === 'stale') && testJob?.jobId;
      return <li className="sl-plate fit-test-card" aria-current={isTestSelected || undefined}>
-      <button className="pr-main" onClick={() => setSelected('test')} aria-label={`Joint fit test, ${c.text}`}>
+      <button className="pr-main" onClick={() => preview('test')} aria-label={`Fit test, ${c.text}`}>
        <img className="pr-thumb" src={testThumb} alt="" />
-       <span className="pr-title"><span className="pr-head"><b>Fit test <span className="test-tag">Test</span>{testJob?.version ? <span className="ver-tag">v{testJob.version}</span> : null}</b><span className="pr-chip" data-tone={c.tone}>{testStatus === 'slicing' && <i className="busy" />}{c.text}</span></span><small title={meta}>{meta}</small></span>
+       <span className="pr-title"><span className="pr-head"><b>Fit test{testJob?.version ? <span className="ver-tag">v{testJob.version}</span> : null}</b>{testStatus !== 'idle' && <span className="pr-chip" data-tone={c.tone}>{testStatus === 'slicing' && <i className="busy" />}{c.text}</span>}</span><small className={testStatus === 'idle' ? 'wrap' : undefined} title={meta}>{meta}</small></span>
       </button>
       <div className="pr-actions">
        {testStatus === 'queued'
-        ? <button className="pr-act" title="Remove from queue" onClick={() => sliceRunner.dequeueTest()}>Dequeue</button>
+        ? <button className="pr-act" title="Remove from queue" onClick={() => sliceRunner.dequeueTest()}>Skip</button>
         : <button className="pr-act" disabled={!canSliceTest || testStatus === 'slicing'} onClick={sliceTestPlate}>{testStatus === 'done' || testStatus === 'stale' ? 'Re-slice' : 'Slice'}</button>}
-       <button className="pr-act" aria-pressed={isTestSelected} onClick={() => preview('test')}>View</button>
-       <button className="pr-act" onClick={() => setJointTestOpen(true)}>Setup</button>
+       <button className="pr-act" onClick={() => setJointTestOpen(true)}>What it tests</button>
        {downloadable && <GcodeLink job={testJob!} label="Download fit test G-code" onError={m => notify(m)}>{PUBLIC ? 'G-code ↓' : '↓'}</GcodeLink>}
       </div>
      </li>;
     })() : <li className="fit-test-banner">
-     <div><strong>Joint fit test</strong><small>Print quick tolerance coupons first</small></div>
-     <button className="btn secondary small" onClick={() => setJointTestOpen(true)}>Setup</button>
+     <div><strong>Fit test</strong><small>Do the trays click together? Print a small piece first.</small></div>
+     <button className="btn secondary small" onClick={() => setJointTestOpen(true)}>Set up</button>
     </li>}
     {plates.map((p, i) => {
      const s = statuses[i], j = jobs.jobs[i], c = chip(s, j);
-     const partNames = p.parts.map(x => x.label.replace(/^Module /, '#')).join(', ');
-     const meta = s === 'done' ? `${partNames} · ${j?.stats?.layers ?? '—'} layers` : s === 'stale' ? (j?.designHash !== hashes[i] ? 'Design changed' : 'Settings changed') : s === 'error' ? j?.error ?? 'Failed' : `${partNames} · ${Math.round((plateFill[i] ?? 0) * 100)}%`;
+     const partNames = partList(p.parts);
+     const meta = s === 'done' ? `${partNames} · ${j?.stats?.layers ?? '—'} layers` : s === 'stale' ? (j?.designHash !== hashes[i] ? 'Design changed' : 'Settings changed') : s === 'error' ? j?.error ?? 'Failed' : partNames;
      const downloadable = (s === 'done' || s === 'stale') && j?.jobId;
      return <li key={i} className="sl-plate" aria-current={i === selected || undefined}>
-      <button className="pr-main" onClick={() => setSelected(i)} aria-label={`${plateName(i)}, ${c.text}`}>
+      <button className="pr-main" onClick={() => preview(i)} aria-label={`${plateName(i)}, ${c.text}`}>
        <img className="pr-thumb" src={thumbs[i]} alt="" />
-       <span className="pr-title"><span className="pr-head"><b>{plateName(i)}{j?.version ? <span className="ver-tag">v{j.version}</span> : null}</b><span className="pr-chip" data-tone={c.tone}>{s === 'slicing' && <i className="busy" />}{c.text}</span></span><small title={meta}>{meta}</small></span>
+       <span className="pr-title"><span className="pr-head"><b>{plateName(i)}{j?.version ? <span className="ver-tag">v{j.version}</span> : null}</b>{s !== 'idle' && <span className="pr-chip" data-tone={c.tone}>{s === 'slicing' && <i className="busy" />}{c.text}</span>}</span><small title={meta}>{meta}</small></span>
       </button>
-      <div className="pr-actions">
-       {s === 'queued' ? <button className="pr-act" title="Remove from queue" aria-label={`Remove ${plateName(i)} from the queue`} onClick={() => sliceRunner.dequeue(i)}>Dequeue</button>
-        : <button className="pr-act" title={s === 'done' ? 'Slice again' : 'Slice'} aria-label={`${s === 'done' ? 'Re-slice' : 'Slice'} ${plateName(i)}`} disabled={!canSlice || s === 'slicing'} onClick={() => sliceItems([i])}>{s === 'done' || s === 'stale' ? 'Re-slice' : 'Slice'}</button>}
-       <button className="pr-act" title="Preview" aria-label={`Preview ${plateName(i)}`} aria-pressed={i === selected} onClick={() => preview(i)}>View</button>
-       {downloadable ? <GcodeLink job={j!} label={`Download ${plateName(i)} G-code`} onError={m => notify(m)}>G-code ↓</GcodeLink> : <button className="pr-act" disabled aria-label={`Download ${plateName(i)} G-code (not sliced)`}>G-code ↓</button>}
-      </div>
+      {(i === selected ? s !== 'idle' && s !== 'slicing' : s === 'error' || s === 'stale') && <div className="pr-actions">
+       {s === 'queued' ? <button className="pr-act" title="Remove from queue" aria-label={`Remove ${plateName(i)} from the queue`} onClick={() => sliceRunner.dequeue(i)}>Skip</button>
+        : <button className="pr-act" title={s === 'done' ? 'Slice again' : 'Slice'} aria-label={`${s === 'done' ? 'Re-slice' : 'Slice'} ${plateName(i)}`} disabled={!canSlice} onClick={() => sliceItems([i])}>{s === 'done' || s === 'stale' ? 'Re-slice' : 'Slice'}</button>}
+       {downloadable && <GcodeLink job={j!} label={`Download ${plateName(i)} G-code`} onError={m => notify(m)}>G-code ↓</GcodeLink>}
+      </div>}
      </li>;
     })}
     {!plates.length && <li className="empty-note">{invalid ? 'Resolve the design issue to plan plates.' : 'No plates yet.'}</li>}
@@ -420,10 +421,12 @@ export default function SlicingView() {
     {/* Once every plate is sliced, the next step (Manufacturing) becomes the primary action. */}
     {run.running
      ? <button className="btn secondary block" onClick={() => sliceRunner.cancel()}>■ Cancel slicing</button>
-     : <button className={`btn ${allDone ? 'secondary' : 'primary'} block`} disabled={!canSlice || !plates.length} onClick={() => sliceItems(todo.length ? todo : plates.map((_, i) => i))}>{allDone ? 'Re-slice all' : todo.length === plates.length ? `Slice all ${plates.length} ${plates.length === 1 ? 'plate' : 'plates'}` : `Slice ${todo.length} remaining`}</button>}
-    {PUBLIC ? <><button className={`btn ${allDone && !run.running ? 'primary' : 'secondary'} block`} disabled={!sum.done || run.running} onClick={downloadAll}>Download G-code{sum.done > 1 ? `, ${sum.done} files` : ''}</button>
-     {setup && (sum.done > 0 || testStatus === 'done') && <button className="btn ghost block" onClick={() => setGuide(true)}>How to print it</button>}</>
-     : <button className={`btn ${(allDone || testStatus === 'done') && !run.running ? 'primary' : 'secondary'} block`} disabled={!sum.done && testStatus !== 'done'} onClick={sendToManufacturing}>Send to 03 Make <span className="arrow">→</span></button>}
+     : !allDone && <button className="btn primary block" disabled={!canSlice || !plates.length} onClick={() => sliceItems(todo)}>{todo.length === plates.length ? `Slice ${plates.length === 1 ? 'the plate' : `all ${plates.length} plates`}` : `Slice ${todo.length} remaining`}</button>}
+    {!run.running && (PUBLIC
+     ? sum.done > 0 && <button className={`btn ${allDone ? 'primary' : 'secondary'} block`} onClick={downloadAll}>Download G-code{sum.done > 1 ? `, ${sum.done} files` : ''}</button>
+     : (sum.done > 0 || testStatus === 'done') && <button className={`btn ${allDone ? 'primary' : 'secondary'} block`} onClick={sendToManufacturing}>Next: print <span className="arrow">→</span></button>)}
+    {PUBLIC && setup && !run.running && (sum.done > 0 || testStatus === 'done') && <button className="text-btn other-slicer" onClick={() => setGuide(true)}>How to print it</button>}
+    <button className="text-btn other-slicer" disabled={invalid || !plates.length || askPrinter} title="PrusaSlicer, OrcaSlicer, Bambu Studio and others" onClick={savePack}>Use another slicer: download 3MF and STL</button>
    </footer>
   </aside>
   {guide && setup && <PrintGuide setup={setup} onClose={() => setGuide(false)} />}
