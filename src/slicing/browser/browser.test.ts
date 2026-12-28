@@ -9,7 +9,7 @@ import { planPlates } from '../../printing';
 import { PRINTERS, parsePrinter } from '../../printers';
 import { parseGcode } from '../gcode';
 import { POPULAR, PRESET_MODELS, brandOf, filamentGroup, modelOf, presetLabel, printerFor, printerKey, usualNozzle, type Catalog } from './catalog';
-import { JobError, sliceJob, type Checked } from './job';
+import { JobError, engineWarnings, sliceJob, type Checked } from './job';
 import { first, quickDefaults, repairedMachine, sliceConfigs } from './presets';
 
 const cat: Catalog = JSON.parse(readFileSync('site/printers.json', 'utf8'));
@@ -80,6 +80,13 @@ test('a skirt that leaves the bed is dropped with a warning; a brim is the visit
  // G-code of a printer whose nozzle sits 32 mm beside the point its firmware counts from.
  calls = 1; assert.equal((await go({}, { ...machine, extruder_offset: ['-32x0'] })).warnings.length, 0);
 });
+test('trays nested into each other are not called too close when they have room; every other warning stays', () => {
+ const close = 'Module 04 is too close to others, and collisions may be caused.', area = 'Module 04 is too close to exclusion area. There may be collisions when printing.', other = 'No layers were detected.';
+ assert.deepEqual(engineWarnings([close, other, area, other, ''], 10.3, 0), [other, area]);
+ assert.deepEqual(engineWarnings([close], 10.3, 5), []);
+ assert.deepEqual(engineWarnings([close], 10.3, 6), [close], 'the brims touch');
+ assert.deepEqual(engineWarnings([close], 0, 0), [close], 'the parts touch');
+});
 test('an engine crash is passed on, not mistaken for a problem of the plate', async () => {
  const parts = [{ name: 'T', minX: 0, minY: 0, minZ: 0, maxX: 1, maxY: 1, maxZ: 1 }], input = { machine, process, filament, plate: 'High Temp Plate' };
  await assert.rejects(sliceJob({ input, parts, bed: undefined, maxHeight: 0, run: async () => { throw Object.assign(new Error('gone'), { code: 2 }); }, check: async g => ({ gcode: g, layers: 0, maxZ: 0 }) }), (e: Error & { code?: number }) => e.code === 2);
@@ -92,4 +99,9 @@ test('G-code in Bambu’s comment spelling: layers, features and parts are found
  const part = [{ name: 'A', minX: 9, minY: 9, minZ: 0, maxX: 21, maxY: 21, maxZ: 1 }], { stats, extents, hits } = parseGcodeStats(text, part, { afterStart: true });
  assert.deepEqual([stats.layers, stats.maxZ, extents!.minX, hits![0]], [2, 0.4, 4, 2]);
  assert.equal(parseGcodeStats(text).extents!.minX, -10, 'the private bridge still counts everything');
+});
+test('an error after a lazy import stays that error: the build wraps import().then() whole and would report it as a failed update', () => {
+ const files = (readdirSync('src', { recursive: true }) as string[]).filter(f => /\.tsx?$/.test(f) && !/\.test\.ts$/.test(f));
+ assert.ok(files.length > 50);
+ assert.deepEqual(files.filter(f => /\bimport\((['"`])[^'"`]+\1\)\s*\.then\(/.test(readFileSync(`src/${f}`, 'utf8'))), []);
 });

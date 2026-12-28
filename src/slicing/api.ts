@@ -62,8 +62,9 @@ export function toBase64(bytes: Uint8Array): string {
 export type SliceProgress = { percent?: number; text: string };
 export type PlateDesign = { snapshot?: Snapshot; settings: Settings; connection: Connection; printer: Printer; openJoint?: OpenSeamJoint };
 /** Slice one plate: builds its 3MF client-side (plate3MF) and runs PrusaSlicer with the given config. */
-export function slicePlate(plate: PrintPlate, design: PlateDesign, config: SliceConfig, opts: { name?: string; version?: number; signal?: AbortSignal; onProgress?: (p: SliceProgress) => void } = {}): Promise<SliceResponse> {
- if (PUBLIC) return import('./browser/engine').then(m => m.slicePlate(plate, design, config, opts));
+export async function slicePlate(plate: PrintPlate, design: PlateDesign, config: SliceConfig, opts: { name?: string; version?: number; signal?: AbortSignal; onProgress?: (p: SliceProgress) => void } = {}): Promise<SliceResponse> {
+ // Not import().then(): the build would take every slicing error for a part of Slotly that did not load (see bootstrap.ts).
+ if (PUBLIC) { const engine = await import('./browser/engine'); return engine.slicePlate(plate, design, config, opts); }
  const body = {
   plate: toBase64(plate3MF(plate, design.settings, design.connection, design.printer, design.openJoint)), plateIndex: plate.index,
   profileId: config.profileId ?? undefined, filamentId: config.filamentId, overrides: config.overrides, advanced: config.advanced.filter(([k]) => k.trim()),

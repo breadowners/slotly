@@ -7,12 +7,12 @@
 import { EngineConnection, workerTransport, type EngineWarning, type HostState } from '../../../vendor/slicer-engine-protocol/dist/index.js';
 import { gcodeFilename, placementErrors, plateOffset, validateOverrides, type Footprint } from '../../../server/profiles';
 import type { SliceResponse } from '../../../server/slicer-bridge';
-import { bedFor, placedGeometry, type PrintPlate } from '../../printing';
+import { bedFor, placedGeometry, plateClearance, type PrintPlate } from '../../printing';
 import type { SliceConfig } from '../../jobs';
 import type { PlateDesign } from '../api';
 import { BridgeError } from '../errors';
 import { isGeneric, loadCatalog, loadSetup } from './catalog';
-import { JobError, sliceJob, type Checked } from './job';
+import { JobError, engineWarnings, sliceJob, type Checked } from './job';
 import { ORCA_PATTERNS, first, type sliceConfigs } from './presets';
 import { keepGcode } from './store';
 
@@ -110,7 +110,7 @@ export async function slicePlate(plate: PrintPlate, design: PlateDesign, config:
   input: { ...configs, plate: setup.plate, overrides: values, bed: size }, parts, bed: profile.bed, maxHeight: profile.maxHeight, run,
   check: (gcode, seen) => { opts.onProgress?.({ percent: 100, text: 'Checking the G-code' }); return check(gcode as Uint8Array<ArrayBuffer>, seen, signal); },
  }).catch(e => { throw e instanceof JobError ? new BridgeError(e.message, 422) : e; });
- warnings.push(...result.warnings.map((w: EngineWarning) => w.message).filter((m, i, all) => m && all.indexOf(m) === i));
+ warnings.push(...engineWarnings(result.warnings.map((w: EngineWarning) => w.message), plateClearance(plate), Number(values.brim_width) || 0));
 
  const s = result.stats, layer = values.layer_height ?? first(configs.process.layer_height), jobId = crypto.randomUUID();
  await keepGcode(jobId, new Blob([checked.gcode as Uint8Array<ArrayBuffer>], { type: 'text/x.gcode' }));

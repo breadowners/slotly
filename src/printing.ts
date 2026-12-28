@@ -291,6 +291,14 @@ export function placedGeometry(part:Placement,s:Settings,c:Connection,openJoint:
  g.translate(part.x,part.y,0);return g;
 }
 
+/** Smallest free space between two parts of a plate, mm (Infinity with fewer than two), measured on what is printed: a tray inside another one's open side counts with its true distance. */
+export function plateClearance({parts}:PrintPlate):number{
+ const solid=parts.map(p=>(p.solidBoxes?rotateBoxes(p.solidBoxes,p.width,p.length,p.rotation??(p.rotated?90:0)):[[0,0,p.placedWidth,p.placedLength]]).map(([x0,y0,x1,y1])=>[p.x+x0,p.y+y0,p.x+x1,p.y+y1]));
+ let least=Infinity;
+ solid.forEach((a,i)=>solid.slice(i+1).forEach(b=>{for(const [ax0,ay0,ax1,ay1] of a)for(const [bx0,by0,bx1,by1] of b)least=Math.min(least,Math.hypot(Math.max(0,ax0-bx1,bx0-ax1),Math.max(0,ay0-by1,by0-ay1)));}));
+ return least;
+}
+
 /** Core 3MF with independent named objects. Coordinates are baked to preserve nesting. */
 export function plate3MF(plate:PrintPlate,s:Settings,c:Connection,printer:Printer=defaultPrinter,openJoint:OpenSeamJoint=defaultOpenJoint):Uint8Array{
  const objects=plate.parts.map((part,index)=>{

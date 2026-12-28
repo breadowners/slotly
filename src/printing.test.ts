@@ -5,7 +5,7 @@ import { buildLevels, defaults, makeTiles } from './geometry';
 import { defaultConnection, jointCount } from './connections';
 import { defaultOpenJoint, seamKey } from './levels';
 import { defaultPrinter } from './printers';
-import { PRINT_BED, packPlates, planPlates, plate3MF, plateSTL, plateSVG, printPack, placedGeometry, type PrintPart, type PrintPlate } from './printing';
+import { PRINT_BED, packPlates, planPlates, plate3MF, plateSTL, plateSVG, printPack, placedGeometry, plateClearance, type PrintPart, type PrintPlate } from './printing';
 function checkPlates(plates:PrintPlate[],count:number){
  const parts=plates.flatMap(p=>p.parts);assert.equal(parts.length,count);assert.equal(new Set(parts.map(p=>p.id)).size,count);
  for(const plate of plates)for(let i=0;i<plate.parts.length;i++){
@@ -100,6 +100,7 @@ test('2D shape nesting packs hollow bottomless L/U/blade divider frames onto far
  assert.ok(plates.length<=2,`Expected 6 hollow parts to nest onto <= 2 plates, got ${plates.length}`);
  // Verify every vertex stays strictly inside the usable bed and no two placed meshes come closer than PRINT_BED.gap (6 mm).
  for(const plate of plates){
+  let least=Infinity;
   const boxesPerPart:[number,number,number,number][][]=plate.parts.map(part=>{
    const g=placedGeometry(part,s,c,defaultOpenJoint),p=g.getAttribute('position');
    const triBoxes:[number,number,number,number][]=[];
@@ -121,7 +122,10 @@ test('2D shape nesting packs hollow bottomless L/U/blade divider frames onto far
     if(d<minDist)minDist=d;
    }
    assert.ok(minDist>=PRINT_BED.gap-1e-3,`Parts ${plate.parts[a].id} and ${plate.parts[b].id} on plate ${plate.index+1} keep >= ${PRINT_BED.gap} mm clearance (got ${minDist.toFixed(2)} mm)`);
+   least=Math.min(least,minDist);
   }
+  // The quick measure on the footprints agrees with the meshes: never more room than there is, and at most a grid cell on each side less.
+  const quick=plateClearance(plate);assert.ok(quick>=PRINT_BED.gap-1e-3&&quick<=least+1e-3&&(quick===least||least-quick<=2.001),`plateClearance ${quick} against ${least}`);
   const svg=plateSVG(plate,s,c,true,defaultPrinter,undefined,false,defaultOpenJoint);
   assert.ok(!svg.includes('NaN')&&svg.includes('data-surface="walls"'));
  }

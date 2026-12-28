@@ -13,6 +13,13 @@ export class JobError extends Error { constructor(message: string) { super(messa
 /** OrcaSlicer's own words for a ring around the parts that leaves the bed. */
 const OFF_BED = [-102, -52, -51];
 
+/**
+ * The engine's warnings, each once. OrcaSlicer measures "too close to others" between outlines without their hollows, so it
+ * reports every tray that is nested into another one's open side. That message goes when the parts truly have room, brims included.
+ */
+export const engineWarnings = (messages: string[], clearance: number, brim: number) =>
+ [...new Set(messages)].filter(m => m && !(/ is too close to others\b/.test(m) && clearance > 2 * brim));
+
 export async function sliceJob<R extends { gcode: Uint8Array }>({ input, parts, bed, maxHeight, run, check }: {
  input: SliceInput; parts: Footprint[]; bed: BedRect | undefined; maxHeight: number;
  run: (configs: Configs) => Promise<R>; check: (gcode: Uint8Array, parts: Footprint[]) => Promise<Checked>;
