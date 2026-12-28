@@ -5,7 +5,7 @@ import { connectionErrors, defaultConnection, startConnection } from '../connect
 import { defaultOpenJoint } from '../levels';
 import { PRINTERS, defaultPrinter, maxTileFor } from '../printers';
 import { parseProject, serializeProject, type Project } from '../project';
-import { createDesigns, fileName, isBlank } from './store';
+import { createDesigns, fileName, isBlank, OPEN_KEY } from './store';
 
 const drawer = (width = defaults.width, extra: Partial<Project> = {}): Project => serializeProject({ settings: { ...defaults, width }, layouts: {}, connection: defaultConnection, color: '#8ea392', printer: defaultPrinter, openJoint: defaultOpenJoint, ...extra });
 function box(limit = Infinity) {
@@ -49,6 +49,13 @@ test('copy, delete, and a deleted design that comes back through Undo', () => {
  d.keep('c', 'Copy', drawer(320), 30); assert.equal(d.list().find(x => x.id === 'a')!.project!.settings.width, 300);
  d.remove('a'); assert.ok(!d.has('a')); d.keep('a', 'Desk', drawer(300), 40); assert.ok(d.has('a')); assert.ok(seen >= 5);
  assert.equal(b.getItem('slotly-tab'), 'design', 'other settings are left alone');
+});
+test('a deleted design is not opened again by a reload, also when another tab still shows it', () => {
+ const b = box(), d = createDesigns(() => b), open = (id: string) => b.setItem(OPEN_KEY, JSON.stringify({ ...drawer(300), drawerId: id }));
+ d.keep('a', 'Desk', drawer(300), 10); d.keep('b', 'Kitchen', drawer(500), 20);
+ open('b'); d.remove('a'); assert.ok(b.getItem(OPEN_KEY), 'deleting another design leaves the open one');
+ open('b'); d.remove('b'); assert.equal(b.getItem(OPEN_KEY), null); assert.deepEqual(d.list(), []);
+ b.setItem(OPEN_KEY, '{'); d.keep('c', 'Shelf', drawer(400), 30); d.remove('c'); assert.ok(!d.has('c'));
 });
 test('a full or missing storage is reported, and saving works again once there is room', () => {
  const b = box(1), d = createDesigns(() => b); assert.ok(d.keep('a', 'A', drawer(300))); assert.equal(d.keep('b', 'B', drawer(310)), false); assert.ok(d.failed()); assert.equal(d.copy('a', 'z'), false);

@@ -4,6 +4,7 @@
  * and everything derived from it (levels, tiles, merged spaces, rods, validation errors, print plates),
  * plus theme and toast notifications. Design edits it; Slicing and Manufacturing read it.
  */
+import { OPEN_KEY } from './designs/store';
 import { storageKey } from './session';
 import React, { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { buildLevels, startSettings, type Axis, type Layout, type Settings, type Tile } from './geometry';
@@ -19,7 +20,7 @@ import { baseGrid, deleteModules as removeModules, layerGrid, patchBaseGrid, pat
 import { startingRods } from './structure';
 import type { Theme } from './Viewport';
 
-const KEY = storageKey('slotly-project-v1'), THEME_KEY = 'slotly-theme-v3', NAME_KEY = storageKey('slotly-project-name');
+const KEY = OPEN_KEY, THEME_KEY = 'slotly-theme-v3', NAME_KEY = storageKey('slotly-project-name');
 /** Preview materials (display only). `legacy` maps colors saved by earlier versions. */
 export const COLORS = [
  { name: 'Chalk', hex: '#f0efeb', legacy: ['#ecebe6', '#e6e1d3', '#e8e4d6'] },

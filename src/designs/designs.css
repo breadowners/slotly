@@ -24,6 +24,7 @@
 .md-name { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 13px; }
 .md-name .text-input { flex: 1 1 120px; min-width: 0; height: 28px; }
 .md-name > span { flex: 1 1 100%; overflow-wrap: anywhere; }
+.md-none { margin-top: 40px; font-size: 14px; color: var(--ink-soft); }
 .md-alert { margin-top: 24px; padding: 10px 14px; border: 1px solid var(--danger); font-size: 13px; color: var(--danger-text); }
 @media (max-width: 640px) {
  .md-sheet { padding: 32px 16px 48px; }

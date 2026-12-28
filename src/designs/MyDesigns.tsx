@@ -45,7 +45,9 @@ export default function MyDesigns() {
  const [naming, setNaming] = useState<{ id: string; text: string } | null>(null), [deleting, setDeleting] = useState<string | null>(null), [menu, setMenu] = useState<string | null>(null), input = useRef<HTMLInputElement>(null);
  const rows = useMemo(() => {
   const all = designs.list(), open = all.find(d => d.id === drawerId);
-  // The open design comes first, as it is now. An untouched starting drawer is not stored yet, and has nothing to copy or delete.
+  // The open design comes first, as it is now. A starting drawer nobody changed is not saved, so it is not listed: after a
+  // delete it would look like the deleted one. Where nothing can be saved, the open one is listed to download it.
+  if (!open && !designs.failed()) return all;
   const now: SavedDesign = { id: drawerId, name: projectName, updated: open?.updated ?? 0, project: invalid ? open?.project ?? project : project, text: JSON.stringify(invalid && open?.project ? open.project : project, null, 2) };
   return [now, ...all.filter(d => d !== open)];
  }, [version, drawerId, projectName, project, invalid]);
@@ -61,15 +63,16 @@ export default function MyDesigns() {
    <input type="file" ref={input} hidden accept=".json" onChange={e => { const f = e.target.files?.[0]; if (f) void openFile(f).then(ok => { if (ok) setTab('design'); }); e.target.value = ''; }} />
   </header>
   {designs.failed() && <p className="md-alert" role="alert">This browser does not let Slotly save designs. Download yours before you leave.</p>}
+  {!rows.length && <p className="md-none">No designs yet. Change the drawer and it is saved here.</p>}
   <ul className="md-grid">{rows.map(d => {
    const current = d.id === drawerId, stored = designs.has(d.id), s = d.project?.settings, layers = 1 + (d.project?.upperLevels?.length ?? 0);
-   const facts = s ? [`${s.width} × ${s.length} mm`, layers > 1 && `${layers} layers`, d.updated ? day(d.updated) : designs.failed() ? 'not saved' : 'new'].filter(Boolean).join(' · ') : 'Made with another version of Slotly';
+   const facts = s ? [`${s.width} × ${s.length} mm`, layers > 1 && `${layers} layers`, d.updated ? day(d.updated) : 'not saved'].filter(Boolean).join(' · ') : 'Made with another version of Slotly';
    return <li key={d.id} className="md-item" aria-current={current || undefined}>
     <button type="button" className="md-open" disabled={!d.project} aria-label={`Open ${d.name}`} onClick={() => open(d)}><Plan project={d.project} />{current && <span className="md-now">Open now</span>}</button>
     {naming?.id === d.id
      ? <form className="md-name" onSubmit={e => { e.preventDefault(); rename(); }}><input className="text-input" aria-label="Design name" autoFocus maxLength={40} value={naming.text} onFocus={e => e.target.select()} onChange={e => setNaming({ id: d.id, text: e.target.value })} onKeyDown={e => { if (e.key === 'Escape') setNaming(null); }} /><button className="btn primary small" type="submit">Rename</button></form>
      : deleting === d.id
-      ? <div className="md-name" role="alertdialog" aria-label={`Delete ${d.name}?`}><span>Delete “{d.name}”? This cannot be undone.</span><button className="btn secondary small" autoFocus onClick={() => setDeleting(null)}>Keep it</button><button className="btn danger small" onClick={act(() => { designs.remove(d.id); if (current) startFresh(); notify(`“${d.name}” deleted.`); })}>Delete</button></div>
+      ? <div className="md-name" role="alertdialog" aria-label={`Delete ${d.name}?`}><span>Delete “{d.name}”? This cannot be undone.</span><button className="btn secondary small" autoFocus onClick={() => setDeleting(null)}>Keep it</button><button className="btn danger small" onClick={act(() => { designs.remove(d.id); if (current) startFresh(); })}>Delete</button></div>
       : <div className="md-line"><b>{d.name}</b><button type="button" className="icon-btn small" aria-expanded={menu === d.id} aria-label={`Rename, copy, download or delete ${d.name}`} title="Rename, copy, download or delete" onClick={() => setMenu(m => m === d.id ? null : d.id)}><Ellipsis size={16} aria-hidden="true" /></button></div>}
     <small>{facts}</small>
     {menu === d.id && <div className="md-acts">
