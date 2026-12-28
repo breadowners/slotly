@@ -1,5 +1,5 @@
 /**
- * App shell seams: workspace routing (#design / #slicing / #manufacturing / #library), and portals that let the
+ * App shell seams: workspace routing (#design / #slicing / #manufacturing / #library, plus the #about page), and portals that let the
  * active workspace render its own top-bar actions and status-bar segments.
  *
  *   <TopbarSlot>…buttons…</TopbarSlot>       → right side of the top bar (after the workspace tabs)
@@ -31,23 +31,28 @@ function initialTab(): TabId {
  try { const saved = localStorage.getItem(TAB_KEY); if (isTab(saved)) return saved; } catch { /* default */ }
  return 'design';
 }
-/** Hash-routed, persisted active workspace. Back/forward buttons switch tabs. */
-export function useTabRoute(): [TabId, (tab: TabId) => void] {
- const [tab, setTabState] = useState<TabId>(initialTab), current = useRef(tab);
+const hashNow = () => location.hash.replace(/^#\/?/, '');
+/**
+ * Hash-routed, persisted active workspace. Back/forward buttons switch tabs. The About page lies over the workspace and is
+ * not remembered: the next visit starts in a workspace again.
+ */
+export function useTabRoute(): { tab: TabId; setTab: (tab: TabId) => void; about: boolean; openAbout: () => void } {
+ const [tab, setTabState] = useState<TabId>(initialTab), [about, setAbout] = useState(() => typeof location !== 'undefined' && hashNow() === 'about'), current = useRef(tab);
  current.current = tab;
  useEffect(() => {
   // An unknown hash (e.g. #bogus) is replaced with the tab that stays selected, so the URL never lies.
-  const onHash = () => { const h = location.hash.replace(/^#\/?/, ''); if (isTab(h)) setTabState(h); else history.replaceState(null, '', `#${current.current}`); };
+  const onHash = () => { const h = hashNow(); setAbout(h === 'about'); if (isTab(h)) setTabState(h); else if (h !== 'about') history.replaceState(null, '', `#${current.current}`); };
   window.addEventListener('hashchange', onHash);
-  if (location.hash.replace(/^#\/?/, '') !== tab) history.replaceState(null, '', `#${tab}`);
+  if (hashNow() !== tab && !about) history.replaceState(null, '', `#${tab}`);
   return () => window.removeEventListener('hashchange', onHash);
  }, []);
  useEffect(() => {
   try { localStorage.setItem(TAB_KEY, tab); } catch { /* session only */ }
-  document.title = `${TAB_TITLES[tab]} · Slotly`;
- }, [tab]);
- const setTab = useCallback((next: TabId) => { setTabState(next); if (location.hash !== `#${next}`) history.pushState(null, '', `#${next}`); }, []);
- return [tab, setTab];
+  document.title = `${about ? 'About' : TAB_TITLES[tab]} · Slotly`;
+ }, [tab, about]);
+ const setTab = useCallback((next: TabId) => { setTabState(next); setAbout(false); if (location.hash !== `#${next}`) history.pushState(null, '', `#${next}`); }, []);
+ const openAbout = useCallback(() => { setAbout(true); if (hashNow() !== 'about') history.pushState(null, '', '#about'); }, []);
+ return { tab, setTab, about, openAbout };
 }
 
 export type LibraryTarget = { filter: 'Prints' | 'Designs'; id: string };

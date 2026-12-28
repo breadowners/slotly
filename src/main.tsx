@@ -14,6 +14,7 @@ import { printerStore } from './manufacturing/printer';
 import LibraryView from './library/LibraryView';
 import JointTestModal from './JointTestModal';
 import { PUBLIC } from './site';
+import About from './About';
 import { KeepDesign } from './designs/MyDesigns';
 import { Welcome } from './slicing/browser/ui';
 
@@ -30,13 +31,13 @@ function useDesignHint(): TabHint {
 }
 
 function App() {
- const [tab, setTab] = useTabRoute();
+ const { tab, setTab, about, openAbout } = useTabRoute();
  const [libraryTarget, setLibraryTarget] = useState<LibraryTarget>();
  const { theme, setTheme, toast, toastTone, dismissToast } = useAppState();
  const [topbar, setTopbar] = useState<HTMLElement | null>(null), [status, setStatus] = useState<HTMLElement | null>(null);
- // Views mount on first visit and then stay mounted, so their state survives tab switches.
- const [visited, setVisited] = useState<Set<TabId>>(() => new Set([tab]));
- useEffect(() => { setVisited(v => v.has(tab) ? v : new Set(v).add(tab)); }, [tab]);
+ // Views mount when first shown (the 3D ones need their size) and then stay mounted, so their state survives tab switches.
+ const [visited, setVisited] = useState<Set<TabId>>(() => new Set(about ? [] : [tab]));
+ useEffect(() => { if (!about) setVisited(v => v.has(tab) ? v : new Set(v).add(tab)); }, [tab, about]);
  useEffect(() => { if (!PUBLIC) printerStore.init(); }, []);
  const hints: Record<TabId, TabHint> = { design: useDesignHint(), slicing: useSlicingHint(), manufacturing: PUBLIC ? null : useManufacturingHint(), library: null };
  const tabRefs = useRef<Partial<Record<TabId, HTMLButtonElement | null>>>({});
@@ -55,26 +56,29 @@ function App() {
      <span className="brand-by">by Mengxi He</span>
     </a>
     <nav className="workspaces" role="tablist" aria-label="Workspace" onKeyDown={onTabKey}>
-     {TABS.map(id => { const hint = hints[id]; return <button key={id} id={`ws-tab-${id}`} ref={el => { tabRefs.current[id] = el; }} role="tab" aria-selected={tab === id} aria-controls={`ws-panel-${id}`} tabIndex={tab === id ? 0 : -1} className="ws-tab" onClick={() => setTab(id)} title={hint?.title}>
+     {TABS.map(id => { const hint = hints[id]; return <button key={id} id={`ws-tab-${id}`} ref={el => { tabRefs.current[id] = el; }} role="tab" aria-selected={!about && tab === id} aria-controls={`ws-panel-${id}`} tabIndex={tab === id ? 0 : -1} className="ws-tab" onClick={() => setTab(id)} title={hint?.title}>
       <span className="ws-label">{META[id].label}</span>
       {hint && <span className="ws-hint" data-tone={hint.tone}><i className="hint-dot" /></span>}
      </button>; })}
     </nav>
     <div className="topbar-slot" ref={setTopbar} />
     <div className="topbar-end">
+     <a className="theme-btn" href="#about" aria-current={about ? 'page' : undefined} onClick={e => { e.preventDefault(); openAbout(); }}>About</a>
      <button type="button" className="theme-btn" aria-label={`Switch to ${theme === 'paper' ? 'dark' : 'light'} theme`} title={`Theme: ${theme === 'paper' ? 'Light' : 'Dark'}`} onClick={() => setTheme(theme === 'paper' ? 'graphite' : 'paper')}>
       {theme === 'paper' ? 'Dark' : 'Light'}
      </button>
     </div>
    </header>
 
-   {TABS.map(id => { const { View } = META[id]; return <section key={id} id={`ws-panel-${id}`} role="tabpanel" aria-labelledby={`ws-tab-${id}`} className={`view ${id}-view`} hidden={tab !== id}>
-    {visited.has(id) && <ViewProvider value={{ id, active: tab === id }}><View /></ViewProvider>}
+   {TABS.map(id => { const { View } = META[id]; return <section key={id} id={`ws-panel-${id}`} role="tabpanel" aria-labelledby={`ws-tab-${id}`} className={`view ${id}-view`} hidden={about || tab !== id}>
+    {visited.has(id) && <ViewProvider value={{ id, active: !about && tab === id }}><View /></ViewProvider>}
    </section>; })}
+
+   {about && <About />}
 
    <footer className="statusbar" ref={setStatus} />
    <JointTestModal />
-   {PUBLIC && <><KeepDesign /><Welcome /></>}
+   {PUBLIC && <><KeepDesign />{!about && <Welcome />}</>}
    {toast && <div className="toast" role={toastTone === 'error' ? 'alert' : 'status'} data-tone={toastTone}><span>{toast}</span><button aria-label="Dismiss notification" onClick={dismissToast}>×</button></div>}
   </div>
  </ShellProvider>;

@@ -1,4 +1,5 @@
-import { cpSync, existsSync, rmSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { cpSync, existsSync, readFileSync, rmSync } from 'node:fs';
 import { defineConfig, type ProxyOptions, type UserConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 import type { ClientRequest } from 'node:http';
@@ -57,4 +58,18 @@ const site = (): UserConfig => {
   server: { headers: isolation }, preview: { headers: isolation },
  };
 };
-export default defineConfig(({ mode }) => mode === 'public' ? site() : own);
+/** For the About page (src/site.ts). Nothing here can stop a build: what is not known is left out. */
+async function release() {
+ // `git archive`, which the home server builds from, writes the commit into version.txt (.gitattributes); a checkout asks git.
+ let made = ''; try { made = readFileSync('version.txt', 'utf8').trim(); if (made.startsWith('$')) made = execFileSync('git', ['log', '-1', '--format=%h %cs'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim(); } catch { made = ''; }
+ let stars = 0; try {
+  const token = process.env.GITHUB_TOKEN, r = await fetch('https://api.github.com/repos/breadowners/slotly', { headers: { 'User-Agent': 'slotly-build', ...(token ? { Authorization: `Bearer ${token}` } : {}) }, signal: AbortSignal.timeout(5000) });
+  const n = r.ok ? (await r.json() as { stargazers_count?: unknown }).stargazers_count : 0; if (Number.isInteger(n)) stars = n as number;
+ } catch { /* no network: no number */ }
+ const [commit = '', date = ''] = made.split(' ');
+ return { commit, date, stars };
+}
+export default defineConfig(async ({ mode, command }) => {
+ const config = mode === 'public' ? site() : own;
+ return command === 'build' ? { ...config, define: { ...config.define, __SLOTLY_RELEASE__: await release() } } : config;
+});

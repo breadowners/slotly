@@ -33,7 +33,9 @@ jobs:
         with: { node-version: 22, cache: npm }
       - run: npm ci --no-audit --no-fund
       - run: npm run build
+      # The token (read only) is for the star count on the About page: without one GitHub answers these shared machines only rarely.
       - run: npm run site:build
+        env: { GITHUB_TOKEN: '${{ github.token }}' }
       - uses: actions/upload-artifact@v7
         with: { name: site, path: dist-public, include-hidden-files: true, if-no-files-found: error, retention-days: 7 }
 
