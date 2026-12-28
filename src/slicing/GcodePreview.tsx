@@ -8,6 +8,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { useViewActive } from '../shell';
 import type { Theme } from '../Viewport';
 import { FEATURES, layerRange, type FeatureId, type GcodeModel } from './gcode';
 import { formatMm } from './settings';
@@ -37,8 +38,14 @@ const SHORT: Partial<Record<FeatureId, string>> = { outer: 'Ext. perim.', overha
 type Feature = { base: THREE.LineSegments; top: THREE.LineSegments; rest: THREE.Color; dimmed: THREE.Color };
 type Api = { reset: () => void; top: () => void; zoom: (f: number) => void; apply: () => void };
 
-export default function GcodePreview({ model, bed, ghosts, theme, caption, titleBlock, children, compact }: Props) {
- const mount = useRef<HTMLDivElement>(null), axes = useRef<SVGSVGElement>(null), api = useRef<Api | null>(null);
+/** While its workspace is hidden the preview keeps what it last showed: a drag in Design changes the plates at every step. */
+export default function GcodePreview(props: Props) {
+ const shown = useRef(props); if (useViewActive()) shown.current = props;
+ return <Preview {...shown.current} />;
+}
+
+function Preview({ model, bed, ghosts, theme, caption, titleBlock, children, compact }: Props) {
+ const mount = useRef<HTMLDivElement>(null), axes = useRef<SVGSVGElement>(null), api = useRef<Api | null>(null), gl = useRef<THREE.WebGLRenderer | null>(null);
  const layers = model?.layerZ.length ?? 0;
  const [range, setRange] = useState<[number, number]>([0, Math.max(0, layers - 1)]);
  const [hidden, setHidden] = useState<Set<FeatureId>>(() => new Set(DEFAULT_HIDDEN));
@@ -50,10 +57,13 @@ export default function GcodePreview({ model, bed, ghosts, theme, caption, title
 
  useEffect(() => {
   const host = mount.current; if (!host) return;
-  let renderer: THREE.WebGLRenderer;
-  try { renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true }); } catch { setFailed(true); return; }
-  const C = palette(theme);
-  renderer.setPixelRatio(Math.min(devicePixelRatio, 2)); renderer.setClearColor(0x000000, 0); host.appendChild(renderer.domElement);
+  // One renderer for as long as the preview is open. A page may hold about 16 WebGL contexts, and past that the browser
+  // drops the oldest one, which is the Design view: never make one per scene.
+  if (!gl.current) {
+   try { gl.current = new THREE.WebGLRenderer({ antialias: true, alpha: true }); } catch { setFailed(true); return; }
+   gl.current.setPixelRatio(Math.min(devicePixelRatio, 2)); gl.current.setClearColor(0x000000, 0); host.appendChild(gl.current.domElement);
+  }
+  const renderer = gl.current, C = palette(theme);
   const scene = new THREE.Scene(); scene.up.set(0, 0, 1);
   const b = model?.bounds, bx0 = bed?.x0 ?? b?.minX ?? 0, by0 = bed?.y0 ?? b?.minY ?? 0, bx1 = bed?.x1 ?? b?.maxX ?? 220, by1 = bed?.y1 ?? b?.maxY ?? 220;
   const top = Math.max(b?.maxZ ?? 0, 10), span = Math.max(bx1 - bx0, by1 - by0);
@@ -139,8 +149,10 @@ export default function GcodePreview({ model, bed, ghosts, theme, caption, title
   };
   // Hidden workspace (other tab active): the host has no size, so skip rendering.
   let frame = 0; const draw = () => { frame = requestAnimationFrame(draw); if (!host.clientWidth || !host.clientHeight) return; controls.update(); renderer.render(scene, camera); gizmo(); }; draw();
-  return () => { api.current = null; cancelAnimationFrame(frame); resize.disconnect(); controls.dispose(); scene.traverse(o => { const m = o as THREE.Mesh; m.geometry?.dispose(); if (m.material) (Array.isArray(m.material) ? m.material : [m.material]).forEach(x => x.dispose()); }); renderer.dispose(); renderer.domElement.remove(); };
+  return () => { api.current = null; cancelAnimationFrame(frame); resize.disconnect(); controls.dispose(); scene.traverse(o => { const m = o as THREE.Mesh; m.geometry?.dispose(); if (m.material) (Array.isArray(m.material) ? m.material : [m.material]).forEach(x => x.dispose()); }); };
  }, [model, theme, bedKey, ghostKey]);
+ // After the scene's own cleanup (effects clean up in order), so the controls still find their canvas in the page.
+ useEffect(() => () => { const r = gl.current; gl.current = null; r?.dispose(); r?.forceContextLoss(); r?.domElement.remove(); }, []);
  useEffect(() => { api.current?.apply(); }, [range, hidden, model]);
 
  const shares = useMemo(() => {

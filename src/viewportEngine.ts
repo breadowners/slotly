@@ -913,7 +913,8 @@ export class ViewportEngine {
   for (const e of this.cache.values()) { e.geometry.dispose(); e.edges.dispose(); e.land.dispose(); e.detail.dispose(); }
   for (const e of this.rodCache.values()) { e.geometry.dispose(); e.edges.dispose(); }
   this.pickBox.dispose(); this.pickMaterial.dispose(); this.key.shadow.map?.dispose();
-  this.renderer.dispose(); this.renderer.domElement.remove();
+  // Give the WebGL context back now: a page may hold about 16, and past that the browser drops the oldest one still in use.
+  this.renderer.dispose(); this.renderer.forceContextLoss(); this.renderer.domElement.remove();
  }
 }
 
