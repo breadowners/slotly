@@ -153,7 +153,6 @@ export default function JointTestModal() {
         <div className="modal-body jt-body">
           {/* ── Left: what to do; the settings are folded away ── */}
           <div className="jt-col">
-            <p className="jt-intro">A small print that shows how loose the joints must be on your printer. Print it once, before the trays.</p>
             <ol className="steps jt-steps">
               <li>
                 <span className="step-no" aria-hidden="true">1</span>
@@ -162,21 +161,21 @@ export default function JointTestModal() {
                   <p>{testStatus === 'done' && testJob?.stats
                     ? `${formatDuration(testJob.stats.printTimeSeconds)}, ${formatGrams(testJob.stats.filamentGrams)} of filament.`
                     : testStatus === 'slicing' ? 'Slicing…' : testStatus === 'queued' ? 'Waiting to be sliced…'
-                    : `They need about ${jointTest.volumeCm3.toFixed(0)} cm³ of filament${savedPct ? `, ${savedPct}% less than the trays` : ''}.`}</p>
+                    : `About ${jointTest.volumeCm3.toFixed(0)} cm³ of filament${savedPct ? `, ${savedPct}% less than the trays` : ''}.`}</p>
                 </div>
               </li>
               <li>
                 <span className="step-no" aria-hidden="true">2</span>
                 <div>
                   <strong>Push the key into every socket</strong>
-                  <p>{jointTestConfig.mode === 'single' ? 'It should click in and hold.' : <>Small dots on the right side tell the sockets apart: <span className="mono jt-pips">●</span> is the tightest, <span className="mono jt-pips">{pipDots(jointTestConfig.mode === 'sweep5' ? 5 : 3)}</span> the loosest.</>}</p>
+                  <p>{jointTestConfig.mode === 'single' ? 'It should click in and hold.' : <>The dots tell them apart: <span className="mono jt-pips">●</span> is the tightest, <span className="mono jt-pips">{pipDots(jointTestConfig.mode === 'sweep5' ? 5 : 3)}</span> the loosest.</>}</p>
                 </div>
               </li>
               <li>
                 <span className="step-no" aria-hidden="true">3</span>
                 <div>
                   <strong>Pick the one that clicks in best</strong>
-                  <p>Slotly then uses this gap for all your trays.</p>
+                  <p>All your trays then get this gap.</p>
                   {jointTest.groups.length > 0 && (
                       <div className="jt-groups">
                         {jointTest.groups.map(g => (
@@ -302,8 +301,6 @@ export default function JointTestModal() {
                 <span>Choose a joint under “Change the test”.</span>
               </div>
             )}
-
-            {jointTest.plate && <p className="jt-tip">{jointTest.plate.parts.length} pieces, {fmt(jointTest.footprint.width)} × {fmt(jointTest.footprint.length)} mm, on the bed of your {printer.name}</p>}
 
             {jointTest.errors.length > 0 && (
               <div className="info-line error" role="alert">

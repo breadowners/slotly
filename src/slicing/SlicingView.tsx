@@ -208,7 +208,8 @@ export default function SlicingView() {
  };
  const preview = (target: number | 'test') => { setSelected(target); if (!matchMedia('(min-width: 1024px)').matches) stage.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }); };
 
- const statusbar = <StatusbarSlot>
+ // The list of plates says what is sliced; on the public site only trouble with the slicer adds to that.
+ const statusbar = (!PUBLIC || engineTone !== 'ok') && <StatusbarSlot>
   <span className="status-main" title={status?.binary ?? bridgeError?.message}><i className={statusDotClass(engineTone === 'ok' ? (run.running ? 'busy' : 'ok') : engineTone === 'busy' ? 'busy' : 'error')} />{engineTone !== 'ok' ? engine : `${sum.done} of ${sum.total} ${sum.total === 1 ? 'plate' : 'plates'} sliced${sum.stale ? `, ${sum.stale} no longer up to date` : ''}`}</span>
   {!PUBLIC && ready && <span className="seg">{engine}</span>}
  </StatusbarSlot>;
@@ -223,7 +224,7 @@ export default function SlicingView() {
  if (unavailable) return <>
   <div className="ws-empty slicing-empty sheet">
    <section className="ws-card crop" aria-labelledby="slicing-title">
-    <div><span className="micro">Sheet 02 · Slicing · PrusaSlicer engine</span><h2 id="slicing-title">{bridgeError?.unavailable ? 'Slicing runs on your computer' : status?.binary ? 'The slicing engine is not ready' : 'PrusaSlicer was not found'}</h2></div>
+    <div><h2 id="slicing-title">{bridgeError?.unavailable ? 'Slicing runs on your computer' : status?.binary ? 'The slicing engine is not ready' : 'PrusaSlicer was not found'}</h2></div>
     {bridgeError?.unavailable ? <>
      <p>This copy of Slotly has no slicer bridge. Run Slotly locally and it slices with PrusaSlicer on your machine, keeping the plate nesting from Design.</p>
      <ol className="slicing-steps">
@@ -316,7 +317,7 @@ export default function SlicingView() {
       <span className="field-label static" id="supports-label">Supports</span>
       <button role="switch" aria-checked={supports} aria-labelledby="supports-label" className="sl-switch" onClick={() => commit('support_material', !supports, base)}><span aria-hidden="true">Off</span><span aria-hidden="true">On</span></button>
      </div></Row>
-     {supports && <p className="readout-note">Trays print without overhangs; supports only add time if the slicer finds any.</p>}
+     {supports && <p className="readout-note">Trays need no supports.</p>}
      {!PUBLIC && <div className="adv">
       <div className="readout-head"><span className="field-label static">Profile overrides</span><span className="mono">key = value</span></div>
       {cfg.advanced.map(([k, v], i) => <div className="adv-row" key={i} data-error={advErrors[i] ? true : undefined}>
@@ -328,7 +329,7 @@ export default function SlicingView() {
       </div>)}
       <datalist id="slicer-settings">{Object.keys(profile?.settings ?? {}).map(k => <option key={k} value={k} />)}</datalist>
       <button className="btn secondary small adv-add" onClick={() => setAdvanced([...cfg.advanced, ['', '']])}>+ Add override</button>
-      <p className="readout-note">Tuning settings only: speeds, accelerations, cooling, infill, walls and seams, supports, ironing and retraction. G-code, motion encoding, offsets and bed geometry stay locked; the bridge checks every value.</p>
+      <p className="readout-note">For speeds, cooling, infill, walls, supports, ironing and retraction. Start G-code and bed size stay locked.</p>
      </div>}
     </Section>
     {PUBLIC && <EngineNote />}
@@ -351,8 +352,8 @@ export default function SlicingView() {
       : loadingModel || (previewId && !modelError) ? <><span className="sc-tag busy-tag"><i className="busy" />Reading</span><strong>Reading toolpaths…</strong></>
       : st === 'error' ? <><span className="sc-tag">Err</span><strong>{selectedLabel} did not slice</strong><small>{job?.error ?? modelError}</small><button className="btn secondary small" disabled={isTestSelected ? !canSliceTest : !canSlice} onClick={() => isTestSelected ? sliceTestPlate() : sliceItems([plate.index])}>Try again</button></>
       : askPrinter ? <PrinterPrompt />
-      : isTestSelected ? <><strong>Do the trays click together?</strong><small>Print these small pieces first. They show if the joints are too tight or too loose on your printer.</small><button className="btn secondary small" disabled={!canSliceTest} onClick={sliceTestPlate}>Slice the fit test</button></>
-      : <><strong>{selectedLabel} is not sliced yet</strong><small>Slicing turns a plate into a file that your printer can read (G-code).</small><button className="btn secondary small" disabled={!canSlice} onClick={() => sliceItems([plate.index])}>Slice only {selectedLabel.toLowerCase()}</button></>}
+      : isTestSelected ? <><strong>Do the trays click together?</strong><small>Print this before the trays.</small><button className="btn secondary small" disabled={!canSliceTest} onClick={sliceTestPlate}>Slice the fit test</button></>
+      : <><strong>{selectedLabel} is not sliced yet</strong><button className="btn secondary small" disabled={!canSlice} onClick={() => sliceItems([plate.index])}>Slice only {selectedLabel.toLowerCase()}</button></>}
     </div>}
     {plate && shown && st === 'stale' && <div className="issue stage-issue" role="alert" data-tone="warn"><span className="tag">Stale</span><div><strong>Out of date</strong><small>{job?.designHash !== (isTestSelected ? jointTest.hash : hashes[plate.index]) ? 'The design changed since this plate was sliced.' : 'Slicing settings changed since this plate was sliced.'}</small></div><button className="btn secondary small" disabled={isTestSelected ? !canSliceTest : !canSlice} onClick={() => isTestSelected ? sliceTestPlate() : sliceItems([plate.index])}>Re-slice</button></div>}
     {plate && shown && st === 'done' && job?.warnings?.length ? <div className="issue stage-issue" role="note" data-tone="warn"><span className="tag">Warn</span><div><strong>{job.warnings.length === 1 ? 'Slicer warning' : `${job.warnings.length} slicer warnings`}</strong><small>{job.warnings[0]}</small></div></div> : null}
@@ -377,7 +378,7 @@ export default function SlicingView() {
       ? `${testJob?.stats?.layers ?? '—'} layers · ${formatMeters(testJob?.stats?.filamentMm)}`
       : testStatus === 'stale' ? (testJob?.designHash !== jointTest.hash ? 'Test changed' : 'Settings changed')
       : testStatus === 'error' ? testJob?.error ?? 'Failed'
-      : 'Do the trays click together? Print this small piece first.';
+      : 'Print this before the trays';
      const downloadable = (testStatus === 'done' || testStatus === 'stale') && testJob?.jobId;
      return <li className="sl-plate fit-test-card" aria-current={isTestSelected || undefined}>
       <button className="pr-main" onClick={() => preview('test')} aria-label={`Fit test, ${c.text}`}>
@@ -393,7 +394,7 @@ export default function SlicingView() {
       </div>
      </li>;
     })() : <li className="fit-test-banner">
-     <div><strong>Fit test</strong><small>Do the trays click together? Print a small piece first.</small></div>
+     <div><strong>Fit test</strong><small>Print this before the trays</small></div>
      <button className="btn secondary small" onClick={() => setJointTestOpen(true)}>Set up</button>
     </li>}
     {plates.map((p, i) => {

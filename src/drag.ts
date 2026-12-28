@@ -5,10 +5,10 @@
  * A plan always carries a valid value to commit plus what the pointer asked for, so the view can show
  * the over-limit request without ever committing it.
  */
-import { buildLevels, validate, makeTiles, layoutIssue, dividerFractions, dividerRange, minSpan, withDivider, flareOf, type Axis, type Layout, type Settings, type Tile } from './geometry';
+import { buildLevels, validate, makeTiles, layoutIssue, dividerFractions, dividerRange, minSpan, trayHeightLimit, withDivider, flareOf, type Axis, type Layout, type Settings, type Tile } from './geometry';
 import { axisLimits, connectionErrors, type Connection } from './connections';
 import { BED_MARGIN, bedLimits, type Printer } from './printers';
-import { layerGrid, withLayerGrid, type Stack } from './stack';
+import { layerGrid, sizeOf, withLayerGrid, withSize, type SizeOf, type Stack } from './stack';
 import { defaultOpenJoint, defaultRodConfig, openSeamErrors, placeSpaceDividers, spaceDividerCoords, type LevelGrid, type MergedSpace, type OpenSeam, type OpenSeamJoint, type RodConfig, type UpperLevel } from './levels';
 
 export type EditContext = {
@@ -273,6 +273,36 @@ export function planLayerEdge(ctx: EditContext, axis: Axis, side: 0 | 1, delta: 
  }
  const [u0, u1] = spanAt(at);
  return { grid: gridAt(at), span: [u0 + clearance, u1 + clearance], requested: want + clearance, errors, limit, marks };
+}
+
+export type SizePlan = {
+ /** Size to commit, mm: always valid. */ size: number; /** What changes in the design for it. */ design: Pick<Stack, 'settings' | 'excluded' | 'upperLevels'>;
+ /** Size the pointer asks for. */ requested: number;
+ errors: [string | undefined, string | undefined]; limit?: Limit; marks: Mark[];
+};
+/** Snap steps for whole sizes: nobody measures a drawer to half a millimetre. */
+export const sizeStep = (mods: { shiftKey?: boolean; altKey?: boolean }) => Math.max(snapStep(mods), mods.altKey ? 0 : 1);
+/** The size a drag of the drawer (or shelf), or of the height of the trays, starts from. */
+export const startSize = (ctx: EditContext, of: SizeOf) => sizeOf(stackOf(ctx), of);
+/** Resize the drawer, the shelf or the trays as a whole to `want` mm, stopping at the closest size at which everything still fits. */
+export function planSize(ctx: EditContext, of: SizeOf, want: number): SizePlan {
+ const stack = stackOf(ctx), level = ctx.level ?? 0, start = sizeOf(stack, of), { clearance, gap } = stack.settings, single = !stack.upperLevels.length;
+ const at = (v: number) => withSize(stack, of, v, level), issueAt = (v: number) => stackIssue(at(v)), fits = (v: number) => !issueAt(v);
+ const zones = of === 'width' ? stack.settings.zoneWidths : of === 'length' ? stack.settings.zoneLengths : undefined;
+ // Where the simple rules stop it. Joints, compartments and flared walls can stop it earlier (below).
+ const lo = of === 'drawer' ? single ? 6 : sizeOf(stack, 'height') + 1 : of === 'height' ? single ? 5 : 0
+  : Math.max(20, zones ? MIN_MODULE * zones.reduce((a, b) => a + b, 0) / Math.min(...zones) + (zones.length - 1) * gap : 0) + 2 * clearance;
+ const hi = of === 'height' && single ? trayHeightLimit(stack.settings, stack.printer) : Infinity, up = (v: number) => Math.ceil(v * 10 - 1e-6) / 10;
+ let size = Math.min(hi, Math.max(up(lo), want));
+ const errors: SizePlan['errors'] = [undefined, undefined]; let limit: Limit | undefined;
+ if (!fits(size)) size = fits(start) ? backOff(fits, start, size, 10) : start;
+ if (Math.abs(size - want) > 1e-6) {
+  // The rule that binds just past the stop, not whatever fails further out.
+  const message = issueAt(size + Math.sign(want - size) * 0.11) || issueAt(want) || 'Does not fit.', label = fitLabel(message);
+  errors[0] = label; limit = { kind: 'fit', side: 0, at: size, label, message: `Stopped at ${n1(size)} mm. ${message}` };
+ }
+ const { settings, excluded, upperLevels } = at(size);
+ return { size, design: { settings, excluded, upperLevels }, requested: want, errors, limit, marks: [] };
 }
 
 /** Clear openings (top, inside the walls) of every compartment along the axis for these divider fractions. */

@@ -38,7 +38,7 @@ function search(cat: Catalog, query: string): { brand: Brand; model: Model }[] {
   .filter(x => x.score < 9 && x.brand.id !== 'Custom').sort((a, b) => a.score - b.score || a.model.name.length - b.model.name.length);
 }
 export function PrinterPicker({ onClose }: { onClose: () => void }) {
- const { choosePrinter, printer, notify } = useAppState(), [cat, setCat] = useState<Catalog | null>(null), [error, setError] = useState('');
+ const { choosePrinter, printer } = useAppState(), [cat, setCat] = useState<Catalog | null>(null), [error, setError] = useState('');
  const [query, setQuery] = useState(''), [other, setOther] = useState(false), [firmware, setFirmware] = useState('Generic Marlin Printer'), [size, setSize] = useState({ width: printer.width, length: printer.length, height: printer.height });
  useEffect(() => { let live = true; loadCatalog().then(c => { if (live) setCat(c); }, e => { if (live) setError((e as Error).message); }); return () => { live = false; }; }, []);
  const found = useMemo(() => cat && query.trim() ? search(cat, query) : null, [cat, query]);
@@ -47,14 +47,14 @@ export function PrinterPicker({ onClose }: { onClose: () => void }) {
   const next = printerFor(brand, model, dims);
   if (modelOf(next) !== modelOf(printer)) jobsStore.setConfig({ profileId: null, filamentId: null, plate: undefined, overrides: {}, advanced: [] });
   if (printerKey(next) !== printerKey(printer)) choosePrinter(next);
-  confirmPrinter(next); notify(`Set up for ${next.name}.`); onClose();
+  confirmPrinter(next); onClose();
  };
  const row = ({ brand, model }: { brand: Brand; model: Model }) => { const p = printerFor(brand, model); return <li key={`${brand.id}/${model.name}`}><button type="button" className="pp-row" onClick={() => use(brand, model)}><span>{model.name}</span><span className="mono">{p.width} × {p.length}</span></button></li>; };
  const wrong = printerErrors({ id: 'custom', name: '', ...size })[0];
  return <Modal labelledBy="pp-title" onClose={onClose} className="pp-modal">
   <header className="modal-head"><div><h2 id="pp-title">Which printer do you have?</h2></div><button className="icon-btn" aria-label="Close" onClick={onClose}>×</button></header>
   {other ? <form className="modal-body" onSubmit={e => { e.preventDefault(); const model = generic?.models.find(m => m.name === firmware); if (generic && model && !wrong) use(generic, model, size); }}>
-   <p className="pp-note">Slotly uses plain start code and careful speeds for the firmware. Compare them with your own slicer before the first print.</p>
+   <p className="pp-note">Compare the start code and speeds with your own slicer before the first print.</p>
    <div className="field"><label className="field-label static" htmlFor="pp-fw">Firmware</label><select id="pp-fw" className="select" data-autofocus value={firmware} onChange={e => setFirmware(e.target.value)}>{generic?.models.filter(m => !/tool/i.test(m.name)).map(m => <option key={m.name} value={m.name}>{m.name.replace(/^Generic | Printer$/g, '')}</option>)}</select></div>
    {(['width', 'length', 'height'] as const).map(k => <div className="field" key={k}><label className="field-label static" htmlFor={`pp-${k}`}>{k === 'height' ? 'Print height' : `Bed ${k}`}</label><span className="pp-size"><input id={`pp-${k}`} className="text-input mono" type="number" min={50} max={1000} value={Number.isFinite(size[k]) ? size[k] : ''} onChange={e => setSize(s => ({ ...s, [k]: e.target.valueAsNumber }))} /><i className="u">mm</i></span></div>)}
    {wrong && <p className="adv-error" role="alert">{wrong}</p>}
@@ -70,16 +70,15 @@ export function PrinterPicker({ onClose }: { onClose: () => void }) {
  </Modal>;
 }
 /** The printer as a row in a settings panel: its name, and the way to change it. */
-export function PrinterRow({ hint = false }: { hint?: boolean }) {
+export function PrinterRow() {
  const { printer } = useAppState(), [open, setOpen] = useState(false), ok = useConfirmed(printer);
  return <><div className="field pp-field"><span className="field-label static">Printer</span><button type="button" className="select pp-button" onClick={() => setOpen(true)} title="Choose your printer">{ok ? printer.name : 'Choose yours'}</button></div>
-  {hint && !ok && <p className="readout-note">So that every tray fits on its bed.</p>}
   {open && <PrinterPicker onClose={() => setOpen(false)} />}</>;
 }
 /** On the empty stage of the Slice page, instead of the Slice button, until the printer is known. */
 export function PrinterPrompt() {
  const { printer } = useAppState(), [open, setOpen] = useState(false), known = !!modelOf(printer);
- return <><span className="sc-tag">Printer</span><strong>{known ? `Is this your printer: ${printer.name}?` : 'Which printer do you have?'}</strong><small>G-code is made for one printer: its bed, start code and speeds.</small>
+ return <><span className="sc-tag">Printer</span><strong>{known ? `Is this your printer: ${printer.name}?` : 'Which printer do you have?'}</strong>
   <span className="pp-actions">{known && <button className="btn primary small" onClick={() => confirmPrinter(printer)}>Yes, slice for it</button>}<button className={`btn ${known ? 'secondary' : 'primary'} small`} onClick={() => setOpen(true)}>Choose {known ? 'another' : 'your printer'}</button></span>
   {open && <PrinterPicker onClose={() => setOpen(false)} />}</>;
 }
@@ -106,7 +105,7 @@ export const EngineNote = () => {
  const [cat, setCat] = useState<Catalog | null>(null);
  useEffect(() => { loadCatalog().then(setCat, () => undefined); }, []);
  const at = `engine/${cat?.engine ?? ''}/`;
- return <p className="readout-note engine-note">Sliced in this browser with OrcaSlicer’s engine and presets; your design is not uploaded. Engine: Muon3D Slicer Engine {cat?.engine}, AGPL-3.0. {cat && <><a href={`${at}LICENSE`} target="_blank" rel="noreferrer">Licence</a>, <a href={`${at}SOURCE.md`} target="_blank" rel="noreferrer">source</a>, <a href={`${at}NOTICE`} target="_blank" rel="noreferrer">authors</a></>}</p>;
+ return <p className="readout-note engine-note">Slicer: Muon3D Slicer Engine {cat?.engine} with OrcaSlicer’s engine and presets, AGPL-3.0. {cat && <><a href={`${at}LICENSE`} target="_blank" rel="noreferrer">Licence</a>, <a href={`${at}SOURCE.md`} target="_blank" rel="noreferrer">source</a>, <a href={`${at}NOTICE`} target="_blank" rel="noreferrer">authors</a></>}</p>;
 };
 
 // ---------- G-code out ----------

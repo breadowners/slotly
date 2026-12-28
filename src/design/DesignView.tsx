@@ -1,5 +1,5 @@
 /** Design workspace: calm defaults with toggle-driven progressive disclosure. */
-import React, { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import Viewport, { type ElementSelection, type PickClick } from '../Viewport';
 import { clickSelection, groupIds, isUneven, layerGrid, maxDivisions, moduleIds, selectionUp, supportedCells, withGroup, withoutGroups, type Click, type Pick3D } from '../stack';
 import { defaults, trayHeightLimit, makeTiles, layoutFits, binarySTL, tileHasSolid, tileSettings, withDivisions, withoutDivider, dividerPositions, levelFrame, resolveZones, MAX_FLARE, type Settings, type Layout, type Side, type Tile } from '../geometry';
@@ -10,7 +10,6 @@ import { DimField, MiniTile, NumField, Range, Stepper, fmt, mm, pad } from '../u
 import { COLORS, useAppState } from '../appState';
 import { download } from '../download';
 import { useDesignActions } from './actions';
-import { designs } from '../designs/store';
 import { PUBLIC } from '../site';
 import { isGeneric } from '../slicing/browser/catalog';
 import { PrinterRow } from '../slicing/browser/ui';
@@ -18,7 +17,7 @@ import FinishPanel from './FinishPanel';
 import { clampFinish, finishName, finishable, fittedPreset, followFinish, resolveFinish, type FinishPreset } from '../finish';
 import { defaultOpenJoint, divideMergedSpace, placeSpaceDividers, OPEN_JOINT_LIMITS, ROD_LIMITS, seamKey, spaceDividerCoords, spaceDividerCount, totalStackHeight, type MergedSpace, type OpenSeamJoint, type RodConfig, type RodPlacement } from '../levels';
 import { analyzeStructure, rodFix, trayKey, type StructureReport } from '../structure';
-import { StatusbarSlot, useShell, useViewActive } from '../shell';
+import { useShell, useViewActive } from '../shell';
 
 /** Space between trays in the plan, px: wide enough to click the wall between them. */ const PLAN_GAP = 9;
 const ROUNDED_PRESETS: { id: FinishPreset; label: string }[] = [{ id: 'machined', label: 'Crisp' }, { id: 'standard', label: 'Standard' }, { id: 'soft', label: 'Soft' }];
@@ -75,13 +74,13 @@ const Group = ({ title, step, aside, children }: { title: string; /** Its place 
 );
 
 /** Two ways to do it, each with a small section drawing. */
-function Choice({ label, value, options, onChange }: { label: string; /** Undefined: some trays one way, some the other. */ value?: boolean; options: { value: boolean; text: string; section: string }[]; onChange: (next: boolean) => void }) {
+function Choice({ label, value, options, onChange }: { label: string; /** Undefined: some trays one way, some the other. */ value?: boolean; options: { value: boolean; text: string; title?: string; section: string }[]; onChange: (next: boolean) => void }) {
  return <div className="seg-control full choice" role="group" aria-label={label}>
-  {options.map(o => <button key={o.text} type="button" aria-pressed={value === o.value} onClick={() => { if (value !== o.value) onChange(o.value); }}><svg width="22" height="14" viewBox="0 0 22 14" aria-hidden="true"><path d={o.section} /></svg>{o.text}</button>)}
+  {options.map(o => <button key={o.text} type="button" title={o.title} aria-pressed={value === o.value} onClick={() => { if (value !== o.value) onChange(o.value); }}><svg width="22" height="14" viewBox="0 0 22 14" aria-hidden="true"><path d={o.section} /></svg>{o.text}</button>)}
  </div>;
 }
 const PLACES = [{ value: false, text: 'In a drawer', section: 'M1 1V13H21V1M6 5V13M11 5V13M16 5V13' }, { value: true, text: 'On a shelf', section: 'M0 12.5H22M4 3V9.5H18V3M11 3V9.5' }];
-const BOTTOMS = [{ value: true, text: 'No bottom', section: 'M4 2V12M11 2V12M18 2V12' }, { value: false, text: 'With bottom', section: 'M4 2V12H18V2M11 2V12' }];
+const BOTTOMS = [{ value: true, text: 'No bottom', title: 'Prints faster, with less plastic', section: 'M4 2V12M11 2V12M18 2V12' }, { value: false, text: 'With bottom', title: 'Lift a tray out with everything in it', section: 'M4 2V12H18V2M11 2V12' }];
 
 /** Clean toggle row: shows child detail controls only while checked. */
 function ToggleOption({ label, meta, checked, disabled, onChange, children }: { label: string; meta?: string; checked: boolean; disabled?: boolean; onChange: (next: boolean) => void; children?: React.ReactNode }) {
@@ -111,22 +110,15 @@ function Strength({ report, rods, fix, onFix }: { report: StructureReport; rods:
  </div>;
 }
 
-/** First visit to the public site: what this is, in two lines. Gone with the first change, which is also the first save. */
-function Intro() {
- useSyncExternalStore(designs.subscribe, designs.version);
- if (designs.any()) return null;
- return <div className="stage-intro"><h1>Print trays that fit your drawer or shelf</h1><p>Type in its size, then click a tray to divide it. Free, no account.</p></div>;
-}
-
 export default function DesignView() {
  const {
   printer, settings, layouts, connection, color, openSeams, excluded, openJoint, upperLevels, rodConfig, activeLevel, setActiveLevel,
   setSettings, setConnection, setOpenSeams, setExcluded, setOpenJoint, setRodConfig, setColor,
-  setLevelLayout, setLevelLayoutsAll, toggleLevelSeam, addLevel, removeLevel, updateUpperLevel, restoreModule, deleteModules, editLayerGrid, setLayerCount, evenLayerGrid, setLevelGroups,
+  setLevelLayout, setLevelLayoutsAll, toggleLevelSeam, addLevel, removeLevel, updateUpperLevel, restoreModule, deleteModules, editLayerGrid, resize, setLayerCount, evenLayerGrid, setLevelGroups,
   choosePrinter, drawerId, tiles, levelTiles, levels, rods, spaces, errors: allErrors, invalid, plates, tilePlateIndex, theme, notify, undo, redo, setJointTestOpen,
 } = useAppState();
  const { setTab } = useShell(), { startFresh } = useDesignActions();
- const active = useViewActive(), [flash, setFlash] = useState('');
+ const active = useViewActive();
  const [selectedIds, setSelectedIds] = useState<string[]>(['0-0']);
  const [selectedElement, setSelectedElement] = useState<ElementSelection | null>(null);
  /** Layer the user last clicked a module on. Null while the selection is only the default one, which Delete must not act on. */
@@ -167,7 +159,8 @@ export default function DesignView() {
  if (!invalid) previewState.current = { settings, tiles, connection, openJoint, rods, levels };
 
 
- useEffect(() => { if (!flash) return; const timer = setTimeout(() => setFlash(''), 6000); return () => clearTimeout(timer); }, [flash]);
+ /** Why a drag or a typed value stopped where it did. */
+ const limited = (message: string) => notify(message, 'error');
  useEffect(() => {
   if (!active) return;
   const onKey = (e: KeyboardEvent) => {
@@ -188,8 +181,8 @@ export default function DesignView() {
  const finishRef = useRef(settings); if (finishable(settings)) finishRef.current = settings;
  const update = (key: keyof Settings, value: number) => {
   setSettings(s => {
-   const next = { ...s, [key]: value, ...(['width', 'length', 'maxTile', 'gap', 'clearance'].includes(key) ? { columnWidths: undefined, rowLengths: undefined, zoneWidths: undefined, zoneLengths: undefined, jointSplits: undefined } : {}) };
-   if (['width', 'length', 'maxTile'].includes(key) && excluded.length) {
+   const next = { ...s, [key]: value, ...(['maxTile', 'gap', 'clearance'].includes(key) ? { columnWidths: undefined, rowLengths: undefined, zoneWidths: undefined, zoneLengths: undefined, jointSplits: undefined } : {}) };
+   if (key === 'maxTile' && excluded.length) {
     const nextRz = resolveZones(next, connection, printer, openJoint, anyManualOpen);
     const total = nextRz.widths.length * nextRz.lengths.length;
     const valid = excluded.filter(id => { const [r, c] = id.split('-').map(Number); return r >= 0 && r < nextRz.lengths.length && c >= 0 && c < nextRz.widths.length; });
@@ -274,7 +267,6 @@ export default function DesignView() {
    if (!t) return;
    setLevelLayout(activeLevel, t.id, withoutDivider(t.layout, el.axis, el.index));
    setSelectedElement(null);
-   notify('Divider deleted.');
    return;
   }
   if (el.kind === 'space-divider') {
@@ -285,14 +277,12 @@ export default function DesignView() {
    if (res) {
     setLevelLayoutsAll(activeLevel, { ...(activeLv?.layouts || {}), ...res.layouts });
     setSelectedElement(null);
-    notify('Divider deleted.');
    }
    return;
   }
   if (el.kind === 'seam-wall') {
    toggleSeam(el.seam);
    setSelectedElement(null);
-   notify('Wall deleted: the two trays are joined.');
    return;
   }
   if (el.kind === 'outer-wall') {
@@ -307,7 +297,6 @@ export default function DesignView() {
    if ((settings.flare ?? 0) > 0) setSettings(s => ({ ...s, flare: 0 }));
    setLevelLayout(activeLevel, t.id, nextLayout);
    setSelectedElement(null);
-   notify(`${sideLabel(el.side)} wall deleted.`);
    return;
   }
   if (el.kind === 'floor') {
@@ -327,7 +316,6 @@ export default function DesignView() {
    if (sp) setLevelLayoutsAll(activeLevel, nextMap);
    else setLevelLayout(activeLevel, t.id, nextMap[t.id]);
    setSelectedElement(null);
-   notify('Bottom removed.');
   }
  };
  const restoreCellElements = (kind: 'walls' | 'floor') => {
@@ -345,7 +333,6 @@ export default function DesignView() {
   }
   if (activeSpace) setLevelLayoutsAll(activeLevel, nextMap);
   else setLevelLayout(activeLevel, current.id, nextMap[current.id]);
-  notify(kind === 'walls' ? 'Outer walls are back.' : 'This tray has a bottom.');
  };
  /** Keyboard actions on the selection (set below, once everything they need exists). */
  const selectionKeys = useRef<{ remove: () => void; up: () => boolean; group: () => void; ungroup: () => void }>({ remove: () => {}, up: () => false, group: () => {}, ungroup: () => {} });
@@ -398,7 +385,6 @@ export default function DesignView() {
    if (layoutFits({ ...t, layout: next }, activeSettings)) nextMap[t.id] = next;
   }
   setLevelLayoutsAll(activeLevel, nextMap);
-  notify(`All trays are divided like this one.`);
  };
  const applyDividersToSelection = (axis: 'x' | 'y', count: number) => {
   if (!selectedTiles.length) return;
@@ -457,7 +443,6 @@ export default function DesignView() {
   for (const r of rows) delete splits[`y:${r}`];
   const nextX = averaged(rz.zonesX, cols), nextY = averaged(rz.zonesY, rows);
   editLayerGrid(activeLevel, { jointSplits: Object.keys(splits).length ? splits : undefined, ...(nextX ? { zoneWidths: nextX } : {}), ...(nextY ? { zoneLengths: nextY } : {}) });
-  notify('Joint seam centered.');
  };
  const evenlyDivideSelection = () => {
   const nextMap: Record<string, Layout> = { ...(activeLv?.layouts || {}) };
@@ -478,11 +463,9 @@ export default function DesignView() {
    const nextX = averaged(rz.zonesX, [...new Set(selectedTiles.map(t => t.zoneCol ?? t.column))]), nextY = averaged(rz.zonesY, [...new Set(selectedTiles.map(t => t.zoneRow ?? t.row))]);
    if (nextX || nextY) editLayerGrid(activeLevel, { ...(nextX ? { zoneWidths: nextX } : {}), ...(nextY ? { zoneLengths: nextY } : {}) });
   }
-  notify(activeSpace ? 'Dividers evenly spaced across merged cell.' : multiSelect ? `Evenly divided ${selectedUnitCount} cells.` : 'Dividers evenly spaced.');
  };
  const resetEvenGrid = () => {
   evenLayerGrid(activeLevel);
-  notify('Grid and joint seams evenly spaced.');
  };
  const selectionInternalSeams = useMemo(() => {
   if (!multiSelect) return { closed: [] as string[], open: [] as string[] };
@@ -673,7 +656,7 @@ export default function DesignView() {
   setSelectedElement(null); setPicked(null);
   const whole = selectedList.length === activeTiles.length && activeLevel > 0, others = res.layers - (whole ? 1 : 0);
   const lost = others > 0 ? plural(others, 'layer') : res.modules ? plural(res.modules, 'tray') : '';
-  notify(`${whole ? `Layer ${activeLevel + 1}` : plural(count, 'tray')} deleted${lost ? `, plus ${lost} above with nothing left to stand on` : ''}.`);
+  if (lost) notify(`${lost} above went too, with nothing left to stand on.`);
  };
  selectionKeys.current = {
   remove: () => { if (liveSelectedElement) deleteElement(liveSelectedElement); else if (isPicked) deleteSelection(); else notify('Click a tray first, or double-click for one wall, divider or bottom.'); },
@@ -708,7 +691,7 @@ export default function DesignView() {
  const saveTray = () => {
   if (allErrors.length || !current) return;
   const lvTag = levels.length > 1 ? `L${activeLevel + 1}-` : '';
-  download(binarySTL(current, settings, connection, openJoint), `${lvTag}tray-${pad(current.index + 1)}_${mm(current.width)}x${mm(current.length)}x${current.height ?? settings.height}mm.stl`, 'model/stl'); notify('STL downloaded.');
+  download(binarySTL(current, settings, connection, openJoint), `${lvTag}tray-${pad(current.index + 1)}_${mm(current.width)}x${mm(current.length)}x${current.height ?? settings.height}mm.stl`, 'model/stl');
  };
  const hasBottom = !!current && !(activeSpace ? activeSpace.tiles : [current]).some(t => tileSettings(t, settings).bottomless);
  const inGroup = activeGroups.some(g => g.some(id => selectedSet.has(id)));
@@ -717,7 +700,7 @@ export default function DesignView() {
  /** Always in sight: under the height, or above the list of layers. */
  const bottom = <>
   <Choice label="Bottom of the trays" value={noBottom} options={BOTTOMS} onChange={on => setBottomless(on)} />
-  <p className="readout-note">{noBottom === undefined ? `${open} of ${baseTiles.length} trays have no bottom.` : noBottom ? `The ${shelf ? 'shelf' : 'drawer'} is the bottom. Prints faster, with less plastic.` : 'You can lift a tray out with everything in it.'}{open > 0 && levels.length > 1 ? ' Upper layers keep their bottom.' : ''}</p>
+  {(noBottom === undefined || open > 0 && levels.length > 1) && <p className="readout-note">{noBottom === undefined ? `${open} of ${baseTiles.length} trays have no bottom. ` : ''}{open > 0 && levels.length > 1 ? 'Upper layers keep their bottom.' : ''}</p>}
  </>;
  /** Back to the start and the way on, under the last thing to do: below the left panel on a wide screen, at the very end on a narrow one. */
  const next = <footer className="next-foot">
@@ -732,13 +715,12 @@ export default function DesignView() {
   {/* ── Left: the drawer as a whole, step by step ── */}
   <aside className="inspector" aria-label={shelf ? 'Your shelf' : 'Your drawer'}>
    <div className="panel-scroll">
-    <Group step={1} title={shelf ? 'Your shelf' : 'Your drawer'}>
+    <Group step={1} title={shelf ? 'Your shelf' : 'Your drawer'} aside={shelf ? undefined : <span className="group-aside">inside size</span>}>
      <Choice label="Where the trays go" value={shelf} options={PLACES} onChange={setPlace} />
-     <p className="readout-note">{shelf ? 'Measure the space the trays can fill.' : 'Measure the inside of your drawer.'}</p>
-     <NumField label="Width" note="left to right" value={settings.width} min={20} onChange={n => update('width', n)} />
-     <NumField label="Length" note="front to back" value={settings.length} min={20} onChange={n => update('length', n)} />
-     {!shelf && <NumField label="Height" note="bottom to top" value={settings.drawerHeight} min={6} onChange={updateDrawerHeight} />}
-     {PUBLIC ? <PrinterRow hint /> : <div className="field">
+     <DimField label="Width" value={settings.width} min={20} max={2000} grow span={800} step={1} snap={1} onChange={n => resize('width', n)} />
+     <DimField label="Length" value={settings.length} min={20} max={2000} grow span={800} step={1} snap={1} onChange={n => resize('length', n)} />
+     {!shelf && <DimField label="Height" value={settings.drawerHeight} min={6} max={500} grow span={200} step={1} snap={1} onChange={updateDrawerHeight} />}
+     {PUBLIC ? <PrinterRow /> : <div className="field">
       <label className="field-label static" htmlFor="printer-select">Printer</label>
       <select id="printer-select" className="select wide" value={printer.id} onChange={e => {
        const id = e.target.value;
@@ -771,7 +753,7 @@ export default function DesignView() {
           <span>{i === 0 ? 'Base' : `Layer ${i + 1}`}</span>
           <span className="mono dim">{lv.grid && (lv.grid.width !== undefined || lv.grid.length !== undefined) ? (f => `${fmt(f.width)}×${fmt(f.length)}×`)(levelFrame(settings, lv.grid)) : ''}{fmt(lv.height)} mm</span>
          </button>
-         {i > 0 && <button type="button" className="icon-btn small" title={`Delete Layer ${i + 1}`} aria-label={`Delete Layer ${i + 1}`} onClick={() => { removeLevel(i); notify(`Layer ${i + 1} removed.`); }}>×</button>}
+         {i > 0 && <button type="button" className="icon-btn small" title={`Delete Layer ${i + 1}`} aria-label={`Delete Layer ${i + 1}`} onClick={() => { removeLevel(i); }}>×</button>}
         </div>
         {activeLevel === i && <div className="level-card-body">
          {i === 0
@@ -783,14 +765,14 @@ export default function DesignView() {
            <DimField label="Length" value={round1(frame.length)} min={20} max={round1(fullLength)} step={1} onChange={n => editLayerGrid(i, { length: n >= round1(fullLength) ? undefined : n })} />
            {frame.width < fullWidth - 0.05 && <DimField label="From left" value={round1(frame.dx)} min={0} max={round1(fullWidth - frame.width)} step={1} onChange={n => editLayerGrid(i, { x: n || undefined })} />}
            {frame.length < fullLength - 0.05 && <DimField label="From front" value={round1(frame.dy)} min={0} max={round1(fullLength - frame.length)} step={1} onChange={n => editLayerGrid(i, { y: n || undefined })} />}
-           {lv.grid && <button type="button" className="btn secondary small" title="Use Layer 1's size, columns and rows" onClick={() => { updateUpperLevel(i, { grid: undefined, ...(sameGrid ? {} : { openSeams: [], excluded: undefined, groups: undefined }) }); notify(`Layer ${i + 1} matches Layer 1.`); }}>Match Layer 1</button>}
+           {lv.grid && <button type="button" className="btn secondary small" title="Use Layer 1's size, columns and rows" onClick={() => { updateUpperLevel(i, { grid: undefined, ...(sameGrid ? {} : { openSeams: [], excluded: undefined, groups: undefined }) }); }}>Match Layer 1</button>}
           </>}
         </div>}
        </div>)}
       </div>
      )}
      {levels.length === 1 && bottom}
-     {levels.length > 1 && <Strength report={structure} rods={rods.length} fix={moreRods} onFix={() => { updateRod({ placement: moreRods!.placement }); notify(`Rods added: ${rods.length} → ${moreRods!.rods}.`); }} />}
+     {levels.length > 1 && <Strength report={structure} rods={rods.length} fix={moreRods} onFix={() => { updateRod({ placement: moreRods!.placement }); }} />}
      {levels.length > 1 && <details className="mini-details">
       <summary><span>Support rods</span><span className="mono dim">{rodSummaryLine}</span></summary>
       <div className="mini-details-body">
@@ -851,7 +833,7 @@ export default function DesignView() {
       <details className="mini-details">
        <summary><span>Custom radii</span></summary>
        <div className="mini-details-body">
-        <FinishPanel settings={settings} setSettings={setSettings} tiles={previewState.current.tiles} connection={connection} onLimit={setFlash} />
+        <FinishPanel settings={settings} setSettings={setSettings} tiles={previewState.current.tiles} connection={connection} onLimit={limited} />
        </div>
       </details>
      </ToggleOption>
@@ -904,8 +886,7 @@ export default function DesignView() {
 
   {/* ── Center 3D Stage ── */}
   <main className="stage">
-   {PUBLIC && !invalid && <Intro />}
-   <Viewport settings={previewState.current.settings} tiles={previewState.current.tiles} selected={current?.id || '0-0'} selectedIds={selectedTiles.map(t => t.id)} selectedElement={liveSelectedElement} onSelect={handleSelect3D} onPick={handlePick3D} color={color} connection={previewState.current.connection} openJoint={previewState.current.openJoint} rods={previewState.current.rods} levels={previewState.current.levels} activeLevel={activeLevel} weak={weakKeys} theme={theme} printer={printer} editable={!invalid} onLimit={setFlash} />
+   <Viewport settings={previewState.current.settings} tiles={previewState.current.tiles} selected={current?.id || '0-0'} selectedIds={selectedTiles.map(t => t.id)} selectedElement={liveSelectedElement} onSelect={handleSelect3D} onPick={handlePick3D} color={color} connection={previewState.current.connection} openJoint={previewState.current.openJoint} rods={previewState.current.rods} levels={previewState.current.levels} activeLevel={activeLevel} weak={weakKeys} theme={theme} printer={printer} editable={!invalid} onLimit={limited} />
    {invalid && <div className="issue" role="alert"><span className="tag">Issue</span><div><strong>{allErrors[0]}</strong>{allErrors.length > 1 && <span className="mono"> +{allErrors.length - 1} more</span>}</div></div>}
   </main>
 
@@ -916,7 +897,7 @@ export default function DesignView() {
      ? <button key={lv.id} type="button" className="level-pill mono" aria-pressed={activeLevel === 0} onClick={() => setActiveLevel(0)}>L1</button>
      : <span key={lv.id} className="level-pill-group" data-active={activeLevel === i || undefined}>
       <button type="button" className="level-pill mono" aria-pressed={activeLevel === i} onClick={() => setActiveLevel(i)}>L{i + 1}</button>
-      <button type="button" className="level-del mono" title={`Delete Level ${i + 1}`} aria-label={`Delete Level ${i + 1}`} onClick={() => { removeLevel(i); notify(`Layer ${i + 1} removed.`); }}>×</button>
+      <button type="button" className="level-del mono" title={`Delete Level ${i + 1}`} aria-label={`Delete Level ${i + 1}`} onClick={() => { removeLevel(i); }}>×</button>
      </span>)}
     <button type="button" className="level-pill add mono" title="Add another stacked layer with rods" onClick={addLevel}>+ L{levels.length + 1}</button>
    </div>}
@@ -924,7 +905,7 @@ export default function DesignView() {
    <div className="panel-scroll">
     <Group step={3} title="Inside a tray" aside={<div className="cov-actions">
      {hasUnevenGrid && <button type="button" className="text-btn" title="Make all columns and rows equally wide" onClick={resetEvenGrid}>Even sizes</button>}
-     {activeLevel === 0 && excluded.length > 0 && <button type="button" className="text-btn" title="Put all deleted trays on Layer 1 back" onClick={() => { setExcluded([]); notify('All trays are back.'); }}>Restore all</button>}
+     {activeLevel === 0 && excluded.length > 0 && <button type="button" className="text-btn" title="Put all deleted trays on Layer 1 back" onClick={() => { setExcluded([]); }}>Restore all</button>}
      {activeLevel > 0 && <>
       <span className="dim">Cover</span>
       <button type="button" className="text-btn" onClick={() => setUpperCoverage('full')}>Full</button>
@@ -932,7 +913,7 @@ export default function DesignView() {
       {colsCount > 1 && <button type="button" className="text-btn" onClick={() => setUpperCoverage('left')}>Left</button>}
      </>}
     </div>}>
-     <p className="readout-note">{invalid ? 'Correct the sizes first.' : 'Click a tray to change it.'}</p>
+     {invalid && <p className="readout-note">Correct the sizes first.</p>}
      {!invalid && rowsCount > 0 && colsCount > 0 && <div className="space-grid" style={{ width: plan.width, height: plan.height, gridTemplateColumns: plan.columns.map(n => `minmax(0, ${n}fr)`).join(` ${PLAN_GAP}px `), gridTemplateRows: [...plan.rows].reverse().map(n => `minmax(0, ${n}fr)`).join(` ${PLAN_GAP}px `) }}>
       {Array.from({ length: rowsCount * 2 - 1 }, (_, gi) => {
        const isSeamRow = gi % 2 === 1;
@@ -1089,7 +1070,7 @@ export default function DesignView() {
          <Range label={`Joint seam ${js.axis.toUpperCase()}`} min={Number(minA.toFixed(1))} max={Number(maxA.toFixed(1))} step={0.5} value={Number(a.toFixed(1))} onChange={v => {
           const plan = planJointSeam(editCtx, js.axis, js.zoneIndex, js.splitIndex, js.pieces, v - a);
           editLayerGrid(activeLevel, { jointSplits: { ...(frame.settings.jointSplits || {}), [`${js.axis}:${js.zoneIndex}`]: plan.fractions } });
-          if (plan.limit) setFlash(plan.limit.message);
+          if (plan.limit) limited(plan.limit.message);
          }} />
         </div>;
        })}
@@ -1098,12 +1079,12 @@ export default function DesignView() {
         const u0 = Math.min(...activeSpace.tiles.map(t => isX ? t.x : t.y));
         const coords = spaceDividerCoords(activeSpace, axis);
         return coords.length ? <div className="divider-list" key={axis}>
-         {coords.map((c, i) => <SpaceDividerField key={`${activeLevel}-${activeSpace.id}-${axis}-${i}`} label={`${isX ? 'Vertical' : 'Horizontal'} ${i + 1}`} value={c - u0} origin={u0} plan={pos => planSpaceDivider(editCtx, activeSpace, axis, i, pos)} onCommit={patch => setLevelLayoutsAll(activeLevel, { ...(activeLv?.layouts || {}), ...patch })} onLimit={setFlash} />)}
+         {coords.map((c, i) => <SpaceDividerField key={`${activeLevel}-${activeSpace.id}-${axis}-${i}`} label={`${isX ? 'Vertical' : 'Horizontal'} ${i + 1}`} value={c - u0} origin={u0} plan={pos => planSpaceDivider(editCtx, activeSpace, axis, i, pos)} onCommit={patch => setLevelLayoutsAll(activeLevel, { ...(activeLv?.layouts || {}), ...patch })} onLimit={limited} />)}
         </div> : null;
        }) : (['x', 'y'] as const).map(axis => {
         const pos = dividerPositions(current, axis), size = axis === 'x' ? current.width : current.length;
         return pos.length ? <div className="divider-list" key={axis}>
-         {pos.map((p, i) => <DividerField key={`${activeLevel}-${current.id}-${i}`} label={`${axis === 'x' ? 'Vertical' : 'Horizontal'} ${i + 1}`} value={p} size={size} plan={n => planDivider(editCtx, current, axis, i, n / size)} onCommit={setLayout} onLimit={setFlash} />)}
+         {pos.map((p, i) => <DividerField key={`${activeLevel}-${current.id}-${i}`} label={`${axis === 'x' ? 'Vertical' : 'Horizontal'} ${i + 1}`} value={p} size={size} plan={n => planDivider(editCtx, current, axis, i, n / size)} onCommit={setLayout} onLimit={limited} />)}
         </div> : null;
        })}
       </div>
@@ -1135,11 +1116,5 @@ export default function DesignView() {
    </div>
    {next}
   </aside>
-
-  <StatusbarSlot>
-   {flash
-    ? <span className="status-main status-flash" role="alert">{flash}</span>
-    : <span className="status-main"><i className={`status-dot${invalid ? ' warn' : structure.weak.length ? ' error' : ''}`} />{invalid ? allErrors[0] : structure.weak.length ? `${structure.weak.length} upper ${structure.weak.length === 1 ? 'tray' : 'trays'} would not stay up` : 'Ready to print'}</span>}
-  </StatusbarSlot>
  </>;
 }

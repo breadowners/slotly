@@ -198,7 +198,7 @@ function PlatesPane() {
      </div>
     </li>;
    })() : <li className="fit-test-banner">
-    <div><strong>Joint fit test</strong><small>Test joint clearance before full print</small></div>
+    <div><strong>Joint fit test</strong><small>Print this before the trays</small></div>
     <button className="btn secondary small" onClick={() => app.setJointTestOpen(true)}>Setup</button>
    </li>}
    {rows.map(r => { const b = busy[String(r.i)], up = onPrinter(r.job), ver = r.job?.version ? `v${r.job.version}` : fileVersion(r.job?.filename), partNames = r.plate.parts.map(x => x.label.replace(/^Module /, '#')).join(', '); return <li key={r.i} className="plate-row" data-status={r.status}>

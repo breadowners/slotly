@@ -19,15 +19,13 @@ export default function About() {
  return <main className="about">
   <div className="about-text">
    <h1 ref={title} tabIndex={-1}>Trays for drawers and shelves, made to measure</h1>
-   <p>Type in the size of your drawer or shelf, divide it as you like, and get trays that fit your 3D printer. Slotly is free and open source.</p>
+   <p>Free and open source.{PUBLIC && ' Runs in your browser: your designs are not uploaded.'}</p>
    <div className="about-links">
     <a className="btn primary gh-btn" href={REPO} {...out} aria-label={`Slotly on GitHub${stars ? `, ${stars} ${stars === 1 ? 'star' : 'stars'}` : ''}`}><Mark /><span>GitHub</span>{stars > 0 && <b className="mono" title={stars === 1 ? '1 star' : `${stars} stars`}>{stars.toLocaleString('en-US')}</b>}</a>
     <a className="btn primary" href={reportUrl(printer.name)} {...out}><CircleDot size={16} strokeWidth={2} aria-hidden="true" /><span>Report issue</span></a>
    </div>
-   <p className="about-note">A report is public and needs a free GitHub account.</p>
-   {PUBLIC && <><h2>Your designs stay with you</h2>
-    <p>Slotly runs in your browser and keeps your drawers there.</p>
-    <EngineNote /></>}
+   <p className="about-note">Reports are public and need a GitHub account.</p>
+   {PUBLIC && <EngineNote />}
   </div>
   <div className="title-block">
    <div className="tb-cell" data-span="2"><span>Project</span><b>Slotly</b></div>

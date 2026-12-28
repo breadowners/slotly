@@ -88,7 +88,6 @@ function NotConnected() {
    </dl>
    <div className="info-line"><span className="tag">Note</span><span>If the printer is on but unreachable, allow this page in <code>moonraker.conf</code>: under <code>[authorization]</code> add <code>cors_domains: http://localhost:*</code>, then restart Moonraker.</span></div>
    <footer className="ws-card-foot">
-    <span className="readout-note mono">Moonraker API 1.5 · websocket + http</span>
     {busy ? <span className="busy-label"><i className="busy" />Connecting</span> : !mixed && <button className="btn primary" type="submit" form="printer-connect">{p.conn === 'offline' ? 'Retry' : 'Connect'} <span className="arrow">→</span></button>}
    </footer>
   </section>

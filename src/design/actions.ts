@@ -20,19 +20,18 @@ export function useDesignActions() {
    a.setLayouts({}); a.setConnection(startConnection);
    a.setOpenSeams([]); a.setExcluded([]); a.setGroups([]); a.setOpenJoint(defaultOpenJoint);
    a.setUpperLevels([]); a.setRodConfig(defaultRodConfig); a.setActiveLevel(0);
-   const kept = PUBLIC && designs.has(drawerId) ? ` “${projectName}” is in My designs.` : '';
-   notify(reset ? `Reset.${kept || ' Undo brings your drawer back.'}` : `New design.${kept}`);
+   const kept = PUBLIC && designs.has(drawerId) ? `“${projectName}” is in My designs.` : '';
+   if (reset) notify(kept || 'Undo brings your drawer back.');
   },
   /** Opens a design file as a new drawer. */
   async openFile(file: File): Promise<boolean> {
-   try { a.loadProject(parseProject(JSON.parse(await file.text())), { drawerId: newDrawerId(), name: file.name.replace(/(\.slotly)?\.json$/i, '').slice(0, 40) || 'Untitled' }); notify('Design opened.'); return true; }
+   try { a.loadProject(parseProject(JSON.parse(await file.text())), { drawerId: newDrawerId(), name: file.name.replace(/(\.slotly)?\.json$/i, '').slice(0, 40) || 'Untitled' }); return true; }
    catch { notify('Could not open this file. Choose a design that was saved from Slotly.', 'error'); return false; }
   },
-  saveFile() { download(JSON.stringify(project, null, 2), fileName(projectName), 'application/json'); notify('File downloaded.'); },
+  saveFile() { download(JSON.stringify(project, null, 2), fileName(projectName), 'application/json'); },
   /** The arranged plates for a slicer of the user's own. */
   savePack() {
    download(printPack(a.plates, a.tiles, a.settings, a.connection, project, printer, a.openJoint, a.rods, a.rodConfig), printPackName(printer), 'application/zip');
-   notify(`${a.plates.length} ${a.plates.length === 1 ? 'plate' : 'plates'} downloaded, as 3MF and STL.`);
   },
  };
 }

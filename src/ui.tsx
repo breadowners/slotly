@@ -54,7 +54,7 @@ export function Range({ label, value, min, max, step = 0.1, onChange, valueText 
  * unbounded. With span, the slider covers min..span (a practical range inside a far larger max) and expands, never
  * shrinking, to twice any larger typed value, up to max; typing still reaches max.
  */
-export function DimField({ label, value, onChange, min, max, grow = false, span, step = 0.1, unit = 'mm', hint, note, children }: FieldProps & { max: number; grow?: boolean; span?: number; children?: ReactNode }) {
+export function DimField({ label, value, onChange, min, max, grow = false, span, step = 0.1, snap, unit = 'mm', hint, note, children }: FieldProps & { max: number; grow?: boolean; span?: number; /** Step of the slider, when it should stop at whole figures. */ snap?: number; children?: ReactNode }) {
  const id = useId(), [range, setRange] = useState(0);
  useEffect(() => { if (grow && Number.isFinite(value) && value > Math.max(max, range)) setRange(Math.ceil(value * 2 / 100) * 100); }, [grow, value, max, range]);
  useEffect(() => { if (span !== undefined && Number.isFinite(value) && value > Math.max(span, range)) setRange(value * 2); }, [span, value, range]);
@@ -62,7 +62,7 @@ export function DimField({ label, value, onChange, min, max, grow = false, span,
  const sliderValue = Number.isFinite(value) ? clamp(value, min, slider) : min;
  return <div className="dim-field">
   <FieldRow id={id} label={label} value={value} onChange={onChange} min={min} max={grow ? undefined : limit} step={step} unit={unit} hint={hint} note={note} inputMax={grow ? undefined : limit} />
-  <Range label={`${label} slider`} step={unit === '°' || step < 0.1 ? step : undefined} valueText={`${sliderValue} ${unit === '°' ? 'degrees' : 'millimeters'}`} value={sliderValue} min={min} max={slider} onChange={onChange} />
+  <Range label={`${label} slider`} step={snap ?? (unit === '°' || step < 0.1 ? step : undefined)} valueText={`${sliderValue} ${unit === '°' ? 'degrees' : 'millimeters'}`} value={sliderValue} min={min} max={slider} onChange={onChange} />
   {children}
  </div>;
 }

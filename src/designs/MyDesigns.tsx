@@ -13,11 +13,9 @@ import './designs.css';
 const useDesigns = () => useSyncExternalStore(designs.subscribe, designs.version);
 /** Writes the open design on every valid change. Mounted once, by the public site. */
 export function KeepDesign() {
- const { project, projectName, drawerId, invalid, notify } = useAppState();
+ const { project, projectName, drawerId, invalid } = useAppState();
  useEffect(() => {
-  if (invalid) return; const first = !designs.any();
-  // Said once, at the very first change: there is no save button to look for.
-  if (designs.keep(drawerId, projectName, project) && first && designs.has(drawerId)) notify('Slotly saves every change. You find it in My designs.');
+  if (!invalid) designs.keep(drawerId, projectName, project);
  }, [project, projectName, drawerId, invalid]);
  return null;
 }
@@ -58,7 +56,7 @@ export default function MyDesigns() {
  const open = (d: SavedDesign) => { if (d.id !== drawerId && d.project) loadProject(d.project, { drawerId: d.id, name: d.name }); setTab('design'); };
  const act = (run: () => void) => () => { setMenu(null); setDeleting(null); setNaming(null); run(); };
  return <main className="md-page"><div className="md-sheet">
-  <header className="md-head"><div><h1>My designs</h1><p>Slotly saves every change in this browser, without an account. To keep a drawer for good, or to take it to another computer, download it.{forgets() ? ' Safari can clear saved designs after a week without a visit.' : ''}</p></div>
+  <header className="md-head"><div><h1>My designs</h1><p>Saved in this browser only. Download a design to back it up or move it.{forgets() ? ' Safari can clear them after a week without a visit.' : ''}</p></div>
    <div className="md-do"><button type="button" className="btn secondary" onClick={() => input.current?.click()}>Open a file</button><button type="button" className="btn primary" onClick={() => { startFresh(); setTab('design'); }}>New design</button></div>
    <input type="file" ref={input} hidden accept=".json" onChange={e => { const f = e.target.files?.[0]; if (f) void openFile(f).then(ok => { if (ok) setTab('design'); }); e.target.value = ''; }} />
   </header>
@@ -77,7 +75,7 @@ export default function MyDesigns() {
     {menu === d.id && <div className="md-acts">
      <button className="text-btn" disabled={!d.project} onClick={act(() => setNaming({ id: d.id, text: d.name }))}>Rename</button>
      {stored && <button className="text-btn" onClick={act(() => { if (!designs.copy(d.id, newDrawerId())) notify('There is no room for a copy in this browser.', 'error'); })}>Copy</button>}
-     <button className="text-btn" disabled={current && invalid && !stored} onClick={act(() => { download(d.text, fileName(d.name), 'application/json'); notify('File downloaded.'); })}>Download</button>
+     <button className="text-btn" disabled={current && invalid && !stored} onClick={act(() => { download(d.text, fileName(d.name), 'application/json'); })}>Download</button>
      {stored && <button className="text-btn danger" onClick={act(() => setDeleting(d.id))}>Delete</button>}
     </div>}
    </li>;

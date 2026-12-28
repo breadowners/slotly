@@ -71,11 +71,8 @@ export default function FinishPanel({ settings: s, setSettings, tiles, connectio
   {f.rim !== 'none' && <FinishField label={f.rim === 'chamfer' ? 'Rim × 45°' : 'Rim R'} value={f.rimSize} limit={limits.rimSize} step={0.05} hint="Size of the top edge break, on both sides of every wall" why={why.rimSize} note={notes.rimSize} onCommit={n => set({ rimSize: n })} onLimit={onLimit}>
    <button className="btn ghost small field-action" aria-pressed={full} disabled={full} onClick={() => choose(x => { const cur = resolveFinish(x), r = rimMax(x); return { ...x, finish: { ...cur, rim: 'fillet', rimSize: r, floor: Math.min(cur.floor, floor2(floorMax(x, r))) } }; })}>Full round</button>
   </FinishField>}
-  <FinishField label="Foot × 45°" value={f.foot} limit={limits.foot} hint="45° chamfer on the outer bottom edge" why={why.foot} note={notes.foot} onCommit={n => set({ foot: n })} onLimit={onLimit}>
-   <p className="field-note">Bottom edges get a 45° chamfer, never a fillet: a rounded bottom edge would overhang the bed. The chamfer also cancels first-layer elephant's foot.</p>
-  </FinishField>
+  <FinishField label="Foot × 45°" value={f.foot} limit={limits.foot} hint="45° chamfer on the outer bottom edge" why={why.foot} note={notes.foot} onCommit={n => set({ foot: n })} onLimit={onLimit} />
   <FinishDetail settings={s} />
   <CornerView settings={s} />
-  <p className="readout-note">Every edge is real geometry in the exported STL and 3MF. Joint tabs and sockets keep sharp mating faces, so the fit is unchanged.{rim > 0 && s.flare ? ' On a flared wall the top break trims the leaning top edge slightly.' : ''}</p>
  </>;
 }

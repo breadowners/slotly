@@ -2,7 +2,8 @@
  * The Design 3D view. Renderer, scene, camera, controls and lights are created once; update() rebuilds only
  * the trays (geometry cached per module shape), the stage when the scene bounds change, the drag handles and
  * the overlays. Direct manipulation: drag the seam between module columns/rows or a compartment divider
- * (see drag.ts for the limits). Over-limit requests render as a red ghost and are never committed.
+ * (see drag.ts for the limits), or a side of the drawer to resize it. Over-limit requests render as a red ghost and are
+ * never committed.
  */
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
@@ -11,9 +12,9 @@ import { creasedGeometry, finishParams, outlineGeometry, resolveFinish } from '.
 import { type Connection } from './connections';
 import { type Printer } from './printers';
 import { connectedSpaces, defaultOpenJoint, rodGeometry, seamKey, spaceDividerCoords, totalStackHeight, type LevelData, type LevelGrid, type MergedSpace, type OpenSeamJoint, type RodPart } from './levels';
-import { clickSelection, groupIds, type Click } from './stack';
+import { clickSelection, groupIds, type Click, type SizeOf } from './stack';
 import { drawRulers } from './rulers';
-import { moduleStart, openings, planDivider, planJointSeam, planLayerEdge, planSpaceDivider, planZoneSeam, seamAt, snapStep, snapTo, type DividerPlan, type EdgePlan, type EditContext, type JointSeamPlan, type SeamPlan, type SpaceDividerPlan } from './drag';
+import { moduleStart, openings, planDivider, planJointSeam, planLayerEdge, planSize, planSpaceDivider, planZoneSeam, seamAt, sizeStep, snapStep, snapTo, startSize, type DividerPlan, type EdgePlan, type EditContext, type JointSeamPlan, type SeamPlan, type SizePlan, type SpaceDividerPlan } from './drag';
 
 export type Theme = 'paper' | 'graphite';
 export type View = '3d' | 'top';
@@ -36,6 +37,7 @@ function readTokens(theme: Theme): Palette {
  for (const [key, name] of TOKENS) { const v = css.getPropertyValue(name).trim(); if (/^#[0-9a-f]{6}$/i.test(v)) C[key] = parseInt(v.slice(1), 16); }
  return C;
 }
+type Pointer = Pick<PointerEvent, 'pointerId' | 'clientX' | 'clientY'>;
 export type ElementSelection =
  | { kind: 'divider'; axis: Axis; index: number; tileId: string; level: number }
  | { kind: 'space-divider'; axis: Axis; index: number; spaceId: string; level: number }
@@ -49,7 +51,9 @@ export type SceneInput = {
  openJoint?: OpenSeamJoint; rods?: RodPart[]; levels?: LevelData[]; activeLevel?: number; isolateLevel?: boolean;
  /** Trays that would not stay up (structure.ts trayKey), shown in red. */ weak?: string[];
 };
-export type Handle = { id: string; kind: 'seam' | 'divider' | 'space-divider' | 'joint' | 'edge'; axis: Axis; index: number; tileId?: string; spaceId?: string; zoneIndex?: number; zoneStart?: number; a: THREE.Vector3; b: THREE.Vector3; width: number; probe: THREE.Vector3 };
+type Segment = [THREE.Vector3, THREE.Vector3];
+/** `of`, `spots` and `grip` belong to a 'size' handle: what it resizes, everything that can be grabbed for it (its wall and the end of its dimension line), and whether an arrow shows there. */
+export type Handle = { id: string; kind: 'seam' | 'divider' | 'space-divider' | 'joint' | 'edge' | 'size'; of?: SizeOf; spots?: Segment[]; grip?: boolean; axis: Axis; index: number; tileId?: string; spaceId?: string; zoneIndex?: number; zoneStart?: number; a: THREE.Vector3; b: THREE.Vector3; width: number; probe: THREE.Vector3 };
 /** A click on a tray: which module, the part under the pointer, and how deep to go (stack.ts clickSelection). */
 export type PickClick = Click<ElementSelection> & { level: number };
 export type EngineHooks = {
@@ -57,7 +61,7 @@ export type EngineHooks = {
  /** Click on a tray, or on empty space (null). */ pick: (click: PickClick | null) => void;
  /** The live design to plan a drag against (read once at drag start). */ context: () => EditContext;
  begin: () => void; end: (commit: boolean) => void;
- setSizes: (axis: Axis, sizes: number[]) => void; setFootprint?: (grid: EdgePlan['grid']) => void; setLayout: (id: string, layout: Layout, level?: number) => void;
+ setSizes: (axis: Axis, sizes: number[]) => void; /** The drawer, the shelf or the trays got another size. */ setSize?: (design: SizePlan['design']) => void; setFootprint?: (grid: EdgePlan['grid']) => void; setLayout: (id: string, layout: Layout, level?: number) => void;
  setSpaceLayouts?: (patch: Record<string, Layout>, level?: number) => void;
  setJointSplit?: (key: string, fractions: number[]) => void;
  /** Released while the pointer asked for more than the limit; the closest valid value was committed. */ limited: (message: string) => void;
@@ -65,14 +69,16 @@ export type EngineHooks = {
  /** Drawing scale at the orbit target, e.g. "1:4.2" in Top view, "NTS" in perspective (called when it changes). */ scale?: (text: string) => void;
 };
 type Anchor = 'width' | 'length' | 'height' | 'drawer' | 'bed';
-type Plan = SeamPlan | JointSeamPlan | DividerPlan | SpaceDividerPlan | EdgePlan;
-type Drag = { handle: Handle; pointerId: number; grab: number; origin: number; ctx: EditContext; start: number[]; /** Module to select once the drag moves something. */ select?: string; tile?: Tile; space?: MergedSpace; pending?: { x: number; y: number; shiftKey: boolean; altKey: boolean }; last: { x: number; y: number }; plan?: Plan; committed: string; cursor: string };
+type Plan = SeamPlan | JointSeamPlan | DividerPlan | SpaceDividerPlan | EdgePlan | SizePlan;
+type Drag = { handle: Handle; pointerId: number; grab: number; origin: number; ctx: EditContext; start: number[]; /** Module to select once the drag moves something. */ select?: string; tile?: Tile; space?: MergedSpace; /** 'size': the size at the start, the height of the spot that was grabbed, and where on screen. */ size?: { from: number; z: number; x: number; y: number }; pending?: { x: number; y: number; shiftKey: boolean; altKey: boolean }; last: { x: number; y: number }; plan?: Plan; committed: string; cursor: string };
 type Chip = { text: string; tone: 'ok' | 'error' | 'mark'; at: THREE.Vector3 };
 /** One square millimetre from the origin, scaled to the opening of a tray without a bottom. */
 const OPENING = new THREE.PlaneGeometry(1, 1).translate(0.5, 0.5, 0);
 const isJoint = (p: Plan): p is JointSeamPlan => 'fractions' in p;
 const isSeam = (p: Plan): p is SeamPlan => 'sizes' in p && !('fractions' in p);
 const isEdge = (p: Plan): p is EdgePlan => 'grid' in p;
+const isSize = (p: Plan): p is SizePlan => 'design' in p;
+const upright = (h: Handle) => h.of === 'height' || h.of === 'drawer';
 const isSpaceDivider = (p: Plan): p is SpaceDividerPlan => 'layouts' in p;
 const fmt = (n: number) => Number.isFinite(n) ? Number(n.toFixed(1)).toLocaleString('en-US') : '—';
 const unit = (axis: Axis) => axis === 'x' ? new THREE.Vector3(1, 0, 0) : new THREE.Vector3(0, 1, 0);
@@ -98,6 +104,10 @@ export class ViewportEngine {
  private hover?: Handle; private hoverPending?: PointerEvent; private drag?: Drag; private down?: { x: number; y: number; handled: boolean }; private lastClick?: { x: number; y: number; at: number; key: string };
  /** Last release that hit a limit (for the dev test hook). */ lastLimit?: { kind: string; label: string; message: string };
  private cleanup: (() => void)[] = [];
+ /** The front or left side is being dragged: the drawing starts at that corner, so the view moves along to hold the opposite side still. */
+ private slide?: { key: 'width' | 'length'; axis: Axis; from: number; by: number; to?: number };
+ /** Set after a resize: the default framing is on its way to the new size (see ease). */
+ private easing = 0; private grabZ = 0; private gripEls = new Map<string, HTMLDivElement>();
  /**
   * Materials are made once per look and reused: disposing a material's last user deletes its WebGL program, and the
   * next frame would recompile it synchronously (that cost dominated every drag step). Only geometries are rebuilt.
@@ -118,7 +128,7 @@ export class ViewportEngine {
   this.scene.up.set(0, 0, 1);
   this.camera = new THREE.PerspectiveCamera(36, host.clientWidth / Math.max(1, host.clientHeight), 0.1, 1000); this.camera.up.set(0, 0, 1);
   const controls = this.controls = new OrbitControls(this.camera, renderer.domElement); controls.enableDamping = true; controls.maxPolarAngle = Math.PI / 2 - 0.04;
-  controls.addEventListener('start', () => { this.auto = false; });
+  controls.addEventListener('start', () => { this.auto = false; this.easing = 0; });
   // Soft PCF edges (a Vogel-disk filter several texels wide), so no stair-stepped shadow edge shows on the floors.
   this.key.castShadow = true; this.key.shadow.mapSize.set(2048, 2048); this.key.shadow.radius = 4;
   this.scene.add(this.ambient, this.key, this.key.target, this.fill, this.fill.target, this.stage, this.dims, this.trays, this.overlay);
@@ -142,7 +152,7 @@ export class ViewportEngine {
    this.frame = requestAnimationFrame(draw); if (!host.clientWidth) return;
    if (this.drag?.pending) this.step();
    else if (this.hoverPending && !this.drag) { const e = this.hoverPending; this.hoverPending = undefined; const h = this.pick(e); this.setHover(h); this.setHoverTile(h ? undefined : this.trayAt(e)); }
-   this.controls.update(); this.planDepth(); this.showDetail(); this.renderer.render(this.scene, this.camera); this.place(); this.reportScale();
+   if (this.easing) this.ease(); this.controls.update(); this.planDepth(); this.showDetail(); this.renderer.render(this.scene, this.camera); this.place(); this.reportScale();
   };
   draw();
  }
@@ -175,18 +185,33 @@ export class ViewportEngine {
   camera.near = near; camera.far = far; camera.updateProjectionMatrix();
  }
  /** Exact perspective fit: the closest distance along dir at which every bounding-box corner stays inside the free band. */
- private frameTo(dir: THREE.Vector3, center: THREE.Vector3, margin = 0.84) {
+ private pose(dir: THREE.Vector3, center: THREE.Vector3, margin: number) {
   if (this.host.clientWidth < 640) margin = Math.min(0.94, margin + 0.08);
   const camera = this.camera, f = dir.clone().normalize(), back = f.clone().negate(), right = new THREE.Vector3().crossVectors(back, camera.up).normalize(), up = new THREE.Vector3().crossVectors(right, back);
   const ch = Math.max(1, this.host.clientHeight), free = Math.max(0.4, (ch - this.band.top - this.band.bottom) / ch), T = Math.tan(THREE.MathUtils.degToRad(camera.fov / 2));
   const tv = T * Math.min(0.94, margin + 0.08) * free, th = T * margin * camera.aspect, r = new THREE.Vector3();
   const d = Math.max(...this.corners.map(c => { r.copy(c).sub(center); return r.dot(f) + Math.max(Math.abs(r.dot(right)) / th, Math.abs(r.dot(up)) / tv); }));
+  return { position: f.multiplyScalar(d).add(center), target: center };
+ }
+ /** Where the default framing puts the camera: straight above for the plan, else over the front right corner. */
+ private viewPose(plan: boolean) {
+  const t = this.target;
+  return plan ? this.pose(new THREE.Vector3(0, -0.001, 1), new THREE.Vector3(t.x, t.y, 0), 0.88) : this.pose(new THREE.Vector3(1.03, -1.12, 1.24), t.clone(), 0.84);
+ }
+ private frameView(plan: boolean) {
+  this.auto = true; this.easing = 0; this.setLens(plan); const { position, target } = this.viewPose(plan);
   // A view that is still swinging from a drag would turn the new one, too: use up what is left of it first.
   this.controls.enableDamping = false; this.controls.update(); this.controls.enableDamping = true;
-  camera.position.copy(f.multiplyScalar(d).add(center)); this.controls.target.copy(center); this.controls.update(); this.planDepth();
+  this.camera.position.copy(position); this.controls.target.copy(target); this.controls.update(); this.planDepth();
  }
- reset() { this.auto = true; this.setLens(false); this.frameTo(new THREE.Vector3(1.03, -1.12, 1.24), this.target); }
- top() { this.auto = true; this.setLens(true); this.frameTo(new THREE.Vector3(0, -0.001, 1), new THREE.Vector3(this.target.x, this.target.y, 0), 0.88); }
+ /** After a resize the drawing glides back to the default framing, so the eye keeps hold of the side that was dragged. */
+ private ease() {
+  const now = performance.now(), { position, target } = this.viewPose(this.input?.view === 'top'), k = 1 - Math.exp((this.easing - now) / 80); this.easing = now;
+  if (this.camera.position.distanceTo(position) < this.radius * 0.004 || matchMedia('(prefers-reduced-motion: reduce)').matches) { this.fit(); return; }
+  this.camera.position.lerp(position, k); this.controls.target.lerp(target, k);
+ }
+ reset() { this.frameView(false); }
+ top() { this.frameView(true); }
  zoom(f: number) { this.auto = false; const c = this.camera, t = this.controls.target; c.position.sub(t).multiplyScalar(f).add(t); this.controls.update(); }
  /** Until the user moves the camera, the default framing follows the canvas size and scene bounds. */
  private fit() { if (this.input?.view === 'top') this.top(); else this.reset(); }
@@ -212,7 +237,14 @@ export class ViewportEngine {
  update(input: SceneInput) {
   const prev = this.input; this.input = input;
   const { settings: s, tiles, printer, showBed, showDrawer = false, exploded, theme, levels = [], isolateLevel = false, activeLevel = 0 } = input, C = this.C = readTokens(theme);
-  const { width: w, length: l } = s;
+  const { width: w, length: l } = s, slide = this.slide;
+  if (slide) {
+   const by = s[slide.key] - slide.from, move = by - slide.by; slide.by = by;
+   this.camera.position[slide.axis] += move; this.controls.target[slide.axis] += move;
+   // The next drag step may measure before the next frame is drawn.
+   this.camera.updateMatrixWorld();
+   if (!this.drag && s[slide.key] === slide.to) this.slide = undefined;
+  }
   const shelf = s.place === 'shelf', dH = shelf ? 0 : Number.isFinite(s.drawerHeight) && s.drawerHeight > 0 ? s.drawerHeight : s.height;
   const drawerWall = this.drawerWall = showDrawer ? Math.max(6, Math.min(12, Math.min(w, l) * 0.025)) : 0;
   const stackH = levels.length ? totalStackHeight(levels) : s.height;
@@ -290,7 +322,7 @@ export class ViewportEngine {
     const plate = new THREE.Mesh(new THREE.PlaneGeometry(printer.width, printer.length), new THREE.MeshBasicMaterial({ color: C.blueprint, transparent: true, opacity: 0.08, depthWrite: false })); plate.position.set(bedX + printer.width / 2, printer.length / 2, lift * 0.2); this.stage.add(plate);
    }
    this.anchors = [['bed', new THREE.Vector3(bedX + printer.width / 2, 0, printer.height)]];
-   if (!prev || this.auto) this.fit();
+   if (!prev || this.auto && !this.easing && this.drag?.handle.kind !== 'size') this.fit();
   }
   // A plan view carries no cast shadows (a drawing, not a scene). Intensity, not castShadow: no shader variant to compile.
   this.key.shadow.intensity = input.view === 'top' ? 0 : 1;
@@ -452,6 +484,7 @@ export class ViewportEngine {
    const at = (v: number) => isX ? new THREE.Vector3(u, v, H) : new THREE.Vector3(v, u, H), v0 = isX ? y0 : x0, v1 = isX ? y1 : x1;
    this.handles.push({ id: `edge-${axis}-${side}`, kind: 'edge', axis, index: side, a: at(v0), b: at(v1), width: s.wall, probe: at(v0 + (v1 - v0) * 0.37) });
   }
+  this.handles.push(...this.sizeHandles());
   const activeSpaces = connectedSpaces(tiles, printer);
   const mergedTileIds = new Set(activeSpaces.flatMap(sp => sp.tileIds));
   for (const t of tiles) {
@@ -475,8 +508,28 @@ export class ViewportEngine {
     });
    }
   }
-  for (const h of this.handles) { const m = new THREE.Mesh(this.pickBox, this.pickMaterial); m.userData.handle = h; this.picks.add(m); }
+  for (const h of this.handles) for (const spot of h.spots ?? [undefined]) { const m = new THREE.Mesh(this.pickBox, this.pickMaterial); m.userData = { handle: h, spot }; this.picks.add(m); }
   if (this.hover) this.hover = this.handles.find(h => h.id === this.hover!.id);
+ }
+ /** Resize the whole thing: the four sides of the drawer or shelf, and the upper ends of the two height lines. */
+ private sizeHandles(): Handle[] {
+  const { settings: s, showDrawer, dimensions, view, levels = [], activeLevel = 0 } = this.input!, V = (x: number, y: number, z: number) => new THREE.Vector3(x, y, z), out: Handle[] = [];
+  const { width: w, length: l, clearance: c } = s, shelf = s.place === 'shelf', t = this.drawerWall, off = Math.max(8, this.span * 0.07), over = off * 0.18;
+  const H = levels.length ? totalStackHeight(levels) : s.height, z = !showDrawer ? this.activeTopZ() : shelf ? 0 : s.drawerHeight;
+  for (const axis of ['x', 'y'] as const) for (const side of [0, 1] as const) {
+   const isX = axis === 'x', size = isX ? w : l, other = isX ? l : w, end = side ? size : 0, u = showDrawer ? end + (side ? t : -t) / 2 : end + (side ? -1 : 1) * (c + s.wall / 2);
+   const at = (v: number) => isX ? V(u, v, z) : V(v, u, z), a = at(0), b = at(other), spots: Segment[] = [];
+   // Without the drawer the outer walls of the trays stand for it, except where they resize their own layer.
+   if (showDrawer || !activeLevel) spots.push([a, b]);
+   if (dimensions) spots.push(isX ? [V(end, -off - over, 0), V(end, -off * 0.6, 0)] : [V(w + off * 0.6, end, 0), V(w + off + over, end, 0)]);
+   if (spots.length) out.push({ id: `size-${axis}-${side}`, kind: 'size', of: isX ? 'width' : 'length', axis, index: side, a, b, width: showDrawer ? t : s.wall, probe: at(other / 2), spots, grip: side === 1 && spots[0][0] === a });
+  }
+  if (dimensions && view !== 'top') {
+   const top = (of: SizeOf, x: number, y: number, h: number): Handle => ({ id: `size-${of}`, kind: 'size', of, axis: 'x', index: 1, a: V(x, y, h), b: V(x, y, h), width: over, probe: V(x, y, h), spots: [[V(x, y, h * 0.72), V(x, y, h + over)]] });
+   out.push(top('height', w - c, c - off * 0.55, H));
+   if (showDrawer && !shelf && s.drawerHeight > 0) out.push(top('drawer', -t - off * 0.7, -t, s.drawerHeight));
+  }
+  return out;
  }
  /** Currently selected interior divider handle on the active level, if any. */
  private selectedDividerHandle(): Handle | undefined {
@@ -547,20 +600,34 @@ export class ViewportEngine {
   const H = this.activeTopZ(), lvH = this.input.levels?.[this.input.activeLevel ?? 0]?.height ?? this.input.settings.height;
   const wpp = this.worldPerPixel(), px = e.pointerType === 'mouse' ? 6 : 14, depth = Math.max(lvH * 0.6, 2);
   for (const m of this.picks.children) {
-   const h = m.userData.handle as Handle, w = Math.max(h.width + 1, 2 * px * wpp), len = h.a.distanceTo(h.b);
+   const h = m.userData.handle as Handle, spot = m.userData.spot as Segment | undefined, w = Math.max(h.width + 1, 2 * px * wpp), len = h.a.distanceTo(h.b);
+   if (spot) { m.position.copy(spot[0]).add(spot[1]).multiplyScalar(0.5); m.scale.set(Math.max(w, Math.abs(spot[1].x - spot[0].x)), Math.max(w, Math.abs(spot[1].y - spot[0].y)), Math.max(w, Math.abs(spot[1].z - spot[0].z))); continue; }
    m.scale.set(h.axis === 'x' ? w : len, h.axis === 'x' ? len : w, depth + 1); m.position.copy(h.a).add(h.b).multiplyScalar(0.5); m.position.z = H + 1 - (depth + 1) / 2;
   }
   this.picks.updateMatrixWorld(true); this.ray(e);
   const hits = this.raycaster.intersectObjects(this.picks.children, false); if (!hits.length) return;
   const tray = this.raycaster.intersectObjects(this.meshes, false)[0], tol = 2 * px * wpp + this.input.settings.wall * 2;
-  return hits.find(hit => !tray || hit.distance <= tray.distance + tol)?.object.userData.handle as Handle | undefined;
+  const open = hits.filter(hit => !tray || hit.distance <= tray.distance + tol), handle = (hit: THREE.Intersection) => hit.object.userData.handle as Handle;
+  let best = open[0]; if (!best) return;
+  // A layer that fills the drawer has its own edge right beside the drawer's: take the one the pointer is closer to.
+  const off = (hit: THREE.Intersection) => this.raycaster.ray.distanceSqToSegment(handle(hit).a, handle(hit).b), outer = open.filter(hit => /^(edge|size)$/.test(handle(hit).kind));
+  if (outer[0] === best && outer.some(hit => handle(hit).kind === 'edge')) best = outer.reduce((a, b) => off(b) < off(a) ? b : a);
+  const spot = best.object.userData.spot as Segment | undefined; if (spot) this.grabZ = (spot[0].z + spot[1].z) / 2;
+  return handle(best);
  }
  /** Pointer on the horizontal plane at the active level's top, drawer mm. */
  private planeAt(e: { clientX: number; clientY: number }) {
   this.ray(e); const p = new THREE.Vector3();
   return this.raycaster.ray.intersectPlane(new THREE.Plane(new THREE.Vector3(0, 0, 1), -this.activeTopZ()), p) ? p : undefined;
  }
+ /** Pointer along a size handle's direction, mm: on the plane at height `z`, or up the handle's own vertical line. */
+ private sizeAt(e: { clientX: number; clientY: number }, h: Handle, z: number): number | undefined {
+  this.ray(e); const p = new THREE.Vector3(), plane = new THREE.Plane(new THREE.Vector3(0, 0, 1), -z);
+  if (upright(h)) { const facing = this.camera.position.clone().sub(this.controls.target).setZ(0); if (facing.lengthSq() < 1e-9) return; plane.setFromNormalAndCoplanarPoint(facing.normalize(), h.a); }
+  return this.raycaster.ray.intersectPlane(plane, p) ? upright(h) ? p.z : p[h.axis] : undefined;
+ }
  private cursorFor(h: Handle) {
+  if (upright(h)) return 'ns-resize';
   const a = h.probe.clone().project(this.camera), b = h.probe.clone().add(unit(h.axis).multiplyScalar(this.span * 0.05)).project(this.camera);
   return Math.abs((b.x - a.x) * this.camera.aspect) >= Math.abs(b.y - a.y) ? 'ew-resize' : 'ns-resize';
  }
@@ -603,6 +670,10 @@ export class ViewportEngine {
   this.down = { x: e.clientX, y: e.clientY, handled: false };
   if (this.drag || e.button !== 0 || !this.input?.editable || this.input.exploded) return;
   const h = this.pick(e); if (!h) return;
+  if (h.kind === 'size') {
+   if (this.holdSize(h, e, this.grabZ)) { e.stopPropagation(); e.preventDefault(); this.down.handled = true; }
+   return;
+  }
   const at = this.planeAt(e); if (!at) return;
   e.stopPropagation(); e.preventDefault(); this.down.handled = true;
   const { settings: s, printer, selected } = this.input, { frame, rz } = this.activeGrid(), tiles = this.activeTiles(), ctx = this.hooks.context(), coord = h.axis === 'x' ? at.x : at.y;
@@ -629,10 +700,26 @@ export class ViewportEngine {
   } else {
    tile = tiles.find(t => t.id === h.tileId)!; origin = (h.axis === 'x' ? tile.x : tile.y) + dividerPositions(tile, h.axis)[h.index]; select = tile.id;
   }
-  const cursor = this.cursorFor(h);
-  this.drag = { handle: h, pointerId: e.pointerId, grab: coord - origin, origin, ctx, start, select: select !== selected ? select : undefined, tile, space, committed: '', cursor, last: { x: e.clientX, y: e.clientY } };
+  this.hold(e, { handle: h, grab: coord - origin, origin, ctx, start, select: select !== selected ? select : undefined, tile, space });
+ }
+ /** Start a resize at the pointer. */
+ private holdSize(h: Handle, e: Pointer, z: number): boolean {
+  const grab = this.sizeAt(e, h, z); if (grab === undefined) return false;
+  const ctx = this.hooks.context(), key = h.of as 'width' | 'length';
+  this.easing = 0; this.slide = h.index || upright(h) ? undefined : { key, axis: h.axis, from: this.input!.settings[key], by: 0 };
+  this.hold(e, { handle: h, grab, origin: 0, ctx, start: [], size: { from: startSize(ctx, h.of!), z, x: e.clientX, y: e.clientY } });
+  return true;
+ }
+ /** The figure of a size was pulled: carry on as if its arrow had been. `down` is where the press began. */
+ pull(of: SizeOf, down: Pointer) {
+  const h = !this.drag && this.input?.editable && !this.input.exploded ? this.handles.find(x => x.of === of && x.index === 1) : undefined;
+  if (h) this.holdSize(h, down, 0);
+ }
+ private hold(e: Pointer, drag: Omit<Drag, 'pointerId' | 'committed' | 'cursor' | 'last'>) {
+  const cursor = this.cursorFor(drag.handle);
+  this.drag = { ...drag, pointerId: e.pointerId, committed: '', cursor, last: { x: e.clientX, y: e.clientY } };
   try { this.renderer.domElement.setPointerCapture(e.pointerId); } catch { /* synthetic events */ }
-  this.controls.enabled = false; this.hover = h; this.renderer.domElement.style.cursor = cursor; document.documentElement.style.cursor = cursor;
+  this.controls.enabled = false; this.hover = drag.handle; this.renderer.domElement.style.cursor = cursor; document.documentElement.style.cursor = cursor;
   this.hooks.begin();
   this.drawOverlay();
  }
@@ -685,13 +772,30 @@ export class ViewportEngine {
   const d = this.drag; if (!d) return;
   this.drag = undefined; this.controls.enabled = true; document.documentElement.style.cursor = '';
   try { this.renderer.domElement.releasePointerCapture(d.pointerId); } catch { /* already released */ }
-  this.chips = []; this.drawOverlay();
+  this.chips = [];
+  if (d.handle.kind === 'size' && d.plan) {
+   const to = (d.plan as SizePlan).size; if (this.auto) this.easing = performance.now();
+   if (this.slide) { this.slide.to = to; if (this.input?.settings[this.slide.key] === to || !d.committed) this.slide = undefined; }
+  }
+  this.drawOverlay();
  }
  /** Esc / pointer cancel: revert the whole drag. */
- cancel() { if (!this.drag) return; this.finish(); this.hooks.end(false); }
+ cancel() {
+  const s = this.slide; if (!this.drag) return;
+  if (s) { this.camera.position[s.axis] -= s.by; this.controls.target[s.axis] -= s.by; }
+  this.slide = undefined; this.finish(); this.hooks.end(false);
+ }
  /** One rAF-throttled drag step: plan against the drag-start design, commit only the valid value when it changes. */
  private step() {
   const d = this.drag!, e = d.pending!; d.pending = undefined;
+  if (d.size) {
+   const from = d.size.from, q = this.sizeAt({ clientX: e.x, clientY: e.y }, d.handle, d.size.z);
+   // A click may tremble: it takes a real move to start.
+   if (q === undefined || !d.committed && Math.hypot(e.x - d.size.x, e.y - d.size.y) <= 3) return;
+   const want = from + (this.slide ? d.grab - (q - this.slide.by) : q - d.grab), plan = d.plan = planSize(d.ctx, d.handle.of!, snapTo(want, sizeStep(e))), key = String(plan.size);
+   if (key !== d.committed && (d.committed || plan.size !== from)) { d.committed = key; this.hooks.setSize?.(plan.design); }
+   this.drawOverlay(); return;
+  }
   const at = this.planeAt({ clientX: e.x, clientY: e.y }); if (!at) return;
   const h = d.handle, pos = (h.axis === 'x' ? at.x : at.y) - d.grab, stepMm = snapStep(e), before = d.committed;
   if (h.kind === 'seam') {
@@ -732,10 +836,10 @@ export class ViewportEngine {
    const len = a.distanceTo(b), m = new THREE.Mesh(new THREE.BoxGeometry(axis === 'x' ? width : len, axis === 'x' ? len : width, 0.5), this.basic(color, opacity, false));
    m.position.copy(a).add(b).multiplyScalar(0.5); m.position.z = top; m.renderOrder = 12; this.overlay.add(m);
   };
-  const wallHighlight = (cx: number, cy: number, z0: number, z1: number, wx: number, wy: number, color: number) => {
+  const wallHighlight = (cx: number, cy: number, z0: number, z1: number, wx: number, wy: number, color: number, opacity = 0.28) => {
    const h = Math.max(0.5, z1 - z0);
    const box = new THREE.BoxGeometry(wx, wy, h);
-   const fill = new THREE.Mesh(box, this.basic(color, 0.28, false));
+   const fill = new THREE.Mesh(box, this.basic(color, opacity, false));
    fill.position.set(cx, cy, z0 + h / 2); fill.renderOrder = 11; this.overlay.add(fill);
    const edges = new THREE.LineSegments(new THREE.EdgesGeometry(box), this.lineMat(color, 0.95, false));
    edges.position.copy(fill.position); edges.renderOrder = 13; this.overlay.add(edges);
@@ -744,6 +848,8 @@ export class ViewportEngine {
   const sel = d ? undefined : this.selectedDividerHandle(), h = d?.handle || this.hover, wpp = this.worldPerPixel();
   if (!h && !sel && !selEl) return;
   const thick = (x: number) => Math.max(x, 3 * wpp);
+  if (h?.kind === 'size') this.drawSize(this.handles.find(x => x.id === h.id) ?? h, d?.plan as SizePlan | undefined, wallHighlight, thick(1));
+  if (d?.size) return;
   if (!d?.plan) {
    if (sel) {
     const lv = this.input.levels?.[this.input.activeLevel ?? 0], z0 = lv?.baseZ ?? 0;
@@ -767,10 +873,10 @@ export class ViewportEngine {
      }
     }
    }
-   if (h && (!sel || h.id !== sel.id)) bar(h.a, h.b, h.axis, thick(h.width), C.signal, d ? 1 : 0.85);
+   if (h && h.kind !== 'size' && (!sel || h.id !== sel.id)) bar(h.a, h.b, h.axis, thick(h.width), C.signal, d ? 1 : 0.85);
    return;
   }
-  if (!h) return;
+  if (!h || isSize(d.plan)) return;
   const { frame } = this.activeGrid(), low = this.input.levels?.[this.input.activeLevel ?? 0]?.baseZ ?? 0, shift = h.axis === 'x' ? frame.dx : frame.dy;
   /** The layer's extent across the drag axis. */
   const across: [number, number] = h.axis === 'x' ? [s.clearance + frame.dy, s.clearance + frame.dy + frame.length] : [s.clearance + frame.dx, s.clearance + frame.dx + frame.width];
@@ -866,6 +972,23 @@ export class ViewportEngine {
   }
  }
 
+ /** What a size handle moves: the side of the drawer or shelf, or the rim that goes up and down. */
+ private drawSize(h: Handle, plan: SizePlan | undefined, box: (cx: number, cy: number, z0: number, z1: number, wx: number, wy: number, color: number, opacity?: number) => void, line: number) {
+  const { settings: s, showDrawer, dimensions, levels = [], activeLevel = 0 } = this.input!, { width: w, length: l, clearance: c } = s, color = this.C.signal, t = this.drawerWall, shelf = s.place === 'shelf';
+  if (upright(h)) {
+   // Around the top of the drawer, or of the trays.
+   const z = h.a.z, o = h.of === 'drawer' ? t : -c, x0 = -o, x1 = w + o, y0 = -o, y1 = l + o, m = h.of === 'drawer' ? t : Math.max(line, s.wall);
+   for (const x of [x0 + m / 2, x1 - m / 2]) box(x, (y0 + y1) / 2, z - line, z, m, y1 - y0, color);
+   for (const y of [y0 + m / 2, y1 - m / 2]) box((x0 + x1) / 2, y, z - line, z, x1 - x0 - 2 * m, m, color);
+  } else {
+   const isX = h.axis === 'x', u = isX ? h.a.x : h.a.y, long = (isX ? l : w) + (showDrawer ? 2 * t : 0), mid = (isX ? l : w) / 2, m = Math.max(h.width, line), lv = levels[activeLevel];
+   const [z0, z1] = !showDrawer ? [lv?.baseZ ?? 0, h.a.z] : shelf ? [-Math.max(10, Math.min(24, t * 2)), 0] : [0, h.a.z];
+   box(isX ? u : mid, isX ? mid : u, z0, z1, isX ? m : long, isX ? long : m, color, 0.14);
+  }
+  const error = plan?.errors[0];
+  if (plan && (error || !dimensions)) this.chips.push({ text: `${fmt(plan.size)} mm${error ? ` — ${error}` : ''}`, tone: error ? 'error' : 'ok', at: h.probe });
+ }
+
  // ── Labels ──
  /** Millimeter rulers while looking straight down (redrawn only when something moved). */
  private rulers() {
@@ -887,13 +1010,23 @@ export class ViewportEngine {
    if (keep) { const hw = el.offsetWidth / 2 + 8, hh = el.offsetHeight / 2 + 8; x = Math.min(cw - hw, Math.max(hw, x)); y = Math.min(ch - hh, Math.max(hh, y)); }
    const visible = v.z < 1 && (keep || Math.abs(v.x) < 1.1 && Math.abs(v.y) < 1.1); el.style.opacity = visible ? '' : '0'; el.style.pointerEvents = visible ? '' : 'none'; el.style.transform = `translate(${x.toFixed(1)}px,${y.toFixed(1)}px) translate(-50%,-50%)`;
   };
-  // The drawer chips step aside while a drag shows its own dimensions.
-  for (const name of ['width', 'length', 'height', 'drawer', 'bed'] as const) { const el = labels[name], at = this.anchors.find(([n]) => n === name)?.[1]; if (!el) continue; if (!at) { el.style.opacity = '0'; el.style.pointerEvents = 'none'; continue; } put(el, at); if (this.drag && name !== 'bed') { el.style.opacity = '0'; el.style.pointerEvents = 'none'; } }
-  this.dims.visible = !this.drag;
+  // The drawer chips step aside while a drag shows its own dimensions. A resize works on them: its figure stands out.
+  const sizing = this.drag?.handle.kind === 'size', active = (this.drag?.handle ?? this.hover)?.of;
+  for (const name of ['width', 'length', 'height', 'drawer', 'bed'] as const) { const el = labels[name], at = this.anchors.find(([n]) => n === name)?.[1]; if (!el) continue; if (!at) { el.style.opacity = '0'; el.style.pointerEvents = 'none'; continue; } put(el, at); if (this.drag && !sizing && name !== 'bed') { el.style.opacity = '0'; el.style.pointerEvents = 'none'; } el.toggleAttribute('data-active', !!active && active === name); }
+  this.dims.visible = !this.drag || sizing;
   const layer = this.hooks.callouts();
   if (layer) {
    while (this.chipEls.length < this.chips.length) { const el = document.createElement('div'); el.className = 'dim-chip mono drag-chip'; layer.appendChild(el); this.chipEls.push(el); }
    this.chipEls.forEach((el, i) => { const c = this.chips[i]; el.hidden = !c; if (!c) return; if (el.textContent !== c.text) el.textContent = c.text; el.dataset.tone = c.tone; put(el, c.at, true); });
+   for (const h of this.handles) if (h.grip) {
+    let el = this.gripEls.get(h.id);
+    if (!el) { el = document.createElement('div'); el.className = 'size-grip'; el.setAttribute('aria-hidden', 'true'); el.innerHTML = '<svg viewBox="0 0 24 12" width="24" height="12"><path class="halo" d="M6 1 1 6l5 5M18 1l5 5-5 5M1 6h22"/><path d="M6 1 1 6l5 5M18 1l5 5-5 5M1 6h22"/></svg>'; layer.appendChild(el); this.gripEls.set(h.id, el); }
+    put(el, h.probe); el.style.pointerEvents = 'none';
+    const a = h.probe.clone().project(this.camera), b = h.probe.clone().add(unit(h.axis).multiplyScalar(this.span * 0.05)).project(this.camera);
+    el.style.transform += ` rotate(${Math.atan2(-(b.y - a.y) * ch, (b.x - a.x) * cw).toFixed(3)}rad)`;
+    el.toggleAttribute('data-active', (this.drag?.handle ?? this.hover)?.id === h.id);
+   }
+   for (const [id, el] of this.gripEls) el.hidden = !!this.drag && !sizing || !this.handles.some(h => h.id === id && h.grip);
    const showTags = !this.drag && this.plateTags.length > 0;
    while (this.plateTagEls.length < this.plateTags.length) { const el = document.createElement('div'); el.className = 'plate-3d-tag mono'; layer.appendChild(el); this.plateTagEls.push(el); }
    this.plateTagEls.forEach((el, i) => {
@@ -926,7 +1059,7 @@ export class ViewportEngine {
   return {
    hover: this.hover?.id, editable: !!this.input?.editable, exploded: !!this.input?.exploded, view: this.input?.view, auto: this.auto,
    camera: this.camera.position.toArray(), lastLimit: this.lastLimit,
-   drag: d ? { handle: d.handle.id, requested: p?.requested, committed: p ? (isSeam(p) || isJoint(p) ? p.sizes : isEdge(p) ? p.span : isSpaceDivider(p) ? p.position : p.fraction) : undefined, errors: p?.errors, limit: p?.limit && { kind: p.limit.kind, label: p.limit.label, message: p.limit.message }, marks: p?.marks, overLimit: !!p && !!(p.errors[0] || p.errors[1]) } : null,
+   drag: d ? { handle: d.handle.id, requested: p?.requested, committed: p ? (isSeam(p) || isJoint(p) ? p.sizes : isEdge(p) ? p.span : isSpaceDivider(p) ? p.position : isSize(p) ? p.size : p.fraction) : undefined, errors: p?.errors, limit: p?.limit && { kind: p.limit.kind, label: p.limit.label, message: p.limit.message }, marks: p?.marks, overLimit: !!p && !!(p.errors[0] || p.errors[1]) } : null,
    chips: this.chips.map(c => ({ text: c.text, tone: c.tone })),
   };
  }
@@ -934,7 +1067,7 @@ export class ViewportEngine {
  dispose() {
   cancelAnimationFrame(this.frame); this.resize.disconnect(); this.cleanup.forEach(f => f()); this.controls.dispose();
   this.chipEls.forEach(el => el.remove());
-  this.plateTagEls.forEach(el => el.remove());
+  this.plateTagEls.forEach(el => el.remove()); this.gripEls.forEach(el => el.remove());
   clear(this.stage, true, true); clear(this.dims); clear(this.trays, false); clear(this.overlay);
   this.mats.forEach(m => m.dispose()); this.mats.clear();
   for (const e of this.cache.values()) { e.geometry.dispose(); e.edges.dispose(); e.land.dispose(); e.detail.dispose(); }

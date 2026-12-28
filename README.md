@@ -262,6 +262,7 @@ These commands write to the local owner’s library. The first command reads Moo
 | Action | How |
 | :--- | :--- |
 | **Select a tile / zone** | Click any tray in the 3D view or in the plan on the right |
+| **Resize the drawer, shelf or trays** | Drag a side of the drawer, or the number of a size, in 3D or Top view (`1 mm` / `5 mm` with Shift / free with Alt). Click a number to type it |
 | **Resize compartments** | Drag divider handles in 3D or Top view (`0.5 mm` / `5 mm` / free snap) |
 | **Trays with or without a bottom** | **No bottom / With bottom** under the tray height, or **More for this tray** for a single one |
 | **Delete a single wall, divider, or bottom** | Double-click it in 3D, then press **`Delete`** or **`Backspace`** |

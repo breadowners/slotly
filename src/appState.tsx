@@ -15,7 +15,7 @@ import { plateHashes, type DesignInput } from './jobs';
 import { changedPaths, emptyHistory, push, record, redo as redoStep, undo as undoStep, type History } from './history';
 import { defaultOpenJoint, defaultRodConfig, type LevelData, type LevelGrid, type MergedSpace, type OpenSeam, type OpenSeamJoint, type RodConfig, type RodPart, type UpperLevel } from './levels';
 import { buildJointTestPlate, DEFAULT_JOINT_TEST_CONFIG, type JointFamily, type JointTestBuild, type JointTestConfig } from './jointTest';
-import { baseGrid, deleteModules as removeModules, layerGrid, patchBaseGrid, patchUpperGrids, withLayerCount, withEvenGrid, type DeleteResult, type Stack } from './stack';
+import { baseGrid, deleteModules as removeModules, layerGrid, patchBaseGrid, patchUpperGrids, withLayerCount, withEvenGrid, withSize, type DeleteResult, type SizeOf, type Stack } from './stack';
 import { startingRods } from './structure';
 import type { Theme } from './Viewport';
 
@@ -87,6 +87,8 @@ export type AppState = {
  deleteModules: (levelIndex: number, cellIds: string[]) => DeleteResult;
  /** Resize one layer's footprint or its columns/rows. Every other layer keeps its size. */
  editLayerGrid: (levelIndex: number, patch: Partial<LevelGrid>) => void;
+ /** Set the drawer's (or shelf's) width, length or height, or the height of the trays (the whole stack of them). */
+ resize: (of: SizeOf, size: number) => void;
  /** Give one layer `count` equal columns or rows. */
  setLayerCount: (levelIndex: number, axis: Axis, count: number) => void;
  /** Make one layer's columns and rows equal. */
@@ -328,6 +330,7 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
   if (levelIndex === 0) setSettings(s => { const next = patchBaseGrid(s, patch); return (next.flare ?? 0) > 0 && layerGrid({ ...stack, settings: next }, 0).rz.hasAutoSplit ? { ...next, flare: 0 } : next; });
   setUpperLevels(prev => patchUpperGrids(prev, levelIndex, patch, shared));
  }, [stack]);
+ const resize = useCallback((of: SizeOf, size: number) => { const next = withSize(stack, of, size, activeLevel); setSettings(next.settings); setExcluded(next.excluded); setUpperLevels(next.upperLevels); }, [stack, activeLevel]);
  const setLayerCount = useCallback((levelIndex: number, axis: Axis, count: number) => applyStack(withLayerCount(stack, levelIndex, axis, count)), [stack, applyStack]);
  const evenLayerGrid = useCallback((levelIndex: number) => applyStack(withEvenGrid(stack, levelIndex)), [stack, applyStack]);
  const deleteModules = useCallback((levelIndex: number, cellIds: string[]) => {
@@ -366,13 +369,13 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
  const value = useMemo<AppState>(() => ({
   printer, settings, layouts, connection, color, openSeams, excluded, groups, openJoint, upperLevels, rodConfig, activeLevel, setActiveLevel,
   setSettings, setLayouts, setConnection, setOpenSeams, setExcluded, setGroups, setOpenJoint, setUpperLevels, setRodConfig, setColor,
-  setLevelLayout, setLevelLayoutsAll, toggleLevelSeam, addLevel, removeLevel, updateUpperLevel, restoreModule, deleteModules, editLayerGrid, setLayerCount, evenLayerGrid, setLevelGroups,
+  setLevelLayout, setLevelLayoutsAll, toggleLevelSeam, addLevel, removeLevel, updateUpperLevel, restoreModule, deleteModules, editLayerGrid, resize, setLayerCount, evenLayerGrid, setLevelGroups,
   choosePrinter, loadProject, drawerId, setDrawerId, revisionId, setRevisionId, undo, redo, canUndo, canRedo, beginGesture, endGesture,
   tiles, levelTiles, levels, rods, spaces, errors, invalid, plates, tilePlateIndex, plateFill, bed, design, plateHashes: hashes, project,
   jointTestConfig, setJointTestConfig, jointTest, jointTestOpen, setJointTestOpen, applyTestTolerance, sliceTarget, setSliceTarget,
   theme, setTheme, projectName, setProjectName, notify, toast, toastTone, dismissToast,
  }), [printer, settings, layouts, connection, color, openSeams, excluded, groups, openJoint, upperLevels, rodConfig, activeLevel,
-  setLevelLayout, setLevelLayoutsAll, toggleLevelSeam, addLevel, removeLevel, updateUpperLevel, restoreModule, deleteModules, editLayerGrid, setLayerCount, evenLayerGrid, setLevelGroups,
+  setLevelLayout, setLevelLayoutsAll, toggleLevelSeam, addLevel, removeLevel, updateUpperLevel, restoreModule, deleteModules, editLayerGrid, resize, setLayerCount, evenLayerGrid, setLevelGroups,
   choosePrinter, loadProject, drawerId, setDrawerId, revisionId, setRevisionId, undo, redo, canUndo, canRedo, beginGesture, endGesture,
   tiles, levelTiles, levels, rods, spaces, errors, invalid, plates, tilePlateIndex, plateFill, bed, design, hashes, project,
   jointTestConfig, jointTest, jointTestOpen, applyTestTolerance, sliceTarget,

@@ -3,10 +3,11 @@
  * and what a click selects. Pure; appState applies the results and drag.ts plans against the same functions,
  * so what a drag previews is what gets committed.
  */
-import { buildLevels, cellRects, layoutIssue, levelFrame, resolveZones, type Axis, type Layout, type LevelFrame, type ResolvedZones, type Settings, type Tile } from './geometry';
+import { buildLevels, cellRects, fitZones, layoutIssue, levelFrame, resolveZones, type Axis, type Layout, type LevelFrame, type ResolvedZones, type Settings, type Tile } from './geometry';
 import { moduleGrid, type Connection } from './connections';
 import type { Printer } from './printers';
-import { isSupported, type LevelGrid, type OpenSeam, type OpenSeamJoint, type RodConfig, type UpperLevel } from './levels';
+import { finishable, followFinish } from './finish';
+import { isSupported, totalStackHeight, type LevelGrid, type OpenSeam, type OpenSeamJoint, type RodConfig, type UpperLevel } from './levels';
 
 export type Stack = {
  settings: Settings; layouts: Record<string, Layout>; connection: Connection; printer: Printer;
@@ -87,6 +88,43 @@ export function withEvenGrid(d: Stack, level: number): Stack {
  return withLayerGrid(d, level, { zoneWidths: evenZones(frame.width, gap, rz.zonesX.length), zoneLengths: evenZones(frame.length, gap, rz.zonesY.length), jointSplits: undefined });
 }
 export const isUneven = (rz: ResolvedZones) => rz.hasCustomJointSplits || [rz.zonesX, rz.zonesY].some(z => z.some(v => Math.abs(v - z[0]) > 0.05));
+
+// ── Size of the drawer or shelf, and of the trays in it ──
+/** What can be resized as a whole: the space's width, length and (a drawer's) height, and the height of the trays. */
+export type SizeOf = 'width' | 'length' | 'drawer' | 'height';
+/**
+ * A new width or length. Columns or rows the user chose stretch with it, automatic ones are worked out again. A size too
+ * small for them (half typed, say) leaves them alone, so they are back once it is large enough.
+ */
+export function withSpace(d: Stack, key: 'width' | 'length', size: number): Stack {
+ const s = d.settings, zones = key === 'width' ? s.zoneWidths ?? s.columnWidths : s.zoneLengths ?? s.rowLengths, span = size - 2 * s.clearance;
+ const fitted = zones && span - (zones.length - 1) * s.gap > 0 ? fitZones(zones, span, s.gap) : zones;
+ let settings: Settings = key === 'width' ? { ...s, width: size, zoneWidths: fitted, columnWidths: undefined } : { ...s, length: size, zoneLengths: fitted, rowLengths: undefined };
+ if (!(span > 0)) return { ...d, settings };
+ const { rz } = layerGrid({ ...d, settings }, 0);
+ // Spaces past the bed are cut into joined pieces, which need straight walls.
+ if ((s.flare ?? 0) > 0 && zones && rz.hasAutoSplit) settings = { ...settings, flare: 0 };
+ // Deleted trays that are no longer in the grid; never all of the ones that are.
+ const excluded = d.excluded.filter(id => { const [r, c] = id.split('-').map(Number); return r < rz.lengths.length && c < rz.widths.length; });
+ return { ...d, settings, excluded: excluded.length >= rz.widths.length * rz.lengths.length ? [] : excluded.length === d.excluded.length ? d.excluded : excluded };
+}
+const withTrayHeight = (d: Stack, height: number): Stack => {
+ const next = { ...d.settings, height };
+ return { ...d, settings: { ...next, finish: followFinish(finishable(d.settings) ? d.settings : next, next, buildStack(d).allTiles, d.connection) } };
+};
+/** One size of the design changed. A lower drawer takes its trays down with it; in a stack, the height of layer `level` takes up the difference. */
+export function withSize(d: Stack, of: SizeOf, size: number, level = 0): Stack {
+ if (of === 'width' || of === 'length') return withSpace(d, of, size);
+ if (of === 'drawer') {
+  const next = { ...d, settings: { ...d.settings, drawerHeight: size } };
+  return !d.upperLevels.length && size >= 6 && d.settings.height > size - 1 ? withTrayHeight(next, size - 1) : next;
+ }
+ if (!d.upperLevels.length) return withTrayHeight(d, size);
+ const levels = buildStack(d).levels, k = levels[level] ? level : levels.length - 1, height = Math.max(5, Number((levels[k].height + size - totalStackHeight(levels)).toFixed(1)));
+ return k === 0 ? withTrayHeight(d, height) : { ...d, upperLevels: d.upperLevels.map((u, i) => i === k - 1 ? { ...u, height } : u) };
+}
+/** The present value of a size. */
+export const sizeOf = (d: Stack, of: SizeOf): number => of === 'drawer' ? d.settings.drawerHeight : of !== 'height' ? d.settings[of] : d.upperLevels.length ? totalStackHeight(buildStack(d).levels) : d.settings.height;
 
 // ── Deleting modules ──
 const keep = (groups: string[][] | undefined, gone: Set<string>) => (groups || []).map(g => g.filter(id => !gone.has(id))).filter(g => g.length > 1);
