@@ -8,7 +8,7 @@ export const PUBLIC: boolean = typeof __SLOTLY_PUBLIC__ !== 'undefined' && __SLO
 
 /**
  * What the About page shows, written into the build (release() in vite.config.ts). The star count is as old as the build:
- * Slotly loads nothing from other sites, so a visitor's browser never asks GitHub for it.
+ * Slotly itself loads nothing from other sites, so a visitor's browser never asks GitHub for it.
  */
 export type Release = { commit: string; date: string; stars: number };
 declare const __SLOTLY_RELEASE__: Release | undefined;

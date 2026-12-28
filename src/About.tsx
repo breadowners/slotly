@@ -19,7 +19,7 @@ export default function About() {
  return <main className="about">
   <div className="about-text">
    <h1 ref={title} tabIndex={-1}>Trays for drawers and shelves, made to measure</h1>
-   <p>Free and open source.{PUBLIC && ' Runs in your browser: your designs are not uploaded.'}</p>
+   <p>Free and open source.{PUBLIC && ' Runs in your browser: your designs are not uploaded. Visits are counted, without personal data.'}</p>
    <div className="about-links">
     <a className="btn primary gh-btn" href={REPO} {...out} aria-label={`Slotly on GitHub${stars ? `, ${stars} ${stars === 1 ? 'star' : 'stars'}` : ''}`}><Mark /><span>GitHub</span>{stars > 0 && <b className="mono" title={stars === 1 ? '1 star' : `${stars} stars`}>{stars.toLocaleString('en-US')}</b>}</a>
     <a className="btn primary" href={reportUrl(printer.name)} {...out}><CircleDot size={16} strokeWidth={2} aria-hidden="true" /><span>Report issue</span></a>

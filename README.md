@@ -197,6 +197,7 @@ npm run site:printers  # after a new engine version: rebuilds the printer list a
 - GitHub publishes it after every push to `main`: see [Updates](#updates).
 - The slicing engine is the unmodified [Muon3D Slicer Engine](https://github.com/Muon-3D/muon3d-slicer-engine) (OrcaSlicer's slicer as WebAssembly, AGPL-3.0). It is not part of this repository; the site serves it with its licence, authors and source links, and the Slice page links to them.
 - `site/_headers` holds the response headers for Cloudflare Pages. With the two cross-origin isolation headers slicing uses several cores; on hosts without them it uses one and is slower.
+- Visits are counted with Cloudflare Web Analytics, without cookies or personal data. Cloudflare Pages adds the counter when it publishes (Workers & Pages → slotly-app → Metrics), and `site/_headers` allows it. It is not in the code, so your own copy counts nothing.
 - G-code from the site is checked for size and missing parts, but none of it has been printed yet: the calibration below was done with PrusaSlicer. Watch the first layer closely, and compare the start code with your own slicer before a first print.
 
 ## Updates
