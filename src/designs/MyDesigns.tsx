@@ -17,7 +17,7 @@ export function KeepDesign() {
  useEffect(() => {
   if (invalid) return; const first = !designs.any();
   // Said once, at the very first change: there is no save button to look for.
-  if (designs.keep(drawerId, projectName, project) && first && designs.has(drawerId)) notify('Slotly saves every change. You find this drawer in My designs.');
+  if (designs.keep(drawerId, projectName, project) && first && designs.has(drawerId)) notify('Slotly saves every change. You find it in My designs.');
  }, [project, projectName, drawerId, invalid]);
  return null;
 }

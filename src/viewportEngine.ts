@@ -68,6 +68,8 @@ type Anchor = 'width' | 'length' | 'height' | 'drawer' | 'bed';
 type Plan = SeamPlan | JointSeamPlan | DividerPlan | SpaceDividerPlan | EdgePlan;
 type Drag = { handle: Handle; pointerId: number; grab: number; origin: number; ctx: EditContext; start: number[]; /** Module to select once the drag moves something. */ select?: string; tile?: Tile; space?: MergedSpace; pending?: { x: number; y: number; shiftKey: boolean; altKey: boolean }; last: { x: number; y: number }; plan?: Plan; committed: string; cursor: string };
 type Chip = { text: string; tone: 'ok' | 'error' | 'mark'; at: THREE.Vector3 };
+/** One square millimetre from the origin, scaled to the opening of a tray without a bottom. */
+const OPENING = new THREE.PlaneGeometry(1, 1).translate(0.5, 0.5, 0);
 const isJoint = (p: Plan): p is JointSeamPlan => 'fractions' in p;
 const isSeam = (p: Plan): p is SeamPlan => 'sizes' in p && !('fractions' in p);
 const isEdge = (p: Plan): p is EdgePlan => 'grid' in p;
@@ -88,7 +90,7 @@ export class ViewportEngine {
   * fillets' upper tangents once the smallest fillet spans ~3 px.
   */
  private detailGap = Infinity; private detailShown = false; private landGap = Infinity; private landShown = false;
- private meshes: THREE.Mesh[] = []; private handles: Handle[] = []; private pickBox = new THREE.BoxGeometry(1, 1, 1); private pickMaterial = new THREE.MeshBasicMaterial();
+ private meshes: THREE.Mesh[] = []; private openings: THREE.Mesh[] = []; private handles: Handle[] = []; private pickBox = new THREE.BoxGeometry(1, 1, 1); private pickMaterial = new THREE.MeshBasicMaterial();
  private input?: SceneInput; private stageKey = ''; private corners: THREE.Vector3[] = []; private target = new THREE.Vector3(); private radius = 1; private span = 1;
  private drawerWall = 0; private anchors: [Anchor, THREE.Vector3][] = []; private chips: Chip[] = []; private chipEls: HTMLDivElement[] = [];
  private plateTags: { text: string; selected: boolean; weak: boolean; at: THREE.Vector3 }[] = []; private plateTagEls: HTMLDivElement[] = [];
@@ -179,6 +181,8 @@ export class ViewportEngine {
   const ch = Math.max(1, this.host.clientHeight), free = Math.max(0.4, (ch - this.band.top - this.band.bottom) / ch), T = Math.tan(THREE.MathUtils.degToRad(camera.fov / 2));
   const tv = T * Math.min(0.94, margin + 0.08) * free, th = T * margin * camera.aspect, r = new THREE.Vector3();
   const d = Math.max(...this.corners.map(c => { r.copy(c).sub(center); return r.dot(f) + Math.max(Math.abs(r.dot(right)) / th, Math.abs(r.dot(up)) / tv); }));
+  // A view that is still swinging from a drag would turn the new one, too: use up what is left of it first.
+  this.controls.enableDamping = false; this.controls.update(); this.controls.enableDamping = true;
   camera.position.copy(f.multiplyScalar(d).add(center)); this.controls.target.copy(center); this.controls.update(); this.planDepth();
  }
  reset() { this.auto = true; this.setLens(false); this.frameTo(new THREE.Vector3(1.03, -1.12, 1.24), this.target); }
@@ -209,7 +213,7 @@ export class ViewportEngine {
   const prev = this.input; this.input = input;
   const { settings: s, tiles, printer, showBed, showDrawer = false, exploded, theme, levels = [], isolateLevel = false, activeLevel = 0 } = input, C = this.C = readTokens(theme);
   const { width: w, length: l } = s;
-  const dH = Number.isFinite(s.drawerHeight) && s.drawerHeight > 0 ? s.drawerHeight : s.height;
+  const shelf = s.place === 'shelf', dH = shelf ? 0 : Number.isFinite(s.drawerHeight) && s.drawerHeight > 0 ? s.drawerHeight : s.height;
   const drawerWall = this.drawerWall = showDrawer ? Math.max(6, Math.min(12, Math.min(w, l) * 0.025)) : 0;
   const stackH = levels.length ? totalStackHeight(levels) : s.height;
   const zSpread = exploded && levels.length > 1 ? Math.max(22, stackH * 0.28) : 0;
@@ -225,7 +229,7 @@ export class ViewportEngine {
   const x1 = Math.max(w + drawerWall, ...tiles.map(t => t.x + t.width + offset(t)[0])), ty1 = Math.max(l + drawerWall, ...tiles.map(t => t.y + t.length + offset(t)[1]));
   const bedX = tx0 - Math.max(40, w * 0.1) - printer.width;
   const x0 = showBed ? bedX : tx0, y1 = showBed ? Math.max(ty1, printer.length) : ty1, bh = Math.max(h, showDrawer ? dH : 0, showBed ? printer.height : 0);
-  const stageKey = [theme, C.ink, w, l, h, stackH, cell, x0, y0, x1, y1, bh, showDrawer && dH, showBed && `${printer.width}x${printer.length}x${printer.height}`].join('|');
+  const stageKey = [theme, C.ink, w, l, h, stackH, cell, x0, y0, x1, y1, bh, showDrawer && dH, showDrawer && shelf, showBed && `${printer.width}x${printer.length}x${printer.height}`].join('|');
   if (stageKey !== this.stageKey) {
    this.stageKey = stageKey;
    const bw = x1 - x0, bl = y1 - y0;
@@ -243,10 +247,12 @@ export class ViewportEngine {
    this.fill.position.copy(new THREE.Vector3(0.55, 0.45, 0.7).multiplyScalar(radius * 3).add(target)); this.fill.target.position.copy(target);
    clear(this.stage, true, true);
    const ground = Math.max(bw, bl) * 5 + bh * 4, lift = Math.max(0.05, Math.min(0.6, radius / 1000));
-   const plane = new THREE.Mesh(new THREE.PlaneGeometry(ground * 1.4, ground * 1.4), new THREE.ShadowMaterial({ opacity: C.shadow })); plane.position.set(target.x, target.y, -lift); plane.receiveShadow = true; this.stage.add(plane);
+   // A shelf is a board, so what it stands on lies below its thickness.
+   const board = showDrawer && shelf ? Math.max(10, Math.min(24, drawerWall * 2)) : 0;
+   const plane = new THREE.Mesh(new THREE.PlaneGeometry(ground * 1.4, ground * 1.4), new THREE.ShadowMaterial({ opacity: C.shadow })); plane.position.set(target.x, target.y, -lift - board); plane.receiveShadow = true; this.stage.add(plane);
    // A hairline ground grid under the part only (the dot-grid paper shows around it), in whole cells.
    const divisions = Math.min(400, Math.ceil((Math.max(bw, bl) + 4 * cell) / cell / 2) * 2), gx = Math.round(target.x / cell) * cell, gy = Math.round(target.y / cell) * cell;
-   const grid = new THREE.GridHelper(cell * divisions, divisions, C.rule, C.ruleSoft); grid.rotation.x = Math.PI / 2; grid.position.set(gx, gy, -lift * 0.6);
+   const grid = new THREE.GridHelper(cell * divisions, divisions, C.rule, C.ruleSoft); grid.rotation.x = Math.PI / 2; grid.position.set(gx, gy, -lift * 0.6 - board);
    // Drawn first in the opaque pass without writing depth: trays (whose faces carry a polygon offset) always cover it.
    const gridMaterial = grid.material as THREE.Material; gridMaterial.depthWrite = false; grid.renderOrder = -1; this.stage.add(grid);
    // Drawer inside outline as a blueprint center line (long dash · dot), only when the edge clearance leaves it visibly clear of the trays.
@@ -261,16 +267,22 @@ export class ViewportEngine {
     const addPanel = (sx: number, sy: number, sz: number, cx: number, cy: number, cz: number, mat: THREE.Material) => {
      const geo = new THREE.BoxGeometry(sx, sy, sz);
      const mesh = new THREE.Mesh(geo, mat);
-     mesh.position.set(cx, cy, cz); mesh.renderOrder = 2; this.stage.add(mesh);
+     mesh.position.set(cx, cy, cz); mesh.renderOrder = 2; mesh.receiveShadow = shelf; this.stage.add(mesh);
      const edges = new THREE.LineSegments(new THREE.EdgesGeometry(geo), edgeMat);
      edges.position.copy(mesh.position); edges.renderOrder = 3; this.stage.add(edges);
     };
+    if (shelf) {
+     // A board a little larger than the space the trays fill: nothing around them, nothing above.
+     floorMat.opacity *= 2; edgeMat.opacity = 0.75;
+     addPanel(w + 2 * t, l + 2 * t, board - lift, w / 2, l / 2, -lift - (board - lift) / 2, floorMat);
+    } else {
     // Bottom panel (under z = 0) + 4 exterior walls enclosing the exact inside cavity [0..w] × [0..l] × [0..dH]
     addPanel(w + 2 * t, l + 2 * t, tb, w / 2, l / 2, -tb / 2, floorMat);
     addPanel(t, l, dH, -t / 2, l / 2, dH / 2, wallMat);
     addPanel(t, l, dH, w + t / 2, l / 2, dH / 2, wallMat);
     addPanel(w + 2 * t, t, dH, w / 2, -t / 2, dH / 2, wallMat);
     addPanel(w + 2 * t, t, dH, w / 2, l + t / 2, dH / 2, wallMat);
+    }
    }
    if (showBed) {
     const box = new THREE.BoxGeometry(printer.width, printer.length, printer.height);
@@ -309,7 +321,7 @@ export class ViewportEngine {
    seg(V(x, y, 0), V(x, y, H), V(x, c - gap, 0), V(x, y - over, 0), V(x, c - gap, H), V(x, y - over, H)); head(V(x, y, 0), Z.clone().negate(), face); head(V(x, y, H), Z, face);
    this.anchors.push(['height', V(x, y, H / 2)]);
    // The drawer's own height at its left corner, so it is never mistaken for the height of the trays.
-   if (showDrawer && s.drawerHeight > 0) {
+   if (showDrawer && s.place !== 'shelf' && s.drawerHeight > 0) {
     const t = this.drawerWall, dx = -t - off * 0.7, D = s.drawerHeight;
     seg(V(dx, -t, 0), V(dx, -t, D), V(-t - gap, -t, 0), V(dx - over, -t, 0), V(-t - gap, -t, D), V(dx - over, -t, D)); head(V(dx, -t, 0), Z.clone().negate(), face); head(V(dx, -t, D), Z, face);
     this.anchors.push(['drawer', V(dx, -t, D / 2)]);
@@ -334,7 +346,7 @@ export class ViewportEngine {
  private buildTrays(offset: (t: Tile) => number[], zSpread: number) {
   const { settings: s, tiles, selected, selectedIds, color, connection, openJoint = defaultOpenJoint, rods = [], levels = [], activeLevel = 0, isolateLevel = false, showPlates = false, tilePlateIndex, platePartCounts, weak = [] } = this.input!, C = this.C;
   const selSet = new Set(selectedIds?.length ? selectedIds : [selected]);
-  clear(this.trays, false); this.meshes = []; this.lines.clear(); this.plateTags = [];
+  clear(this.trays, false); this.meshes = []; this.openings = []; this.lines.clear(); this.plateTags = [];
   // Matte material in the chosen finish; crisp edges. Selected: signal edges, a faint orange cast. Faces sit a hair
   // behind their edge lines (polygon offset), so the lines always win the depth test.
   const base = new THREE.Color(color), dark = base.r * 0.2126 + base.g * 0.7152 + base.b * 0.0722 < 0.12;
@@ -363,6 +375,11 @@ export class ViewportEngine {
    mesh.castShadow = true; mesh.receiveShadow = true; mesh.userData.tileId = tile.id; mesh.userData.level = tile.level ?? 0; mesh.userData.tileKey = tk; this.trays.add(mesh); this.meshes.push(mesh);
    // A second click can come before the next frame: the new tray must be where the pointer looks for it.
    mesh.updateMatrixWorld();
+   if (tileSettings(tile, s).bottomless) {
+    // A tray without a bottom is still one tray: the opening takes the click, and shows that it is selected.
+    const opening = new THREE.Mesh(OPENING, this.basic(C.signal, 0.16)); opening.scale.set(tile.width, tile.length, 1); opening.position.copy(mesh.position); opening.renderOrder = 4; opening.visible = isSelected;
+    opening.userData = { ...mesh.userData }; this.trays.add(opening); opening.updateMatrixWorld(); this.openings.push(opening);
+   }
    const lines = new THREE.LineSegments(entry.edges, isSelected ? pickedEdge : this.hoverKeys.includes(tk) ? hoverEdge : edge); lines.position.copy(mesh.position); lines.userData = { selected: isSelected }; this.trays.add(lines); this.lines.set(tk, lines);
    for (const tier of ['land', 'detail'] as const) if (entry[tier].getAttribute('position').count) { const child = new THREE.LineSegments(entry[tier], lines.material); child.userData.tier = tier; child.visible = tier === 'land' ? this.landShown : this.detailShown; lines.add(child); }
    if (showPlates && tilePlateIndex && tk in tilePlateIndex) {
@@ -548,7 +565,9 @@ export class ViewportEngine {
   return Math.abs((b.x - a.x) * this.camera.aspect) >= Math.abs(b.y - a.y) ? 'ew-resize' : 'ns-resize';
  }
  /** Tray under the pointer (hover highlights whatever a click would select, in blueprint). */
- private trayAt(e: PointerEvent) { this.ray(e); return this.raycaster.intersectObjects(this.meshes, false)[0]?.object.userData.tileKey as string | undefined; }
+ private trayAt(e: PointerEvent) { this.ray(e); return this.trayHit()?.object.userData.tileKey as string | undefined; }
+ /** The tray on the pointer's ray: its walls and bottom first, then the opening of one without a bottom. */
+ private trayHit(): THREE.Intersection | undefined { return this.raycaster.intersectObjects(this.meshes, false)[0] ?? this.raycaster.intersectObjects(this.openings, false)[0]; }
  private unitKeysFor(tk: string | undefined): string[] {
   if (!tk || !this.input) return [];
   const [lvStr, id] = tk.split(':'), lv = Number(lvStr);
@@ -642,7 +661,7 @@ export class ViewportEngine {
  /** Report a click: the module and the part under the pointer (a wall top is a handle, which knows its part exactly). */
  private click(e: PointerEvent, handle?: Handle) {
   const lv = this.input?.activeLevel ?? 0; this.ray(e);
-  const hit = this.raycaster.intersectObjects(this.meshes, false)[0], hitId = hit?.object.userData.tileId as string | undefined, onLayer = hit?.object.userData.level === lv;
+  const hit = this.trayHit(), hitId = hit?.object.userData.tileId as string | undefined, onLayer = hit?.object.userData.level === lv;
   let id: string | undefined, level = lv, part: ElementSelection | null = null;
   if (handle?.kind === 'divider') { id = handle.tileId; part = { kind: 'divider', axis: handle.axis, index: handle.index, tileId: handle.tileId!, level: lv }; }
   else if (handle?.kind === 'space-divider') {

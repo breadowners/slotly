@@ -1,6 +1,6 @@
 # Slotly
 
-**Turn inside-drawer measurements into interlocking, zero-glue 3D-printed organizers — designed, calibrated, nested, sliced, and printed from one browser workspace.**
+**Turn the measurements of a drawer or a shelf into interlocking, zero-glue 3D-printed organizers — designed, calibrated, nested, sliced, and printed from one browser workspace.**
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 ![React + TypeScript + Three.js](https://img.shields.io/badge/Stack-React%20%7C%20TypeScript%20%7C%20Three.js-18181b)
@@ -18,8 +18,9 @@ Store-bought drawer trays never match real furniture dimensions. Grid systems ea
 
 **Slotly closes the entire loop from tape measure to finished drawer:**
 
-- **Exact millimeter fit, no baseplate, no glue.** Enter your drawer's inside width, length, and depth. If the organizer is larger than your print bed, Slotly splits it into slide-fit interlocking modules (dovetail or tongue-and-slot) that lock tightly from the front-left corner.
-- **Direct 3D CAD editing — built for non-CAD users.** Drag walls and dividers directly in 3D, merge bays across module boundaries, stack layers that each have their own size, columns and rows, group modules, or delete a group, a module or a single wall, divider or floor with one keypress to save up to 60% filament.
+- **Exact millimeter fit, no baseplate, no glue.** Enter the inside width, length and height of your drawer, or the space on your shelf. If the organizer is larger than your print bed, Slotly splits it into slide-fit interlocking modules (dovetail or tongue-and-slot) that lock tightly from the front-left corner.
+- **In a drawer or on a shelf.** In a drawer the trays have no bottom, because the drawer is one: about a third less filament and print time. On a shelf they have a bottom, so you can lift one out with everything in it. Change it for all trays, or for one.
+- **Direct 3D CAD editing — built for non-CAD users.** Drag walls and dividers directly in 3D, merge bays across module boundaries, stack layers that each have their own size, columns and rows, group modules, or delete a group, a module or a single wall, divider or bottom with one keypress to save up to 60% filament.
 - **Zero-guesswork fit calibration.** Before printing a whole drawer, print a 15-minute tolerance sweep coupon (`±0.05 mm` steps with tactile pips), test the slide fit in your hand, and click **Apply** to propagate that exact clearance to every joint.
 - **Smart 2D nesting + local slicing + direct printing.** Export print-ready 3MF/STL/ZIP files for any slicer — or stay inside Slotly to pack hollow pieces onto fewer plates, slice via local PrusaSlicer CLI with automatic version numbers (`v1`, `v2`, …), and send jobs straight to Klipper / Moonraker.
 
@@ -29,8 +30,8 @@ Store-bought drawer trays never match real furniture dimensions. Grid systems ea
 
 | Step | What you do | What Slotly handles automatically |
 | :--- | :--- | :--- |
-| **1. Measure** | Enter the inside **Width**, **Length** and **Height** of your drawer, and choose your **Printer** (or custom bed size). | Calculates the minimum tile grid that fits your bed with safe margins and automatically orients rectangular beds. |
-| **2. Sculpt in 3D** | Drag dividers, click seams to **merge bays**, press **More options → Add a layer on top** for a stacked layer and drag its walls or outer edges to size it on its own. Click a module, or double-click for one wall, divider or floor, then hit **`Delete`**. **`Ctrl/⌘ G`** groups modules. Trays that would not stay up turn red, with a one-click rod fix. | Keeps every geometry watertight with 45° FDM tip bevels, floor dovetails, stepped half-lap wall locks, and support-free rod sockets. |
+| **1. Measure** | Choose **In a drawer** or **On a shelf**, enter the size, and choose your **Printer** (or custom bed size). | Calculates the minimum tile grid that fits your bed with safe margins and automatically orients rectangular beds. |
+| **2. Sculpt in 3D** | Drag dividers, click seams to **merge bays**, press **More options → Add a layer on top** for a stacked layer and drag its walls or outer edges to size it on its own. Click a module, or double-click for one wall, divider or bottom, then hit **`Delete`**. **`Ctrl/⌘ G`** groups modules. Trays that would not stay up turn red, with a one-click rod fix. | Keeps every geometry watertight with 45° FDM tip bevels, floor dovetails, stepped half-lap wall locks, and support-free rod sockets. |
 | **3. Test the Fit** | Slice and print the **Fit test**, the first entry on the **Slice** page, and pick the socket that clicks in best. | Generates labeled tolerance coupons (`-0.05` / `0` / `+0.05 mm`) for only the joint types active in your design. |
 | **4. Nest & Slice** | Press **Next: slice** and slice every plate, or choose **Use another slicer** there to download 3MF, STL and SVG files as a ZIP. | Packs solid trays with MaxRects and interlocks hollow bottomless frames inside each other's cavities (`0° / 90° / 180° / 270°`, ≥ 6 mm clearance). |
 | **5. Print** | Open the **Print** workspace and send versioned plates (`v1`, `v2`, …) to Klipper / Moonraker. | Streams live temperatures, progress, webcam feed, and job queue with confirmation gates on every physical action. |
@@ -60,7 +61,7 @@ Store-bought drawer trays never match real furniture dimensions. Grid systems ea
       <img src="docs/screenshots/bottomless-frame-3d.png" alt="Bottomless open-wall divider frame in 3D drawer view" />
       <br />
       <strong>Bottomless &amp; Open-Wall Material Saving</strong><br />
-      Click any cell floor or outer perimeter wall in 3D and press <code>Delete</code> (or toggle <strong>Bottomless</strong>) to let the drawer itself serve as the floor and outer walls. Cuts filament by ~35–60% (here <code>473 cm³ → 187 cm³</code>) and shrinks a 6-plate drawer down to 2 plates — while keeping merged bays locked with full-height stepped half-lap wall joints.
+      Trays in a drawer start with <strong>No bottom</strong>. Double-click an outer wall in 3D and press <code>Delete</code> to let the drawer serve as the outer walls too. Cuts filament by ~35–60% (here <code>473 cm³ → 187 cm³</code>) and shrinks a 6-plate drawer down to 2 plates — while keeping merged bays locked with full-height stepped half-lap wall joints.
     </td>
     <td width="50%" valign="top">
       <img src="docs/screenshots/nested-plates-2d.png" alt="2D shape-nested print plates in the Slice workspace" />
@@ -262,7 +263,8 @@ These commands write to the local owner’s library. The first command reads Moo
 | :--- | :--- |
 | **Select a tile / zone** | Click any tray in the 3D view or in the plan on the right |
 | **Resize compartments** | Drag divider handles in 3D or Top view (`0.5 mm` / `5 mm` / free snap) |
-| **Delete a single wall, divider, or floor** | Click the specific wall, shared seam, outer wall, or floor in 3D, then press **`Delete`** or **`Backspace`** |
+| **Trays with or without a bottom** | **No bottom / With bottom** under the tray height, or **More for this tray** for a single one |
+| **Delete a single wall, divider, or bottom** | Double-click it in 3D, then press **`Delete`** or **`Backspace`** |
 | **Undo / Redo** | **`Ctrl+Z` / `⌘Z`** and **`Ctrl+Shift+Z` / `⌘Shift+Z`** (or toolbar buttons) |
 | **Inspect inside the drawer** | **Show → Drawer** above the 3D view, on from the start |
 | **See which plate a tray is on** | **Show → Plate numbers** |
@@ -271,7 +273,7 @@ These commands write to the local owner’s library. The first command reads Moo
 ### Supported Printers & Physical Limits
 
 - **Built-in printer presets:** Ender 3 Pro *(default)*, Ender 3 V3 SE, Prusa MINI+, Prusa MK4S, Prusa CORE One, Prusa XL, Bambu Lab A1 mini, Bambu Lab A1 / P1S / X1C, Bambu Lab H2D, Voron 2.4 350 — plus **Custom** for any bed `≥ 50 mm` per axis.
-- **Physical-only guardrails:** organizer height scales up to your printer's Z height (and `1 mm` below inside drawer depth). Physical minimums: `0.8 mm` walls, `0.6 mm` base, `20 mm` modules, `2 mm` compartment openings.
+- **Physical-only guardrails:** organizer height scales up to your printer's Z height (and, in a drawer, `1 mm` below its inside height). Physical minimums: `0.8 mm` walls, `0.6 mm` base, `20 mm` modules, `2 mm` compartment openings.
 - **Watertight edge finishes & flare:** contour-lofted outer corner radii, concentric pocket fillets, floor scoop fillets, top chamfers/fillets, 45° anti-elephant's-foot bottom chamfers, and `0–45°` outward wall flare (ideal for EDC entry trays).
 
 ### What You Download
@@ -316,7 +318,7 @@ npm run mock:printer  # Simulated Moonraker/Klipper server at http://127.0.0.1:7
 - `src/structure.ts` — basic structural check of stacked layers: trays that would drop or tip (joints carry no weight, only rods do), estimated load per layer (rod buckling, floor sag), and the rod placement that fixes it. A design's first stacked layer starts with that placement.
 - `src/jointTest.ts` & `src/JointTestModal.tsx` — Joint Fit Test coupon generator, tolerance sweep math (`sweepTolerances`), calibration legend, and one-click tolerance apply.
 - `src/printing.ts` — MaxRects plate packer + true 2D hollow-shape occupancy nester (`packPlatesNested`, `hollowFootprint`), 3MF/STL/SVG exporters, ZIP print pack.
-- `src/project.ts` — project JSON schema v1–v6 migration and validation (including `bottomless`, `openWalls`, and `excluded`). v6 (per-layer `grid`, `groups`) is written only when a design uses it.
+- `src/project.ts` — project JSON schema v1–v6 migration and validation (including `place`, `bottomless`, `openWalls`, and `excluded`). v6 (per-layer `grid`, `groups`) is written only when a design uses it.
 
 ### 3D Viewport, State, Slicing & Manufacturing
 

@@ -6,7 +6,7 @@
  */
 import { storageKey } from './session';
 import React, { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { buildLevels, defaults, type Axis, type Layout, type Settings, type Tile } from './geometry';
+import { buildLevels, startSettings, type Axis, type Layout, type Settings, type Tile } from './geometry';
 import { axisLimits, startConnection, type Connection } from './connections';
 import { planPlates, bedFor, type Bed, type PrintPlate } from './printing';
 import { BED_MARGIN, defaultPrinter, maxTileFor, printerErrors, type Printer } from './printers';
@@ -145,7 +145,7 @@ export function useAppState(): AppState {
 export function AppStateProvider({ children }: { children: React.ReactNode }) {
  const saved = useMemo(readSaved, []);
  const [printer, setPrinter] = useState<Printer>(saved?.printer || defaultPrinter), lastPrinter = useRef(printer);
- const [settings, setSettings] = useState<Settings>(saved?.settings || defaults);
+ const [settings, setSettings] = useState<Settings>(saved?.settings || startSettings);
  const [layouts, setLayouts] = useState<Record<string, Layout>>(saved?.layouts || {});
  const [connection, setConnection] = useState<Connection>(saved?.connection || startConnection);
  const [openSeams, setOpenSeams] = useState<OpenSeam[]>(saved?.openSeams || []);
@@ -286,7 +286,7 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
   // Auto-grow drawer height when adding a level if the current drawer is too shallow (and clear flare if set).
   setSettings(s => ({
    ...s,
-   drawerHeight: s.drawerHeight < needed ? Math.ceil(needed / 10) * 10 : s.drawerHeight,
+   drawerHeight: s.place !== 'shelf' && s.drawerHeight < needed ? Math.ceil(needed / 10) * 10 : s.drawerHeight,
    ...(s.flare ? { flare: 0 } : {}),
   }));
   // A new layer starts as a copy of the size below it.

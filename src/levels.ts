@@ -777,7 +777,7 @@ export function multiLevelErrors(
  if (levels.length > 1) {
   if ((s.flare ?? 0) > 0) errors.push('Wall flare must be 0° when using multiple levels (vertical edges are needed for support rods).');
   const totalH = totalStackHeight(levels);
-  if (totalH > s.drawerHeight - 1 + 1e-7) {
+  if (s.place !== 'shelf' && totalH > s.drawerHeight - 1 + 1e-7) {
    errors.push(`Total stacked height (${mmTxt(totalH)} mm across ${levels.length} levels) exceeds the drawer's ${mmTxt(s.drawerHeight - 1)} mm clearance. Raise drawer height or lower a level.`);
   }
   if (![rod.diameter, rod.tolerance, rod.socketDepth].every(Number.isFinite)) {

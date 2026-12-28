@@ -216,8 +216,8 @@ export function planJointSeam(
   const grow = delta > 0, side: 0 | 1 = grow ? (bedHi <= minHi ? 0 : 1) : (bedLo >= minLo ? 1 : 0), over = grow ? bedHi <= minHi : bedLo >= minLo;
   const max = side === 0 ? maxA : maxB;
   limit = over
-   ? { kind: source, side, at: d, max, label: errors[side] || overLabel(source, p, max), message: `Joint seam limited to ${n1(max)} mm: piece plus its ${n1(openExt)} mm floor dovetail must fit the ${p.name} bed.` }
-   : { kind: 'min', side, at: d, label: `BELOW MIN ${n1(minPiece)} mm`, message: `Joint seam limited to ${n1(minPiece)} mm so the floor dovetail fits cleanly.` };
+   ? { kind: source, side, at: d, max, label: errors[side] || overLabel(source, p, max), message: `Joint seam limited to ${n1(max)} mm: piece plus its ${n1(openExt)} mm joint must fit the ${p.name} bed.` }
+   : { kind: 'min', side, at: d, label: `BELOW MIN ${n1(minPiece)} mm`, message: `Joint seam limited to ${n1(minPiece)} mm so the joint fits.` };
  }
 
  const key = `${axis}:${zoneIndex}`;

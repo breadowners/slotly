@@ -31,7 +31,7 @@ const design = (settings: Partial<Settings>, rest: Partial<Project>): Project =>
 };
 const bare = (...openWalls: NonNullable<Layout['openWalls']>) => cell(1, 1, { bottomless: true, openWalls });
 export const DESIGNS: Record<string, Project> = {
- 'Bedside drawer': design({ width: 430, length: 350, drawerHeight: 100, height: 45 }, { color: color('Sand'), openSeams: [seamKey('y', 0, 2)],
+ 'Bedside drawer': design({ width: 430, length: 350, drawerHeight: 100, height: 45, bottomless: true }, { color: color('Sand'), openSeams: [seamKey('y', 0, 2)],
   layouts: { '0-0': cell(2, 2), '0-1': cell(2, 1), '0-2': cell(1, 1), '1-0': cell(1, 1), '1-1': cell(1, 2), '1-2': cell(1, 1) } }),
  'Bedside frame': design({ width: 430, length: 350, drawerHeight: 100, height: 48 }, { color: color('Slate'), openSeams: [seamKey('y', 0, 2)],
   layouts: { '0-0': bare('left', 'front'), '0-1': bare('front'), '0-2': bare('right', 'front'), '1-0': bare('left', 'back'), '1-1': bare('back'), '1-2': bare('right', 'back') } }),

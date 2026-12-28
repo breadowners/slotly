@@ -3,7 +3,7 @@ import { newDrawerId, useAppState } from '../appState';
 import { startConnection } from '../connections';
 import { designs, fileName } from '../designs/store';
 import { download } from '../download';
-import { defaults } from '../geometry';
+import { startSettings } from '../geometry';
 import { defaultOpenJoint, defaultRodConfig } from '../levels';
 import { maxTileFor, printerErrors } from '../printers';
 import { printPack, printPackName } from '../printing';
@@ -16,7 +16,7 @@ export function useDesignActions() {
   /** Slotly's starting drawer, for the same printer. The drawer that was open stays in My designs, and Undo opens it again. */
   startFresh(reset = false) {
    a.setDrawerId(newDrawerId()); a.setRevisionId(undefined); a.setProjectName(PUBLIC ? designs.nextName() : 'Untitled');
-   a.setSettings(printerErrors(printer).length ? defaults : { ...defaults, maxTile: maxTileFor(printer) });
+   a.setSettings(printerErrors(printer).length ? startSettings : { ...startSettings, maxTile: maxTileFor(printer) });
    a.setLayouts({}); a.setConnection(startConnection);
    a.setOpenSeams([]); a.setExcluded([]); a.setGroups([]); a.setOpenJoint(defaultOpenJoint);
    a.setUpperLevels([]); a.setRodConfig(defaultRodConfig); a.setActiveLevel(0);

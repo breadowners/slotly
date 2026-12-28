@@ -95,7 +95,7 @@ export default function Viewport({ settings, tiles, selected, selectedIds, selec
   return counts;
  }, [app.plates]);
  const bedValid = [printer.width, printer.length, printer.height].every(n => Number.isFinite(n) && n > 0), showBed = bed && bedValid;
- const multiLevel = levels.length > 1;
+ const multiLevel = levels.length > 1, shelf = settings.place === 'shelf', place = shelf ? 'Shelf' : 'Drawer';
  const displayHeight = multiLevel ? totalStackHeight(levels) : settings.height;
  useEffect(() => { if (!multiLevel && isolateLevel) setIsolateLevel(false); }, [multiLevel, isolateLevel]);
  const live = useRef({ app, onSelect, onPick, onLimit, onScale }); live.current = { app, onSelect, onPick, onLimit, onScale };
@@ -201,10 +201,10 @@ export default function Viewport({ settings, tiles, selected, selectedIds, selec
   <div ref={mount} className="three-mount" aria-label="Interactive 3D drawer organizer preview" />
   {failed && <div className="webgl-error"><strong>3D preview unavailable</strong><span>This browser has no WebGL. Configuration and exports still work.</span></div>}
   {dimensions && <>
-   <EditableDimChip chipRef={chip('width')} value={settings.width} title="Drawer inside width (mm)" ariaLabel="Drawer width" onCommit={n => commitDim('width', n)} />
-   <EditableDimChip chipRef={chip('length')} value={settings.length} title="Drawer inside length (mm)" ariaLabel="Drawer length" onCommit={n => commitDim('length', n)} />
-   <EditableDimChip chipRef={chip('height')} value={displayHeight} name={showDrawer ? 'Trays' : undefined} title={multiLevel ? 'Total stacked height (mm)' : 'Tray height (mm)'} ariaLabel="Tray height" onCommit={n => commitDim('height', n)} />
-   {showDrawer && <EditableDimChip aside chipRef={chip('drawer')} value={settings.drawerHeight} name="Drawer" title="Drawer inside height (mm)" ariaLabel="Drawer height" onCommit={n => commitDim('drawer', n)} />}
+   <EditableDimChip chipRef={chip('width')} value={settings.width} title={shelf ? 'Width of the space (mm)' : 'Drawer inside width (mm)'} ariaLabel={`${place} width`} onCommit={n => commitDim('width', n)} />
+   <EditableDimChip chipRef={chip('length')} value={settings.length} title={shelf ? 'Length of the space (mm)' : 'Drawer inside length (mm)'} ariaLabel={`${place} length`} onCommit={n => commitDim('length', n)} />
+   <EditableDimChip chipRef={chip('height')} value={displayHeight} name={showDrawer && !shelf ? 'Trays' : undefined} title={multiLevel ? 'Total stacked height (mm)' : 'Tray height (mm)'} ariaLabel="Tray height" onCommit={n => commitDim('height', n)} />
+   {showDrawer && !shelf && <EditableDimChip aside chipRef={chip('drawer')} value={settings.drawerHeight} name="Drawer" title="Drawer inside height (mm)" ariaLabel="Drawer height" onCommit={n => commitDim('drawer', n)} />}
   </>}
   {showBed && <div ref={chip('bed')} className="dim-chip mono bed-chip">{printer.name} · {fmt(printer.width)} × {fmt(printer.length)} × {fmt(printer.height)}</div>}
   <div ref={callouts} className="vp-callouts" aria-live="polite" />
@@ -214,7 +214,7 @@ export default function Viewport({ settings, tiles, selected, selectedIds, selec
    <div className="vp-group" role="group" aria-label="What to show">
     <button className="vp-show" aria-expanded={more} onClick={() => setMore(!more)} title="Choose what the drawing shows">Show {more ? '−' : '+'}</button>
     {more && <>
-     <button aria-pressed={showDrawer} onClick={() => setShowDrawer(!showDrawer)}>Drawer</button>
+     <button aria-pressed={showDrawer} onClick={() => setShowDrawer(!showDrawer)}>{place}</button>
      {!readOnly && <><button aria-pressed={dimensions} onClick={() => setDimensions(!dimensions)}>Sizes</button>
      <button aria-pressed={showPlates} onClick={() => setShowPlates(!showPlates)} title="The print plate each tray is on">Plate numbers</button></>}
      <button aria-pressed={showBed} disabled={!bedValid} onClick={() => setBed(!bed)} title="How much your printer can print at once">Printer bed</button>

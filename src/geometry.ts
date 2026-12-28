@@ -6,7 +6,9 @@ import { attachRods, connectedSpaces, defaultOpenJoint, defaultRodConfig, multiL
 import { zStackTrayGeometry } from './zstack';
 
 export type Settings = {
-  width: number; length: number; drawerHeight: number; height: number;
+  width: number; length: number; /** Not used on a shelf, but kept for when the trays go back into a drawer. */ drawerHeight: number; height: number;
+  /** Where the trays go. Absent = inside a drawer. A shelf has no walls around it and no height to stay under. */
+  place?: 'shelf';
   wall: number; base: number; clearance: number; gap: number; maxTile: number;
   /** Outward lean of the drawer-facing (perimeter) walls, degrees from vertical. The top edge stays put; the base steps in by height·tan(flare). Absent = 0. */
   flare?: number;
@@ -46,6 +48,10 @@ export type Tile = {
 export type Axis = 'x' | 'y';
 export type Side = 'left' | 'right' | 'front' | 'back';
 export const defaults: Settings = { width: 480, length: 400, drawerHeight: 80, height: 45, wall: 1.6, base: 1.2, clearance: 2, gap: 0.6, maxTile: 210, flare: 0 };
+/** What a new design starts with: in a drawer, which is the bottom of its trays. */
+export const startSettings: Settings = { ...defaults, bottomless: true };
+/** The highest tray that fits: under the drawer's top edge (1 mm spare), and in the printer. */
+export const trayHeightLimit = (s: Settings, printer: Printer) => s.place === 'shelf' || !Number.isFinite(s.drawerHeight) ? printer.height : Math.min(s.drawerHeight - 1, printer.height);
 export const defaultLayout: Layout = { columns: 1, rows: 2 };
 /** FDM overhang limit: an outward-leaning wall overhangs by its lean angle. */
 export const MAX_FLARE = 45;
@@ -55,11 +61,12 @@ export function validate(s: Settings, printer: Printer = defaultPrinter): string
   if (!s || typeof s !== 'object' || REQUIRED.some(k => !Number.isFinite(s[k]))) return ['Enter a valid number in every field.'];
   const printerIssues = printerErrors(printer);
   if (printerIssues.length) return printerIssues;
-  const tileLimit = maxTileFor(printer), heightLimit = Math.min(s.drawerHeight - 1, printer.height);
+  const tileLimit = maxTileFor(printer), heightLimit = trayHeightLimit(s, printer), shelf = s.place === 'shelf';
+  if (s.place !== undefined && !shelf) errors.push('Invalid place.');
   if (s.width - 2 * s.clearance < 20 || s.length - 2 * s.clearance < 20) errors.push('Allow at least 20 mm of usable space in each direction after edge clearance.');
-  if (s.drawerHeight < 6) errors.push('Drawer height must be at least 6 mm.');
+  if (!shelf && s.drawerHeight < 6) errors.push('Drawer height must be at least 6 mm.');
   if (s.height < 5) errors.push('Trays must be at least 5 mm high.');
-  else if (s.height > heightLimit) errors.push(printer.height < s.drawerHeight - 1
+  else if (s.height > heightLimit) errors.push(shelf ? `The trays are too high. Your ${printer.name} prints up to ${printer.height} mm.` : printer.height < s.drawerHeight - 1
     ? `The trays are too high. They are limited by your ${printer.name}'s ${printer.height} mm build height; your drawer would allow ${mmText(s.drawerHeight - 1)} mm.`
     : `The trays are too high. At most ${mmText(s.drawerHeight - 1)} mm fits in your drawer.`);
   if (s.wall < 0.8) errors.push('Walls need at least 0.8 mm (two perimeters).');

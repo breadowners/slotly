@@ -67,9 +67,9 @@ export function hashString(str: string, seed = 0): string {
  */
 export function designHash(design: DesignInput, plate: PrintPlate): string {
  const { settings, connection, printer, openJoint } = design;
- // The finish in effect (older designs without one get the defaults, which change their geometry).
+ // The finish in effect (older designs without one get the defaults, which change their geometry). Where the trays go does not change them.
  return hashString(stableStringify({
-  settings: { ...settings, finish: resolveFinish(settings) }, connection, openJoint, printer: { id: printer.id, model: printer.model, width: printer.width, length: printer.length, height: printer.height },
+  settings: { ...settings, place: undefined, finish: resolveFinish(settings) }, connection, openJoint, printer: { id: printer.id, model: printer.model, width: printer.width, length: printer.length, height: printer.height },
   parts: plate.parts.map(({ tile, rod, solidBoxes: _sb, customSettings, customConnection, customOpenJoint, ...p }) => ({
    ...p,
    customSettings: customSettings && { height: customSettings.height, wall: customSettings.wall, base: customSettings.base, bottomless: customSettings.bottomless, gap: customSettings.gap },
