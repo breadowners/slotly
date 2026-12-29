@@ -56,6 +56,7 @@
   /* Metals, for print features and materials */
   --m-pla: #ecebe6; --m-stainless: #b9b8b3; --m-titanium: #8c8c87; --m-graphite: #3a3a38;
   --m-brass: #b08a4d; --m-copper: #b56b3f; --m-cerakote: #1a1a18;
+  --brass: #d9b25f; --brass-hover: #e6c47a;
 
   --sans: "Helvetica Neue", Helvetica, "Nimbus Sans", Arial, sans-serif;
   --mono: "Slotly One", "Routed Gothic", "Helvetica Neue", Helvetica, Arial, sans-serif;   /* drafting lettering */
@@ -233,6 +234,16 @@ a.theme-btn { display: flex; align-items: center; text-decoration: none; }
 .coffee { display: inline-flex; align-items: center; gap: 6px; }
 a.coffee.text-btn { color: var(--ink-soft); }
 a.coffee.text-btn:hover { color: var(--ink); }
+/* Brass is a material here, not a state: the one warm thing on the sheet, and only for this. */
+.coffee-bar, .coffee-btn { background: var(--brass); color: #0a0a0a; text-decoration: none; transition: background var(--ease); }
+.coffee-bar { padding: 0 16px; font-size: 12.5px; font-weight: 500; white-space: nowrap; }
+.coffee-bar:hover, .coffee-btn:hover { background: var(--brass-hover); }
+.coffee-bar:focus-visible { outline-offset: -3px; }
+/* The steam rises while the pointer is on it */
+.coffee svg { overflow: visible; }
+.coffee:hover svg path:not(:nth-child(3)) { animation: steam 1.1s ease-in-out infinite; }
+.coffee:hover svg path:nth-child(2) { animation-delay: .18s; }
+@keyframes steam { 0%, 100% { transform: none; opacity: 1; } 50% { transform: translateY(-2.5px); opacity: .35; } }
 
 .icon-btn {
   display: inline-grid; place-items: center; min-width: 28px; height: 28px; padding: 0 6px;
@@ -858,9 +869,13 @@ a.coffee.text-btn:hover { color: var(--ink); }
   .brand-by { display: none; }
   .ws-tab, .theme-btn { padding: 0 11px; }
 }
+@media (max-width: 900px) {
+  .coffee-bar { padding: 0 14px; justify-content: center; }
+  .coffee-bar span { display: none; }   /* the cup alone: the drawer's name needs the room */
+}
 @media (max-width: 760px) {
   /* Two rows: where you are, then which drawer */
-  .topbar { display: grid; grid-template-columns: 48px minmax(0, 1fr) auto; grid-auto-rows: 40px; }
+  .topbar { display: grid; grid-template-columns: 48px minmax(0, 1fr) auto auto auto; grid-auto-rows: 40px; }
   .brand { padding: 0; justify-content: center; }
   .workspaces { grid-column: 2 / -1; }
   .ws-tab:last-child { border-right: 0; }
@@ -869,7 +884,10 @@ a.coffee.text-btn:hover { color: var(--ink); }
   .doc { grid-area: 2 / 1 / auto / 3; padding: 0 12px; border-top: 1px solid var(--rule); }
   .topbar-slot { grid-area: 2 / 1 / auto / 3; border-top: 1px solid var(--rule); }
   .doc ~ .topbar-slot { display: none; }
-  .topbar-end { grid-area: 2 / 3; border-top: 1px solid var(--rule); }
+  .topbar-end { display: contents; }
+  .topbar-end > .theme-btn { grid-row: 2; justify-content: center; border-top: 1px solid var(--rule); border-left: 1px solid var(--rule); }
+  .topbar-end > .coffee-bar { grid-area: 1 / 5; }   /* beside the pages, above Dark */
+  .topbar:has(.coffee-bar) .workspaces { grid-column: 2 / 5; }
   .brand-word { display: none; }
   .jt-body { grid-template-columns: 1fr; }
 }

@@ -15,6 +15,7 @@ import LibraryView from './library/LibraryView';
 import JointTestModal from './JointTestModal';
 import { PUBLIC } from './site';
 import About from './About';
+import Coffee from './Coffee';
 import DocBar from './DocBar';
 import Guide from './Guide';
 import MyDesigns, { KeepDesign } from './designs/MyDesigns';
@@ -67,6 +68,7 @@ function App() {
     {!about && tab !== 'library' && <DocBar />}
     <div className="topbar-slot" ref={setTopbar} />
     <div className="topbar-end">
+     <Coffee className="coffee-bar" />
      <button type="button" className="theme-btn" onClick={() => setHelp(true)}>Help</button>
      <a className="theme-btn" href="#about" aria-current={about ? 'page' : undefined} onClick={e => { e.preventDefault(); openAbout(); }}>About</a>
      <button type="button" className="theme-btn" aria-label={`Switch to ${theme === 'paper' ? 'dark' : 'light'} theme`} title={`Theme: ${theme === 'paper' ? 'Light' : 'Dark'}`} onClick={() => setTheme(theme === 'paper' ? 'graphite' : 'paper')}>

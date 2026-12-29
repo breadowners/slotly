@@ -1,6 +1,7 @@
 /** Public site only: choosing your printer and its presets, downloading the G-code, and how to print it. */
 import React, { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import { useAppState } from '../../appState';
+import { gotFiles } from '../../Coffee';
 import { jobsStore, type SliceConfig } from '../../jobs';
 import { Modal } from '../../manufacturing/dialogs';
 import { printerErrors, type Printer } from '../../printers';
@@ -128,6 +129,7 @@ export function OpenIn({ plate, label, design, disabled }: { plate: PrintPlate; 
    if (app === 'prusaslicer') { const a = document.createElement('a'); a.href = link; a.click(); notify('Sent to PrusaSlicer. If it does not open, download the 3MF instead.'); }
    // A slow connection can outlast the click, and then the browser stops the new tab: the button becomes the link.
    else if (!window.open(link, '_blank')) setBlocked(link);
+   gotFiles();
   } catch (e) { notify((e as Error).message, 'error'); } finally { setBusy(null); }
  };
  return <div className="open-in" role="group" aria-label={`Open ${label} in a slicer`}>
@@ -142,7 +144,7 @@ export function OpenIn({ plate, label, design, disabled }: { plate: PrintPlate; 
 // ---------- G-code out ----------
 export async function saveGcode(jobId: string, filename: string) {
  const url = URL.createObjectURL(await fetchGcodeBlob(jobId)), a = document.createElement('a');
- a.href = url; a.download = filename; a.click(); setTimeout(() => URL.revokeObjectURL(url), 60_000);
+ a.href = url; a.download = filename; a.click(); setTimeout(() => URL.revokeObjectURL(url), 60_000); gotFiles();
 }
 /** What to do with the file, for this printer. */
 export function guideSteps(s: Setup): { title: string; text: string }[] {

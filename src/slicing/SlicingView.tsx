@@ -24,7 +24,7 @@ import { FILL_LABELS, LAYER_PRESETS, SEAM_LABELS, baseValues, changedKeys, check
 import { ORCA_PATTERNS, ORCA_SEAMS } from './browser/presets';
 import { EngineNote, OpenIn, PresetFields, PrintGuide, PrinterPrompt, saveGcode, usePublicSetup } from './browser/ui';
 import { useDesignActions } from '../design/actions';
-import Coffee from '../Coffee';
+import Coffee, { useGotFiles } from '../Coffee';
 import './slicing.css';
 
 const MORE_KEY = 'slotly-more-settings';
@@ -97,7 +97,7 @@ export default function SlicingView() {
  const jobs = useJobs(), run = useSliceRunner(), active = useViewActive(), { setTab } = useShell();
  const [status, setStatus] = useState<SlicerStatus | null>(null), [bridgeError, setBridgeError] = useState<BridgeError | null>(null), [checking, setChecking] = useState(false);
  const [selected, setSelected] = useState<number | 'test'>(0), [customLayer, setCustomLayer] = useState(false), [opening, setOpening] = useState(false);
- const stage = useRef<HTMLElement>(null), { savePack } = useDesignActions();
+ const stage = useRef<HTMLElement>(null), { savePack } = useDesignActions(), got = useGotFiles();
  const [moreOpen, setMoreOpen] = useState(() => { try { return localStorage.getItem(MORE_KEY) === '1'; } catch { return false; } });
  useEffect(() => { try { localStorage.setItem(MORE_KEY, moreOpen ? '1' : '0'); } catch { /* this visit only */ } }, [moreOpen]);
 
@@ -428,7 +428,8 @@ export default function SlicingView() {
     {!run.running && (PUBLIC
      ? sum.done > 0 && <button className={`btn ${allDone ? 'primary' : 'secondary'} block`} onClick={downloadAll}>Download G-code{sum.done > 1 ? `, ${sum.done} files` : ''}</button>
      : (sum.done > 0 || testStatus === 'done') && <button className={`btn ${allDone ? 'primary' : 'secondary'} block`} onClick={sendToManufacturing}>Next: print <span className="arrow">→</span></button>)}
-    {PUBLIC && setup && !run.running && (sum.done > 0 || testStatus === 'done') && <div className="after-slice"><button className="text-btn" onClick={() => setGuide(true)}>How to print it</button><Coffee /></div>}
+    {PUBLIC && setup && !run.running && (sum.done > 0 || testStatus === 'done') && <div className="after-slice"><button className="text-btn" onClick={() => setGuide(true)}>How to print it</button>{!got && <Coffee />}</div>}
+    {PUBLIC && got && <Coffee className="btn block coffee-btn" />}
     {PUBLIC && plate && <OpenIn plate={plate} label={selectedLabel} design={design} disabled={(!isTestSelected && invalid) || askPrinter} />}
     <button className="text-btn other-slicer" disabled={invalid || !plates.length || askPrinter} title="PrusaSlicer, OrcaSlicer, Bambu Studio and others" onClick={savePack}>{PUBLIC ? 'Other slicers: download 3MF and STL' : 'Use another slicer: download 3MF and STL'}</button>
    </footer>

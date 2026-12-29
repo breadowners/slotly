@@ -1,4 +1,5 @@
 /** What can be done with a whole design, from any tab: start a new one, open a file, save it as a file. */
+import { gotFiles } from '../Coffee';
 import { newDrawerId, useAppState } from '../appState';
 import { startConnection } from '../connections';
 import { designs, fileName } from '../designs/store';
@@ -32,6 +33,7 @@ export function useDesignActions() {
   /** The arranged plates for a slicer of the user's own. */
   savePack() {
    download(printPack(a.plates, a.tiles, a.settings, a.connection, project, printer, a.openJoint, a.rods, a.rodConfig), printPackName(printer), 'application/zip');
+   gotFiles();
   },
  };
 }
