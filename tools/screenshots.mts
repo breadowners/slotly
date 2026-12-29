@@ -18,6 +18,7 @@ import { defaultConnection, type Connection } from '../src/connections';
 import { defaultOpenJoint, defaultRodConfig, seamKey } from '../src/levels';
 import { PRINTERS } from '../src/printers';
 import { parseProject, serializeProject, type Project } from '../src/project';
+import { HAND_GAP } from '../src/stack';
 import { startMockMoonraker } from './mock-moonraker.mjs';
 // @ts-ignore: only needed here, so it is not a dependency of Slotly
 const { chromium } = await import('playwright');
@@ -29,15 +30,14 @@ const design = (settings: Partial<Settings>, rest: Partial<Project>): Project =>
  const p = serializeProject({ settings: { ...defaults, maxTile: 210, ...settings }, layouts: {}, connection: dovetail, printer: PRINTERS.find(x => x.id === 'ender3pro')!, openJoint: defaultOpenJoint, ...rest });
  return parseProject(JSON.parse(JSON.stringify(p)));
 };
-const bare = (...openWalls: NonNullable<Layout['openWalls']>) => cell(1, 1, { bottomless: true, openWalls });
 export const DESIGNS: Record<string, Project> = {
- 'Bedside drawer': design({ width: 430, length: 350, drawerHeight: 100, height: 45, bottomless: true }, { color: color('Sand'), openSeams: [seamKey('y', 0, 2)],
+ 'Bedside drawer': design({ width: 430, length: 350, drawerHeight: 100, height: 45, bottomless: true, openSides: true }, { color: color('Sand'), openSeams: [seamKey('y', 0, 2)],
   layouts: { '0-0': cell(2, 2), '0-1': cell(2, 1), '0-2': cell(1, 1), '1-0': cell(1, 1), '1-1': cell(1, 2), '1-2': cell(1, 1) } }),
- 'Bedside frame': design({ width: 430, length: 350, drawerHeight: 100, height: 48 }, { color: color('Slate'), openSeams: [seamKey('y', 0, 2)],
-  layouts: { '0-0': bare('left', 'front'), '0-1': bare('front'), '0-2': bare('right', 'front'), '1-0': bare('left', 'back'), '1-1': bare('back'), '1-2': bare('right', 'back') } }),
- 'Kitchen drawer': design({ width: 460, length: 380, drawerHeight: 150, height: 46 }, { color: color('Sage'), openSeams: [seamKey('x', 0, 0)], rodConfig: { ...defaultRodConfig, placement: 'all' },
-  layouts: { '0-0': cell(1, 1), '0-1': cell(1, 1), '0-2': cell(1, 2), '1-0': cell(1, 1), '1-1': cell(1, 1), '1-2': cell(1, 1) },
-  upperLevels: [{ id: 'L2', height: 36, lift: 28, openSeams: [], excluded: ['0-0', '0-1'], layouts: { '0-2': cell(2, 1), '1-0': cell(1, 2), '1-1': cell(1, 1), '1-2': cell(2, 1) } }] }),
+ 'Bedside frame': design({ width: 430, length: 350, drawerHeight: 100, height: 48, bottomless: true, openSides: true }, { color: color('Slate'), openSeams: [seamKey('y', 0, 2)],
+  layouts: Object.fromEntries(['0-0', '0-1', '0-2', '1-0', '1-1', '1-2'].map(k => [k, cell(1, 1)])) }),
+ 'Kitchen drawer': design({ width: 460, length: 380, drawerHeight: 170, height: 45, bottomless: true, openSides: true }, { color: color('Sage'), openSeams: [seamKey('x', 0, 1)], rodConfig: { ...defaultRodConfig, placement: 'all' },
+  layouts: { '0-0': cell(1, 3), '0-1': cell(2, 1), '0-2': cell(2, 2), '1-0': cell(1, 1), '1-1': cell(1, 1), '1-2': cell(1, 1) },
+  upperLevels: [{ id: 'L2', height: 40, lift: HAND_GAP, openSeams: [], excluded: ['0-0', '0-1', '0-2'], layouts: { '1-0': cell(1, 2), '1-1': cell(1, 1), '1-2': cell(2, 2) } }] }),
 };
 for (const [name, p] of Object.entries(DESIGNS)) {
  const b = buildLevels(p.settings, p.layouts, p.connection, p.printer, p.openSeams, p.openJoint, p.upperLevels, p.rodConfig, p.excluded);
@@ -68,7 +68,9 @@ try {
    await page.waitForFunction(() => { const c = [...document.querySelectorAll('.sl-plate:not(.fit-test-card) .pr-chip')]; return c.length > 0 && c.every(e => ['ok', 'error'].includes((e as HTMLElement).dataset.tone ?? '')); }, null, { timeout: 180_000 });
    await page.waitForTimeout(2500);
   };
-  return { page, shot, sliceAll, done: () => ctx.close() };
+  /** Shows the first plate PrusaSlicer has nothing to warn about. */
+  const calmPlate = async () => { for (const p of await page.locator('.sl-plate:not(.fit-test-card)').all()) { await p.click({ position: { x: 60, y: 20 } }); await page.waitForTimeout(1500); if (!await page.locator('.stage-issue').count()) return; } };
+  return { page, shot, sliceAll, calmPlate, done: () => ctx.close() };
  };
  type Shoot = Awaited<ReturnType<typeof open>>;
  const jobs: [string, string, (s: Shoot) => Promise<void>][] = [
@@ -77,7 +79,7 @@ try {
   ['multilevel-stack-3d', 'Kitchen drawer', async s => { if (await s.page.locator('.strength.weak').count()) throw new Error('The example has trays that would not stay up.'); }],
   ['nested-plates-2d', 'Bedside frame', async s => { await s.sliceAll(); await s.page.locator('.slicing-view').getByRole('button', { name: 'Top view' }).click(); await s.page.waitForTimeout(900); }],
   ['joint-fit-test', 'Kitchen drawer', async s => { await s.page.click('#ws-tab-slicing'); await s.page.waitForSelector('#slicer-profile'); await s.page.getByRole('button', { name: 'What it tests' }).click(); await s.page.waitForTimeout(1500); }],
-  ['slice-workspace', 'Bedside drawer', s => s.sliceAll()],
+  ['slice-workspace', 'Bedside drawer', async s => { await s.sliceAll(); await s.calmPlate(); }],
   ['print-workspace', 'Bedside drawer', async s => {
    await s.sliceAll(); await s.page.click('#ws-tab-manufacturing'); await s.page.getByRole('button', { name: 'Upload & print', exact: true }).first().click();
    const ask = s.page.locator('.mfg-confirm'); await ask.getByLabel('Bed is clear and ready').check();
