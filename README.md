@@ -352,4 +352,6 @@ Notes from physical test prints used to tune the bundled `ender3pro-klipper-fast
 
 Contributions, bug reports, new printer presets, and slicing profiles are warmly welcome — see [CONTRIBUTING.md](CONTRIBUTING.md) to get started.
 
+Slotly is free. If it is useful to you, you can [buy me a coffee](https://ko-fi.com/mengxihe).
+
 Released under the [MIT License](LICENSE).
