@@ -176,6 +176,16 @@ button.gc-row[aria-pressed="true"] .gc-on { background: var(--ink); color: var(-
 .plates-foot { flex: none; display: grid; gap: 6px; padding: 12px 16px; border-top: 1px solid var(--ink); }
 .plates-foot .btn { height: 36px; font-size: 14px; }
 .plates-foot .other-slicer { justify-self: center; margin-top: 2px; }
+.after-slice { display: flex; flex-wrap: wrap; justify-content: center; gap: 4px 14px; margin-top: 2px; }
+/* The plate on show, in the visitor's own slicer */
+.open-in { display: grid; gap: 6px; }
+.plates-foot .open-in { margin: 6px -16px 0; padding: 12px 16px 4px; border-top: 1px solid var(--rule); }
+.oi-label { font-size: 12.5px; color: var(--ink); }
+.oi-btns { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.oi-btns[data-one] { grid-template-columns: 1fr; }
+.oi-btns .btn { gap: 8px; padding: 0 8px; text-decoration: none; }
+.oi-btns svg { flex: none; }
+.open-in small { font-size: 11.5px; color: var(--ink-faint); }
 .pr-title small.wrap { white-space: normal; line-height: 1.4; }
 .sl-plate > .pr-main:last-child { padding-bottom: 10px; }
 .sl-more > .section { border-top: 1px solid var(--rule); border-bottom: 0; }

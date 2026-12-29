@@ -4,7 +4,9 @@ import { useAppState } from '../../appState';
 import { jobsStore, type SliceConfig } from '../../jobs';
 import { Modal } from '../../manufacturing/dialogs';
 import { printerErrors, type Printer } from '../../printers';
-import { fetchGcodeBlob } from '../api';
+import { plate3MF, type PrintPlate } from '../../printing';
+import { fetchGcodeBlob, type PlateDesign } from '../api';
+import { SLICER_NAMES, handOff, hasPrusaSlicer, type SlicerApp } from './handoff';
 import { FILAMENT_GROUPS, POPULAR, brandOf, filamentGroup, loadCatalog, loadSetup, modelOf, presetLabel, printerFor, printerKey, profileId, type Brand, type Catalog, type Model, type Setup } from './catalog';
 import { PLATES, first } from './presets';
 
@@ -108,6 +110,35 @@ export const EngineNote = () => {
  return <p className="readout-note engine-note">Slicer: Muon3D Slicer Engine {cat?.engine} with OrcaSlicer’s engine and presets, AGPL-3.0. {cat && <><a href={`${at}LICENSE`} target="_blank" rel="noreferrer">Licence</a>, <a href={`${at}SOURCE.md`} target="_blank" rel="noreferrer">source</a>, <a href={`${at}NOTICE`} target="_blank" rel="noreferrer">authors</a></>}</p>;
 };
 
+// ---------- Into the visitor's own slicer ----------
+/** The two apps' own signs, as Prusa gives them out for these buttons; the dark half takes the text colour, so it also shows on the dark sheet. */
+const SIGNS: Record<SlicerApp, React.ReactNode> = {
+ prusaslicer: <svg viewBox="0 0 800 800" width="16" height="16" aria-hidden="true"><path fill="currentColor" d="m680.144 102.363c-131.722-131.722-345.227-131.722-476.949 0-131.722 131.722-131.722 345.226 0 476.948z" /><path fill="#ed6b21" d="m123.798 699.531c131.722 131.722 345.226 131.722 476.948 0 131.722-131.722 131.722-345.227 0-476.949" /></svg>,
+ easyprint: <svg viewBox="0 0 72.66 83.99" width="14" height="16" aria-hidden="true"><g fill="#fd5000"><path d="M72.66 16.8 43.59.01 14.52 16.8v33.56l29.07-16.78z" /><path d="m0 67.2 29.08 16.78L58.15 67.2V33.63L29.08 50.41z" /></g></svg>,
+};
+const APPS: SlicerApp[] = typeof navigator !== 'undefined' && !hasPrusaSlicer(navigator) ? ['easyprint'] : ['prusaslicer', 'easyprint'];
+/** Opens the plate on show in PrusaSlicer or EasyPrint, its parts already in place. */
+export function OpenIn({ plate, label, design, disabled }: { plate: PrintPlate; label: string; design: PlateDesign; disabled?: boolean }) {
+ const { notify } = useAppState(), [busy, setBusy] = useState<SlicerApp | null>(null), [blocked, setBlocked] = useState<string | null>(null), id = `${label.toLowerCase().replace(/\W+/g, '-')}`;
+ useEffect(() => setBlocked(null), [plate]);
+ const open = async (app: SlicerApp) => {
+  setBusy(app); setBlocked(null);
+  try {
+   const link = await handOff(plate3MF(plate, design.settings, design.connection, design.printer, design.openJoint), `slotly-${id}.3mf`, app, AbortSignal.timeout(60_000));
+   if (app === 'prusaslicer') { const a = document.createElement('a'); a.href = link; a.click(); notify('Sent to PrusaSlicer. If it does not open, download the 3MF instead.'); }
+   // A slow connection can outlast the click, and then the browser stops the new tab: the button becomes the link.
+   else if (!window.open(link, '_blank')) setBlocked(link);
+  } catch (e) { notify((e as Error).message, 'error'); } finally { setBusy(null); }
+ };
+ return <div className="open-in" role="group" aria-label={`Open ${label} in a slicer`}>
+  <span className="oi-label">Open {label.startsWith('Plate') ? label.replace(/ 0+/, ' ').toLowerCase() : `the ${label.toLowerCase()}`} in</span>
+  <div className="oi-btns" data-one={APPS.length === 1 || undefined}>{APPS.map(app => app === 'easyprint' && blocked
+   ? <a key={app} className="btn secondary" href={blocked} target="_blank" rel="noreferrer" onClick={() => setTimeout(() => setBlocked(null))}>{SIGNS[app]}<span>Open now ↗</span></a>
+   : <button key={app} className="btn secondary" disabled={disabled || !!busy} onClick={() => void open(app)}>{busy === app ? <i className="busy" /> : SIGNS[app]}<span>{SLICER_NAMES[app]}</span></button>)}</div>
+  <small>Goes through Prusa’s server.</small>
+ </div>;
+}
+
 // ---------- G-code out ----------
 export async function saveGcode(jobId: string, filename: string) {
  const url = URL.createObjectURL(await fetchGcodeBlob(jobId)), a = document.createElement('a');
@@ -118,7 +149,7 @@ export function guideSteps(s: Setup): { title: string; text: string }[] {
  const start = first(s.configs.machine.machine_start_gcode), macro = start.match(/^\s*(PRINT_START|START_PRINT)\b/m)?.[1], flavor = s.profile.gcodeFlavor ?? '';
  const last = { title: 'Watch the first layer', text: 'It should stick everywhere and look closed. If it does not, stop the print and set the nozzle height on the printer.' };
  if (s.brand.id === 'BBL') return [
-  { title: 'Open the plates in Bambu Studio', text: 'Bambu printers work best with files sent from Bambu Studio. Press “Use another slicer” on this page and open a plate’s 3MF there; the parts are already in place.' },
+  { title: 'Open the plates in Bambu Studio', text: 'Bambu printers work best with files sent from Bambu Studio. Press “Other slicers” on this page and open a plate’s 3MF there; the parts are already in place.' },
   { title: 'Choose the filament and send it', text: 'Pick your printer, plate and AMS slot, then print.' },
   { title: 'Or try the G-code', text: 'Some owners print a G-code file straight from the memory card, without choosing an AMS slot. Slotly has not tested this on a Bambu printer.' }, last];
  if (flavor === 'klipper') return [

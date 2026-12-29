@@ -42,7 +42,7 @@ const own: UserConfig = {
 const isolation = { 'Cross-Origin-Opener-Policy': 'same-origin', 'Cross-Origin-Embedder-Policy': 'require-corp' };
 /** What search results and shared links show. */
 const siteHead = (html: string) => {
- const title = 'Slotly: 3D-printed drawer organizers, made to measure', text = 'Type in the size of your drawer or shelf, divide it as you like, and get trays that fit your 3D printer: G-code, 3MF or STL. Free, no account, everything stays in your browser.';
+ const title = 'Slotly: 3D-printed drawer organizers, made to measure', text = 'Type in the size of your drawer or shelf, divide it as you like, and get trays that fit your 3D printer: G-code, 3MF or STL. Free, no account, runs in your browser.';
  const next = html.replace(/<title>.*?<\/title>/, `<title>${title}</title>`).replace(/(<meta name="description" content=")[^"]*/, `$1${text}`)
   // printables:app proves to Printables, which checks it every day, that the listing and this site have the same owner.
   .replace('</head>', `<meta name="printables:app" content="https://www.printables.com/app/eZxkDR4"/>\n<meta property="og:type" content="website"/>\n<meta property="og:title" content="${title}"/>\n<meta property="og:description" content="${text}"/>\n</head>`);

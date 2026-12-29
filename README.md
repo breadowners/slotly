@@ -186,7 +186,7 @@ Paste `http://127.0.0.1:7125` into the **Print** tab to test uploading, slicing,
 
 ## Public website
 
-Live at **[slotly-app.pages.dev](https://slotly-app.pages.dev)**. `npm run site:build` makes this version for everyone in `dist-public/`: **Design**, **Print** and **My designs**, as static files. It has no server, no library and no printer connection, so it can be hosted anywhere. Visitors choose their printer from OrcaSlicer's list (399 models), slice in their own browser and download the G-code. **My designs** keeps every drawer they make in that browser (`src/designs/`), and any of them can be saved as a file. Designs and G-code are never uploaded.
+Live at **[slotly-app.pages.dev](https://slotly-app.pages.dev)**. `npm run site:build` makes this version for everyone in `dist-public/`: **Design**, **Print** and **My designs**, as static files. It has no server, no library and no printer connection, so it can be hosted anywhere. Visitors choose their printer from OrcaSlicer's list (399 models), slice in their own browser and download the G-code, or open a plate in PrusaSlicer or EasyPrint. **My designs** keeps every drawer they make in that browser (`src/designs/`), and any of them can be saved as a file. Nothing is uploaded, except a plate the visitor opens in PrusaSlicer or EasyPrint: it goes through [Prusa's import service](https://slicer.printables.com/developers/import).
 
 ```bash
 npm run site:build     # downloads the pinned slicing engine once (checked against its SHA-256), then builds

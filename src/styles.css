@@ -230,6 +230,9 @@ a.theme-btn { display: flex; align-items: center; text-decoration: none; }
 .text-btn.accent { color: var(--signal-text); }
 .text-btn.danger { color: var(--danger-text); }
 .text-btn:disabled { cursor: default; }
+.coffee { display: inline-flex; align-items: center; gap: 6px; }
+a.coffee.text-btn { color: var(--ink-soft); }
+a.coffee.text-btn:hover { color: var(--ink); }
 
 .icon-btn {
   display: inline-grid; place-items: center; min-width: 28px; height: 28px; padding: 0 6px;

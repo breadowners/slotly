@@ -6,6 +6,9 @@
 declare const __SLOTLY_PUBLIC__: boolean | undefined;
 export const PUBLIC: boolean = typeof __SLOTLY_PUBLIC__ !== 'undefined' && __SLOTLY_PUBLIC__;
 
+/** Where "Buy me a coffee" leads. Without an address the link is not shown anywhere. */
+export const SUPPORT_URL: string = '';
+
 /**
  * What the About page shows, written into the build (release() in vite.config.ts). The star count is as old as the build:
  * Slotly itself loads nothing from other sites, so a visitor's browser never asks GitHub for it.

@@ -22,8 +22,9 @@ import GcodePreview, { type Ghost } from './GcodePreview';
 import type { GcodeModel } from './gcode';
 import { FILL_LABELS, LAYER_PRESETS, SEAM_LABELS, baseValues, changedKeys, checkAdvanced, clampOverride, effectiveValue, formatCost, formatDuration, formatGrams, formatMeters, formatMm, normalizeOverride, type BaseValues, type Overrides } from './settings';
 import { ORCA_PATTERNS, ORCA_SEAMS } from './browser/presets';
-import { EngineNote, PresetFields, PrintGuide, PrinterPrompt, saveGcode, usePublicSetup } from './browser/ui';
+import { EngineNote, OpenIn, PresetFields, PrintGuide, PrinterPrompt, saveGcode, usePublicSetup } from './browser/ui';
 import { useDesignActions } from '../design/actions';
+import Coffee from '../Coffee';
 import './slicing.css';
 
 const MORE_KEY = 'slotly-more-settings';
@@ -218,6 +219,7 @@ export default function SlicingView() {
   <div className="ws-empty slicing-empty sheet"><section className="ws-card crop" aria-labelledby="slicing-title">
    <h2 id="slicing-title">This browser cannot slice</h2><p>{status?.error} You can still export the plates and slice them in your own slicer.</p>
    <footer className="ws-card-foot"><button className="btn secondary" onClick={() => setTab('design')}><span className="arrow">←</span> Back to Design</button><button className="btn primary" disabled={invalid || !plates.length} onClick={savePack}>Download 3MF and STL</button></footer>
+   {plate && !invalid && <OpenIn plate={plate} label={selectedLabel} design={design} />}
   </section></div>
   {statusbar}
  </>;
@@ -426,8 +428,9 @@ export default function SlicingView() {
     {!run.running && (PUBLIC
      ? sum.done > 0 && <button className={`btn ${allDone ? 'primary' : 'secondary'} block`} onClick={downloadAll}>Download G-code{sum.done > 1 ? `, ${sum.done} files` : ''}</button>
      : (sum.done > 0 || testStatus === 'done') && <button className={`btn ${allDone ? 'primary' : 'secondary'} block`} onClick={sendToManufacturing}>Next: print <span className="arrow">→</span></button>)}
-    {PUBLIC && setup && !run.running && (sum.done > 0 || testStatus === 'done') && <button className="text-btn other-slicer" onClick={() => setGuide(true)}>How to print it</button>}
-    <button className="text-btn other-slicer" disabled={invalid || !plates.length || askPrinter} title="PrusaSlicer, OrcaSlicer, Bambu Studio and others" onClick={savePack}>Use another slicer: download 3MF and STL</button>
+    {PUBLIC && setup && !run.running && (sum.done > 0 || testStatus === 'done') && <div className="after-slice"><button className="text-btn" onClick={() => setGuide(true)}>How to print it</button><Coffee /></div>}
+    {PUBLIC && plate && <OpenIn plate={plate} label={selectedLabel} design={design} disabled={(!isTestSelected && invalid) || askPrinter} />}
+    <button className="text-btn other-slicer" disabled={invalid || !plates.length || askPrinter} title="PrusaSlicer, OrcaSlicer, Bambu Studio and others" onClick={savePack}>{PUBLIC ? 'Other slicers: download 3MF and STL' : 'Use another slicer: download 3MF and STL'}</button>
    </footer>
   </aside>
   {guide && setup && <PrintGuide setup={setup} onClose={() => setGuide(false)} />}
