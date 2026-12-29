@@ -16,7 +16,7 @@ import { plateHashes, type DesignInput } from './jobs';
 import { changedPaths, emptyHistory, push, record, redo as redoStep, undo as undoStep, type History } from './history';
 import { defaultOpenJoint, defaultRodConfig, type LevelData, type LevelGrid, type MergedSpace, type OpenSeam, type OpenSeamJoint, type RodConfig, type RodPart, type UpperLevel } from './levels';
 import { buildJointTestPlate, DEFAULT_JOINT_TEST_CONFIG, type JointFamily, type JointTestBuild, type JointTestConfig } from './jointTest';
-import { baseGrid, deleteModules as removeModules, layerGrid, patchBaseGrid, patchUpperGrids, withLayerCount, withEvenGrid, withSize, type DeleteResult, type SizeOf, type Stack } from './stack';
+import { baseGrid, deleteModules as removeModules, layerGrid, newLayer, patchBaseGrid, patchUpperGrids, withLayerCount, withEvenGrid, withSize, type DeleteResult, type SizeOf, type Stack } from './stack';
 import { startingRods } from './structure';
 import type { Theme } from './Viewport';
 
@@ -282,35 +282,6 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
    return badX || badY ? { ...s, ...(badX ? { columnWidths: undefined } : {}), ...(badY ? { rowLengths: undefined } : {}) } : s;
   });
  }, [printer, connection, openJoint.floorDepth]);
- const addLevel = useCallback(() => {
-  const nextHeight = Math.max(20, Math.min(35, Math.round(settings.height * 0.8)));
-  const nextLift = 25;
-  const needed = (levels.length ? levels[levels.length - 1].baseZ + levels[levels.length - 1].height : settings.height) + nextLift + nextHeight + 1;
-  // Auto-grow drawer height when adding a level if the current drawer is too shallow (and clear flare if set).
-  setSettings(s => ({
-   ...s,
-   drawerHeight: s.place !== 'shelf' && s.drawerHeight < needed ? Math.ceil(needed / 10) * 10 : s.drawerHeight,
-   ...(s.flare ? { flare: 0 } : {}),
-  }));
-  // A new layer starts as a copy of the size below it.
-  const below = upperLevels[upperLevels.length - 1], prevExcluded = below ? below.excluded : excluded;
-  const newLevel: UpperLevel = {
-   id: `L${upperLevels.length + 1}`,
-   height: nextHeight,
-   lift: nextLift,
-   layouts: {},
-   openSeams: [],
-   ...(prevExcluded?.length ? { excluded: [...prevExcluded] } : {}),
-   ...(below?.grid ? { grid: below.grid } : {}),
-  };
-  // The first layer starts with rods that hold every tray; later ones keep whatever rods the design has by then.
-  if (!upperLevels.length) {
-   const placement = startingRods({ settings: { ...settings, drawerHeight: Math.max(settings.drawerHeight, needed), flare: 0 }, layouts, connection, printer, openSeams, excluded, groups, openJoint, upperLevels: [newLevel], rodConfig });
-   if (placement !== rodConfig.placement) setRodConfig(r => ({ ...r, placement }));
-  }
-  setUpperLevels(prev => [...prev, newLevel]);
-  setActiveLevel(upperLevels.length + 1);
- }, [settings, layouts, connection, printer, openSeams, groups, openJoint, rodConfig, levels, upperLevels, excluded]);
  const removeLevel = useCallback((levelIndex: number) => {
   if (levelIndex <= 0) return;
   setUpperLevels(prev => prev.filter((_, i) => i !== levelIndex - 1));
@@ -366,6 +337,19 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
   setColor(pickColor(data.color));
  }, []);
  const notify = useCallback((text: string, tone: ToastTone = 'ok') => { setToast(text); setToastTone(tone); }, []), dismissToast = useCallback(() => setToast(''), []);
+ const addLevel = useCallback(() => {
+  const top = levels[levels.length - 1], { layer, needs } = newLayer(stack, levelTiles[0] ?? [], top ? top.baseZ + top.height : settings.height);
+  const drawerHeight = settings.place !== 'shelf' && settings.drawerHeight < needs ? Math.ceil(needs / 10) * 10 : settings.drawerHeight;
+  setSettings(s => ({ ...s, drawerHeight, ...(s.flare ? { flare: 0 } : {}) }));
+  if (drawerHeight !== settings.drawerHeight) notify(`The drawer is now ${drawerHeight} mm high, so that a hand fits between the layers. Undo if yours is lower.`);
+  // The first layer starts with rods that hold every tray; later ones keep whatever rods the design has by then.
+  if (!upperLevels.length) {
+   const placement = startingRods({ ...stack, settings: { ...settings, drawerHeight, flare: 0 }, upperLevels: [layer] });
+   if (placement !== rodConfig.placement) setRodConfig(r => ({ ...r, placement }));
+  }
+  setUpperLevels(prev => [...prev, layer]);
+  setActiveLevel(upperLevels.length + 1);
+ }, [settings, rodConfig, levels, levelTiles, upperLevels, stack, notify]);
 
  const value = useMemo<AppState>(() => ({
   printer, settings, layouts, connection, color, openSeams, excluded, groups, openJoint, upperLevels, rodConfig, activeLevel, setActiveLevel,

@@ -19,8 +19,8 @@ export const cleanName = (s: string) => s.trim().slice(0, NAME).trim() || 'Untit
 export const fileName = (name: string) => `${name.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-|-$/g, '') || 'my-drawer'}.slotly.json`;
 /** What makes a design the visitor's own: not the printer, the tile size that follows from it, or the display colour. */
 const own = ({ settings, printer: _p, color: _c, ...rest }: Project) => stableStringify({ ...rest, settings: { ...settings, maxTile: 0 } });
-/** Still the drawer Slotly starts with, now or as it was before (without joints, with a bottom). */
-export const isBlank = (p: Project) => [startSettings, defaults].flatMap(settings => [startConnection, defaultConnection].map(connection => ({ settings, connection }))).some(({ settings, connection }) => own(p) === own(serializeProject({ settings, layouts: {}, connection, printer: p.printer, openJoint: defaultOpenJoint })));
+/** Still the drawer Slotly starts with, now or as it was before (without joints, with outer walls, with a bottom). */
+export const isBlank = (p: Project) => [startSettings, { ...defaults, bottomless: true }, defaults].flatMap(settings => [startConnection, defaultConnection].map(connection => ({ settings, connection }))).some(({ settings, connection }) => own(p) === own(serializeProject({ settings, layouts: {}, connection, printer: p.printer, openJoint: defaultOpenJoint })));
 
 export function createDesigns(box: () => Box | null) {
  const listeners = new Set<() => void>(), /** Text last written or read here, per design. */ known = new Map<string, string>();

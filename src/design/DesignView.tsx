@@ -1,8 +1,8 @@
 /** Design workspace: calm defaults with toggle-driven progressive disclosure. */
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import Viewport, { type ElementSelection, type PickClick } from '../Viewport';
-import { clickSelection, groupIds, isUneven, layerGrid, maxDivisions, moduleIds, selectionUp, supportedCells, withGroup, withoutGroups, type Click, type Pick3D } from '../stack';
-import { defaults, trayHeightLimit, makeTiles, layoutFits, binarySTL, tileHasSolid, tileSettings, withDivisions, withoutDivider, dividerPositions, levelFrame, resolveZones, MAX_FLARE, type Settings, type Layout, type Side, type Tile } from '../geometry';
+import { clickSelection, groupIds, isUneven, layerGrid, LOW_GAP, maxDivisions, moduleIds, selectionUp, supportedCells, withGroup, withoutGroups, type Click, type Pick3D } from '../stack';
+import { defaults, drawerSides, hasWall, openSidesOf, sidesOpen, trayHeightLimit, makeTiles, layoutFits, binarySTL, tileHasSolid, tileSettings, withDivisions, withoutDivider, dividerPositions, levelFrame, resolveZones, MAX_FLARE, type Settings, type Layout, type Side, type Tile } from '../geometry';
 import { startConnection, openSeamCount, connectionErrors, moduleGrid, JOINT_LIMITS, type Connection } from '../connections';
 import { PRINTERS, customPrinter, maxTileFor } from '../printers';
 import { planDivider, planJointSeam, planSpaceDivider, type DividerPlan, type SpaceDividerPlan } from '../drag';
@@ -81,6 +81,8 @@ function Choice({ label, value, options, onChange }: { label: string; /** Undefi
 }
 const PLACES = [{ value: false, text: 'In a drawer', section: 'M1 1V13H21V1M6 5V13M11 5V13M16 5V13' }, { value: true, text: 'On a shelf', section: 'M0 12.5H22M4 3V9.5H18V3M11 3V9.5' }];
 const BOTTOMS = [{ value: true, text: 'No bottom', title: 'Prints faster, with less plastic', section: 'M4 2V12M11 2V12M18 2V12' }, { value: false, text: 'With bottom', title: 'Lift a tray out with everything in it', section: 'M4 2V12H18V2M11 2V12' }];
+/** Trays from above. */
+const SIDES = [{ value: true, text: 'No outer walls', title: 'The sides of the drawer are the outer walls', section: 'M8 1V13M14 1V13M1 7H21' }, { value: false, text: 'With outer walls', title: 'Every tray is closed all round', section: 'M1 1H21V13H1ZM8 1V13M14 1V13M1 7H21' }];
 
 /** Clean toggle row: shows child detail controls only while checked. */
 function ToggleOption({ label, meta, checked, disabled, onChange, children }: { label: string; meta?: string; checked: boolean; disabled?: boolean; onChange: (next: boolean) => void; children?: React.ReactNode }) {
@@ -210,6 +212,8 @@ export default function DesignView() {
  const anyOpenSeams = anyManualOpen || tiles.some(t => t.autoOpenEdges);
  const grid = moduleGrid(settings, connection, printer, anyOpenSeams ? openJoint.floorDepth : 0);
  const baseTiles = levelTiles[0] || [];
+ /** The drawer's sides are the outer walls. */
+ const noSides = sidesOpen(settings, levels.length);
  const colsCount = rz.widths.length || grid.columns;
  const rowsCount = rz.lengths.length || grid.rows;
  // A part picked directly on another layer switches layers with it; anything left over from the previous layer goes.
@@ -234,7 +238,7 @@ export default function DesignView() {
    return t.edges?.[selectedElement.side] && !t.openEdges?.[selectedElement.side] ? selectedElement : null;
   }
   if (selectedElement.kind === 'outer-wall') {
-   return !t.edges?.[selectedElement.side] && !t.layout.openWalls?.includes(selectedElement.side) ? selectedElement : null;
+   return !t.edges?.[selectedElement.side] && hasWall(t, selectedElement.side) ? selectedElement : null;
   }
   if (selectedElement.kind === 'floor') {
    return !tileSettings(t, activeSettings).bottomless ? selectedElement : null;
@@ -288,7 +292,7 @@ export default function DesignView() {
   if (el.kind === 'outer-wall') {
    const t = activeTiles.find(x => x.id === el.tileId);
    if (!t) return;
-   const nextWalls = [...new Set([...(t.layout.openWalls || []), el.side])].sort() as Side[];
+   const nextWalls = [...new Set([...openSidesOf(t), el.side])].sort() as Side[];
    const nextLayout: Layout = { ...t.layout, openWalls: nextWalls };
    if (!tileHasSolid({ ...t, layout: nextLayout }, activeSettings)) {
     notify('Cannot remove the last remaining part of this tray.', 'error');
@@ -318,13 +322,14 @@ export default function DesignView() {
    setSelectedElement(null);
   }
  };
- const restoreCellElements = (kind: 'walls' | 'floor') => {
+ const restoreCellElements = (kind: 'walls' | 'sides' | 'floor') => {
   if (!current) return;
   const targets = activeSpace ? activeSpace.tiles : [current];
   const nextMap: Record<string, Layout> = { ...(activeLv?.layouts || {}) };
   for (const t of targets) {
    const nl: Layout = { ...t.layout };
-   if (kind === 'walls') delete nl.openWalls;
+   if (kind === 'sides') delete nl.openWalls;
+   else if (kind === 'walls') { if (activeLevel === 0 && noSides) nl.openWalls = []; else delete nl.openWalls; }
    else {
     if (activeLevel === 0 && settings.bottomless) nl.bottomless = false;
     else delete nl.bottomless;
@@ -410,7 +415,7 @@ export default function DesignView() {
    if (p2) { Object.assign(nextMap, p2); applied++; }
   }
   for (const t of selectedGroups.standalone) {
-   const next: Layout = { columns, rows, split, ...(t.layout.bottomless !== undefined ? { bottomless: t.layout.bottomless } : {}), ...(t.layout.openWalls?.length ? { openWalls: t.layout.openWalls } : {}) };
+   const next: Layout = { columns, rows, split, ...(t.layout.bottomless !== undefined ? { bottomless: t.layout.bottomless } : {}), ...(t.layout.openWalls ? { openWalls: t.layout.openWalls } : {}) };
    if (layoutFits({ ...t, layout: next }, activeSettings)) { nextMap[t.id] = next; applied++; }
   }
   if (applied) setLevelLayoutsAll(activeLevel, nextMap);
@@ -601,9 +606,11 @@ export default function DesignView() {
  const canFlare = levels.length === 1 && !anyOpenSeams;
  const bottomlessOn = !!settings.bottomless;
  /** Said for all trays at once, so it also undoes what was chosen for single ones. */
- const setBottomless = (on: boolean, onShelf = shelf) => {
+ const setTrays = ({ bottomless, openSides, onShelf = shelf }: { bottomless?: boolean; openSides?: boolean; onShelf?: boolean }) => {
   setSettings(s => {
-   const next: Settings = { ...s, place: onShelf ? 'shelf' : undefined, bottomless: on || undefined };
+   const next: Settings = { ...s, place: onShelf ? 'shelf' : undefined };
+   if (bottomless !== undefined) next.bottomless = bottomless || undefined;
+   if (openSides !== undefined) { next.openSides = openSides || undefined; if (openSides) next.flare = 0; }
    if (!onShelf) {
     // Back into a drawer: its height counts again.
     if (!(next.drawerHeight >= 6)) next.drawerHeight = defaults.drawerHeight;
@@ -613,11 +620,12 @@ export default function DesignView() {
    const followed = followFinish(prev, next, previewState.current.tiles, connection);
    return { ...next, finish: followed ? clampFinish(followed, next) : followed };
   });
-  if (Object.values(layouts).some(l => l.bottomless !== undefined)) setLevelLayoutsAll(0, Object.fromEntries(Object.entries(layouts).map(([id, { bottomless: _, ...l }]) => [id, l])));
+  const own = (l: Layout) => bottomless !== undefined && l.bottomless !== undefined || openSides !== undefined && l.openWalls !== undefined;
+  if (Object.values(layouts).some(own)) setLevelLayoutsAll(0, Object.fromEntries(Object.entries(layouts).map(([id, l]) => { const n = { ...l }; if (bottomless !== undefined) delete n.bottomless; if (openSides !== undefined) delete n.openWalls; return [id, n]; })));
   setSelectedElement(null);
  };
- /** A drawer is the bottom of its trays. From a shelf a tray is lifted with everything in it, so there it has its own. */
- const setPlace = (onShelf: boolean) => setBottomless(!onShelf, onShelf);
+ /** A drawer is the bottom and the outer walls of its trays. From a shelf a tray is lifted with everything in it, so there it has its own. */
+ const setPlace = (onShelf: boolean) => setTrays({ bottomless: !onShelf, openSides: !onShelf, onShelf });
 
  const rodSummaryLine = useMemo(() => {
   if (!rods.length) return '';
@@ -697,10 +705,15 @@ export default function DesignView() {
  const inGroup = activeGroups.some(g => g.some(id => selectedSet.has(id)));
  /** What the trays of the lowest layer really have, also when it was chosen for each one. */
  const open = baseTiles.filter(t => tileSettings(t, settings).bottomless).length, noBottom = !baseTiles.length ? bottomlessOn : open === baseTiles.length ? true : open ? undefined : false;
+ /** The same for the walls along the drawer, also when they were deleted one by one. */
+ const along = baseTiles.map(t => ({ t, sides: drawerSides(t, rz.widths.length, rz.lengths.length) })).filter(x => x.sides.length), bare = along.filter(({ t, sides }) => noSides && !t.layout.openWalls || !sides.some(side => hasWall(t, side))).length;
+ const noOuter = !along.length ? noSides : bare === along.length ? true : bare ? undefined : false, kept = noSides && along.some(({ t, sides }) => !t.layout.openWalls && sides.some(side => hasWall(t, side)));
  /** Always in sight: under the height, or above the list of layers. */
  const bottom = <>
-  <Choice label="Bottom of the trays" value={noBottom} options={BOTTOMS} onChange={on => setBottomless(on)} />
-  {(noBottom === undefined || open > 0 && levels.length > 1) && <p className="readout-note">{noBottom === undefined ? `${open} of ${baseTiles.length} trays have no bottom. ` : ''}{open > 0 && levels.length > 1 ? 'Upper layers keep their bottom.' : ''}</p>}
+  <Choice label="Bottom of the trays" value={noBottom} options={BOTTOMS} onChange={on => setTrays({ bottomless: on })} />
+  {!shelf && levels.length === 1 && <Choice label="Walls along the drawer" value={noOuter} options={SIDES} onChange={on => setTrays({ openSides: on })} />}
+  {kept && <p className="readout-note">Some outer walls stay, or a tray would fall apart.</p>}
+  {(noBottom === undefined || levels.length > 1 && (open > 0 || settings.openSides && !shelf)) && <p className="readout-note">{noBottom === undefined ? `${open} of ${baseTiles.length} trays have no bottom. ` : ''}{levels.length > 1 ? [open > 0 && 'Upper layers keep their bottom.', settings.openSides && !shelf && 'Outer walls stay: they hold the rods.'].filter(Boolean).join(' ') : ''}</p>}
  </>;
  /** Back to the start and the way on, under the last thing to do: below the left panel on a wide screen, at the very end on a narrow one. */
  const next = <footer className="next-foot">
@@ -761,6 +774,7 @@ export default function DesignView() {
           : <>
            <DimField label="Tray height" value={lv.height} min={5} max={printer.height} step={1} onChange={n => updateUpperLevel(i, { height: n })} />
            <DimField label="Rod gap" value={lv.lift} min={0} max={Math.max(100, shelf ? 0 : settings.drawerHeight)} step={1} onChange={n => updateUpperLevel(i, { lift: n })} />
+           {lv.lift < LOW_GAP && <p className="readout-note">Too low for a hand. Lift the trays out to reach the layer below.</p>}
            <DimField label="Width" value={round1(frame.width)} min={20} max={round1(fullWidth)} step={1} onChange={n => editLayerGrid(i, { width: n >= round1(fullWidth) ? undefined : n })} />
            <DimField label="Length" value={round1(frame.length)} min={20} max={round1(fullLength)} step={1} onChange={n => editLayerGrid(i, { length: n >= round1(fullLength) ? undefined : n })} />
            {frame.width < fullWidth - 0.05 && <DimField label="From left" value={round1(frame.dx)} min={0} max={round1(fullWidth - frame.width)} step={1} onChange={n => editLayerGrid(i, { x: n || undefined })} />}
@@ -914,7 +928,7 @@ export default function DesignView() {
      </>}
     </div>}>
      {invalid && <p className="readout-note">Correct the sizes first.</p>}
-     {!invalid && rowsCount > 0 && colsCount > 0 && <div className="space-grid" style={{ width: plan.width, height: plan.height, gridTemplateColumns: plan.columns.map(n => `minmax(0, ${n}fr)`).join(` ${PLAN_GAP}px `), gridTemplateRows: [...plan.rows].reverse().map(n => `minmax(0, ${n}fr)`).join(` ${PLAN_GAP}px `) }}>
+     {!invalid && rowsCount > 0 && colsCount > 0 && <div className="space-grid" data-drawer={!shelf && levels.length === 1 && noOuter !== false || undefined} style={{ width: plan.width, height: plan.height, gridTemplateColumns: plan.columns.map(n => `minmax(0, ${n}fr)`).join(` ${PLAN_GAP}px `), gridTemplateRows: [...plan.rows].reverse().map(n => `minmax(0, ${n}fr)`).join(` ${PLAN_GAP}px `) }}>
       {Array.from({ length: rowsCount * 2 - 1 }, (_, gi) => {
        const isSeamRow = gi % 2 === 1;
        const r = rowsCount - 1 - Math.floor(gi / 2);
@@ -930,7 +944,7 @@ export default function DesignView() {
          }
          const isSel = selectedSet.has(t.id);
          const pIdx = tilePlateIndex[`${t.level ?? 0}:${t.id}`], gIdx = activeGroups.findIndex(g => g.includes(t.id));
-         return <button key={id} type="button" className="sg-cell" aria-pressed={isSel} data-weak={weakKeys.includes(trayKey(t)) || undefined} data-open-r={t.openEdges?.right || undefined} data-open-l={t.openEdges?.left || undefined} data-open-t={t.openEdges?.back || undefined} data-open-b={t.openEdges?.front || undefined} title={`${fmt(t.width)} × ${fmt(t.length)} mm · ${pIdx !== undefined ? `Plate ${pad(pIdx + 1)} · ` : ''}${gIdx >= 0 ? `Group ${gIdx + 1} · double-click for this tray only · ` : ''}Shift-click to select more`} onClick={e => pickOn(activeLevel, { id: t.id, part: null, additive: e.shiftKey || e.metaKey || e.ctrlKey, deeper: e.detail === 2 })}>
+         return <button key={id} type="button" className="sg-cell" aria-pressed={isSel} data-weak={weakKeys.includes(trayKey(t)) || undefined} data-open-r={t.openEdges?.right || undefined} data-open-l={t.openEdges?.left || undefined} data-open-t={t.openEdges?.back || undefined} data-open-b={t.openEdges?.front || undefined} data-bare={openSidesOf(t).filter(side => !t.edges?.[side]).join(' ') || undefined} title={`${fmt(t.width)} × ${fmt(t.length)} mm · ${pIdx !== undefined ? `Plate ${pad(pIdx + 1)} · ` : ''}${gIdx >= 0 ? `Group ${gIdx + 1} · double-click for this tray only · ` : ''}Shift-click to select more`} onClick={e => pickOn(activeLevel, { id: t.id, part: null, additive: e.shiftKey || e.metaKey || e.ctrlKey, deeper: e.detail === 2 })}>
           {gIdx >= 0 && <span className="mono sg-group">G{gIdx + 1}</span>}
           {plan.w(c) >= 30 && plan.h(r) >= 24 && <span className="mono sg-plate">{t.index + 1}</span>}
           <MiniTile layout={t.layout} selected={isSel} radius={iconRadius(t.width, t.length)} />
@@ -1099,6 +1113,8 @@ export default function DesignView() {
        {!multiSelect && activeLevel === 0 && (hasBottom
         ? <button type="button" className="text-btn" onClick={() => deleteElement({ kind: 'floor', tileId: current.id, level: activeLevel })}>Print this tray without a bottom</button>
         : <button type="button" className="text-btn" onClick={() => restoreCellElements('floor')}>Give this tray a bottom</button>)}
+       {!multiSelect && activeLevel === 0 && noSides && (activeSpace ? activeSpace.tiles : [current]).some(t => !t.layout.openWalls && t.openSides?.length) && <button type="button" className="text-btn" onClick={() => restoreCellElements('walls')}>Give this tray its outer walls</button>}
+       {!multiSelect && activeLevel === 0 && noSides && (activeSpace ? activeSpace.tiles : [current]).some(t => t.layout.openWalls) && <button type="button" className="text-btn" onClick={() => restoreCellElements('sides')}>Print this tray without outer walls</button>}
        {!multiSelect && <button type="button" className="text-btn" disabled={invalid} onClick={saveTray}>Download as STL</button>}
        <button type="button" className="text-btn danger" title="Del / Backspace" onClick={deleteSelection}>{wholeGroup ? 'Delete the group' : selectedUnitCount > 1 ? `Delete ${selectedUnitCount} trays` : 'Delete this tray'}</button>
       </div>

@@ -251,7 +251,7 @@ a.theme-btn { display: flex; align-items: center; text-decoration: none; }
 .seg-control > button[aria-pressed="true"], .sl-seg > button[aria-pressed="true"] { background: var(--ink); color: var(--paper); }
 .seg-control.full { display: flex; width: 100%; }
 .seg-control.full > button { flex: 1; }
-.choice > button { display: flex; align-items: center; justify-content: center; gap: 8px; height: 32px; padding: 0 6px; white-space: nowrap; }
+.choice > button { flex: 1 1 0; min-width: 0; display: flex; align-items: center; justify-content: center; gap: 7px; height: 32px; padding: 0 2px; white-space: nowrap; }
 .dim-field + .choice { margin-top: 6px; }
 .choice svg { flex: none; fill: none; stroke: currentColor; stroke-width: 1.25; }
 
@@ -464,6 +464,12 @@ a.theme-btn { display: flex; align-items: center; text-decoration: none; }
 .sg-cell[data-open-l] .mini-tile { border-left: 0; }
 .sg-cell[data-open-t] .mini-tile { border-top: 0; }
 .sg-cell[data-open-b] .mini-tile { border-bottom: 0; }
+/* No outer walls: the thin line around the plan is the drawer. */
+.space-grid[data-drawer] { outline: 1px solid var(--ink-faint); outline-offset: 3px; margin-block: 8px 6px; }
+.sg-cell[data-bare~="right"] .mini-tile { border-right: 0; }
+.sg-cell[data-bare~="left"] .mini-tile { border-left: 0; }
+.sg-cell[data-bare~="back"] .mini-tile { border-top: 0; }
+.sg-cell[data-bare~="front"] .mini-tile { border-bottom: 0; }
 .sg-cell:focus-visible { outline-offset: 1px; z-index: 1; }
 .sg-cell.empty { border: 1px dashed var(--rule-strong); color: var(--ink-faint); font-size: 15px; }
 .sg-cell.empty:hover:not(:disabled) { background: var(--ink); border-color: var(--ink); color: var(--paper); }

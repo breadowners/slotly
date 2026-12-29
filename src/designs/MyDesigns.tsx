@@ -4,7 +4,7 @@ import { Ellipsis } from 'lucide-react';
 import { newDrawerId, useAppState } from '../appState';
 import { useDesignActions } from '../design/actions';
 import { download } from '../download';
-import { buildLevels, dividerPositions } from '../geometry';
+import { buildLevels, dividerPositions, hasWall } from '../geometry';
 import type { Project } from '../project';
 import { useShell } from '../shell';
 import { cleanName, designs, fileName, type SavedDesign } from './store';
@@ -20,7 +20,7 @@ export function KeepDesign() {
  return null;
 }
 
-/** Bottom layer from above: walls and dividers, front edge down. */
+/** Bottom layer from above: the drawer, walls and dividers, front edge down. */
 function Plan({ project }: { project: Project | null }) {
  const lines = useMemo(() => {
   if (!project) return null;
@@ -28,13 +28,13 @@ function Plan({ project }: { project: Project | null }) {
   let d = '';
   const line = (x1: number, y1: number, x2: number, y2: number) => { d += `M${x1.toFixed(1)} ${(s.length - y1).toFixed(1)}L${x2.toFixed(1)} ${(s.length - y2).toFixed(1)}`; };
   for (const t of tiles) {
-   const x = t.x, y = t.y, r = x + t.width, b = y + t.length, o = t.openEdges;
-   if (!o?.left) line(x, y, x, b); if (!o?.right) line(r, y, r, b); if (!o?.front) line(x, y, r, y); if (!o?.back) line(x, b, r, b);
+   const x = t.x, y = t.y, r = x + t.width, b = y + t.length;
+   if (hasWall(t, 'left')) line(x, y, x, b); if (hasWall(t, 'right')) line(r, y, r, b); if (hasWall(t, 'front')) line(x, y, r, y); if (hasWall(t, 'back')) line(x, b, r, b);
    dividerPositions(t, 'x').forEach(p => line(x + p, y, x + p, b)); dividerPositions(t, 'y').forEach(p => line(x, y + p, r, y + p));
   }
-  return { d, w: s.width, l: s.length };
+  return { d, w: s.width, l: s.length, drawer: s.place !== 'shelf' };
  }, [project]);
- return <span className="md-plan" aria-hidden="true">{lines && <svg viewBox={`0 0 ${lines.w} ${lines.l}`}><path d={lines.d} /></svg>}</span>;
+ return <span className="md-plan" aria-hidden="true">{lines && <svg viewBox={`0 0 ${lines.w} ${lines.l}`}>{lines.drawer && <rect width={lines.w} height={lines.l} />}<path d={lines.d} /></svg>}</span>;
 }
 const day = (ms: number) => new Date(ms).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
 /** Safari (and every browser on an iPhone) clears what a site stored after a week of use without a visit. */

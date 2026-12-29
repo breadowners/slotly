@@ -14,6 +14,8 @@ export type Settings = {
   flare?: number;
   /** Print base-level divider frames with no floor (open through z = 0..height) to save filament and print time. Absent = false. */
   bottomless?: boolean;
+  /** No walls along the drawer's own sides, which are walls already. Applies as sidesOpen says. Absent = false. */
+  openSides?: boolean;
   columnWidths?: number[]; rowLengths?: number[];
   /** User-defined column/row space sizes (may exceed the printer bed — auto-subdivided into printable tiles with open-seam floor dovetails + wall-end locks). */
   zoneWidths?: number[]; zoneLengths?: number[];
@@ -22,7 +24,7 @@ export type Settings = {
   /** Edge finish (corners, fillets, edge breaks; see finish.ts). Absent fields take the STANDARD defaults fitted to the design (resolveFinish). */
   finish?: Finish;
 };
-/** xs/ys: sorted divider centers as fractions (0..1) of the module width/length (columns−1 / rows−1 values); absent = even spacing. `split` is the legacy 2-column percentage. `bottomless` overrides this tile's floor; `openWalls` removes outer perimeter walls. */
+/** xs/ys: sorted divider centers as fractions (0..1) of the module width/length (columns−1 / rows−1 values); absent = even spacing. `split` is the legacy 2-column percentage. `bottomless` overrides this tile's floor; `openWalls` lists the outer walls this tile goes without, whatever `openSides` says (empty: it has them all). */
 export type Layout = { columns: number; rows: number; split?: number; xs?: number[]; ys?: number[]; bottomless?: boolean; openWalls?: Side[] };
 export type Tile = {
   id: string; index: number; row: number; column: number; x: number; y: number; width: number; length: number; layout: Layout;
@@ -34,6 +36,8 @@ export type Tile = {
   openEdges?: { left: boolean; right: boolean; front: boolean; back: boolean };
   /** Subset of openEdges automatically inserted because a user zone exceeded the printer bed. */
   autoOpenEdges?: { left: boolean; right: boolean; front: boolean; back: boolean };
+  /** Sides at the drawer that need no wall (Settings.openSides), unless the layout has its own `openWalls`. */
+  openSides?: Side[];
   /** User zone indices (before printer-bed auto-tiling). */
   zoneRow?: number; zoneCol?: number;
   /** For each open edge, whether [lo, hi] perpendicular ends both carry walls (receive vertical wall-end locks). */
@@ -48,8 +52,8 @@ export type Tile = {
 export type Axis = 'x' | 'y';
 export type Side = 'left' | 'right' | 'front' | 'back';
 export const defaults: Settings = { width: 480, length: 400, drawerHeight: 80, height: 45, wall: 1.6, base: 1.2, clearance: 2, gap: 0.6, maxTile: 210, flare: 0 };
-/** What a new design starts with: in a drawer, which is the bottom of its trays. */
-export const startSettings: Settings = { ...defaults, bottomless: true };
+/** What a new design starts with: in a drawer, which is the bottom and the outer walls of its trays. */
+export const startSettings: Settings = { ...defaults, bottomless: true, openSides: true };
 /** The highest tray that fits: under the drawer's top edge (1 mm spare), and in the printer. */
 export const trayHeightLimit = (s: Settings, printer: Printer) => s.place === 'shelf' || !Number.isFinite(s.drawerHeight) ? printer.height : Math.min(s.drawerHeight - 1, printer.height);
 export const defaultLayout: Layout = { columns: 1, rows: 2 };
@@ -72,6 +76,7 @@ export function validate(s: Settings, printer: Printer = defaultPrinter): string
   if (s.wall < 0.8) errors.push('Walls need at least 0.8 mm (two perimeters).');
   if (s.base < 0.6 || s.base >= s.height) errors.push('Base thickness must be at least 0.6 mm and below the organizer height.');
   if (s.bottomless !== undefined && typeof s.bottomless !== 'boolean') errors.push('Invalid bottomless setting.');
+  if (s.openSides !== undefined && typeof s.openSides !== 'boolean') errors.push('Invalid outer walls setting.');
   if (s.clearance < 0 || s.gap < 0) errors.push('Edge clearance and module gap cannot be negative.');
   if (s.flare !== undefined && !(Number.isFinite(s.flare) && s.flare >= 0 && s.flare <= MAX_FLARE)) errors.push(`Wall flare must be 0–${MAX_FLARE}°. A steeper outward lean overhangs past the ${MAX_FLARE}° an FDM printer can print without supports.`);
   errors.push(...finishErrors(s));
@@ -113,8 +118,44 @@ export function makeTiles(s: Settings, layouts: Record<string, Layout> = {}, con
       ...(anyOpen ? { openEdges } : {}),
     };
   });
+  if (sidesOpen(s)) openDrawerSides(tiles, cols, rows, s, !!connection && connection.type !== 'none');
   if (hasOpen) attachWallLocks(tiles);
   return tiles;
+}
+
+/** Whether trays go without walls along the drawer. A shelf has no sides, a flare needs a wall to lean, and with more layers the rods stand in the tray corners. */
+export const sidesOpen = (s: Settings, layers = 1) => !!s.openSides && s.place !== 'shelf' && !((s.flare ?? 0) > 0) && layers === 1;
+/** Outer sides this tray goes without a wall on. */
+export const openSidesOf = (t: Tile): readonly Side[] => t.layout.openWalls ?? t.openSides ?? [];
+export const hasWall = (t: Tile, side: Side) => !t.openEdges?.[side] && (!!t.edges?.[side] || !openSidesOf(t).includes(side));
+/** The sides of a tray that lie along the drawer (not those beside a deleted tray). */
+export const drawerSides = (t: Tile, cols: number, rows: number): Side[] => SIDES.filter(side => side === 'left' ? t.column === 0 : side === 'right' ? t.column === cols - 1 : side === 'front' ? t.row === 0 : t.row === rows - 1);
+/**
+ * Takes away the walls along the drawer, but never so many that a printed piece falls apart or falls over: walls that only
+ * run side by side keep one across them, a single straight wall needs a joint to a tray that stands, and a tray with no
+ * other wall at all keeps every one.
+ */
+function openDrawerSides(tiles: Tile[], cols: number, rows: number, s: Settings, joints: boolean) {
+  const byRC = new Map(tiles.map(t => [`${t.row}-${t.column}`, t])), auto = tiles.filter(t => !t.layout.openWalls);
+  const beside = (t: Tile, side: Side) => byRC.get(side === 'left' ? `${t.row}-${t.column - 1}` : side === 'right' ? `${t.row}-${t.column + 1}` : side === 'front' ? `${t.row - 1}-${t.column}` : `${t.row + 1}-${t.column}`);
+  /** Walls and dividers across x and across y; every one of the first kind meets every one of the second. */
+  const lines = (t: Tile) => [Number(hasWall(t, 'left')) + Number(hasWall(t, 'right')) + t.layout.columns - 1, Number(hasWall(t, 'front')) + Number(hasWall(t, 'back')) + t.layout.rows - 1];
+  for (const t of auto) t.openSides = drawerSides(t, cols, rows);
+  const seen = new Set<Tile>();
+  for (const t of tiles) {
+    if (seen.has(t)) continue;
+    const joined = [t]; seen.add(t);
+    for (const u of joined) for (const side of SIDES) { const n = u.openEdges?.[side] ? beside(u, side) : undefined; if (n && !seen.has(n)) { seen.add(n); joined.push(n); } }
+    if (joined.every(u => !lines(u).some(Boolean))) for (const u of joined) if (u.openSides) u.openSides = [];
+  }
+  const floor = (t: Tile) => !tileSettings(t, s).bottomless, stands = new Set(tiles.filter(t => { const [x, y] = lines(t); return x && y || floor(t); }));
+  for (const t of auto) {
+    const [x, y] = lines(t);
+    if (stands.has(t) || !(x || y)) continue;
+    if (x + y === 1 && joints && SIDES.some(side => { const n = t.edges?.[side] && hasWall(t, side) ? beside(t, side) : undefined; return n && stands.has(n); })) continue;
+    const keep = (x ? ['back', 'front'] as const : ['left', 'right'] as const).find(side => t.openSides!.includes(side));
+    if (keep) t.openSides = t.openSides!.filter(side => side !== keep);
+  }
 }
 
 /** Populate wallLocks on tiles with openEdges: a wall-end lock is placed where BOTH tiles meeting an open seam have a wall on that perpendicular side. */
@@ -124,12 +165,11 @@ function attachWallLocks(tiles: Tile[]) {
     const o = t.openEdges;
     if (!o) continue;
     const locks: NonNullable<Tile['wallLocks']> = {};
-    const wallMissing = (tile: Tile, side: Side) => !!tile.openEdges?.[side] || (!tile.edges?.[side] && !!tile.layout.openWalls?.includes(side));
     const check = (side: Side, dr: number, dc: number, lo: Side, hi: Side) => {
       if (!o[side]) return;
       const n = byRC.get(`${t.row + dr}-${t.column + dc}`);
       if (!n) return;
-      locks[side] = [!wallMissing(t, lo) && !wallMissing(n, lo), !wallMissing(t, hi) && !wallMissing(n, hi)];
+      locks[side] = [hasWall(t, lo) && hasWall(n, lo), hasWall(t, hi) && hasWall(n, hi)];
     };
     check('left', 0, -1, 'front', 'back');
     check('right', 0, 1, 'front', 'back');
@@ -366,6 +406,7 @@ export function buildLevels(
         ...(anyAuto ? { autoOpenEdges } : {}),
       });
     }
+    if (sidesOpen(s, levels.length)) openDrawerSides(list, cols, rows, s, connection.type !== 'none');
     if (openSet || rz.hasAutoSplit) attachWallLocks(list);
     return list;
   });
@@ -406,8 +447,7 @@ export function normalizeLayout(l: Layout): Layout {
   if (next.xs) delete next.split;
   if (next.bottomless !== undefined && typeof next.bottomless !== 'boolean') delete next.bottomless;
   if (next.openWalls !== undefined) {
-    const clean = Array.isArray(next.openWalls) ? [...new Set(next.openWalls.filter(s => SIDES.includes(s)))].sort() : [];
-    if (clean.length) next.openWalls = clean; else delete next.openWalls;
+    if (Array.isArray(next.openWalls)) next.openWalls = [...new Set(next.openWalls.filter(s => SIDES.includes(s)))].sort(); else delete next.openWalls;
   }
   return next;
 }
@@ -501,15 +541,13 @@ export function layoutIssue(tile: Tile, s: Settings): string | undefined {
 export const layoutFits = (tile: Tile, s: Settings): boolean => !layoutIssue(tile, s);
 
 export const hasOpenEdges = (tile: Tile) => !!(tile.openEdges && (tile.openEdges.left || tile.openEdges.right || tile.openEdges.front || tile.openEdges.back));
-export const hasRemovedWalls = (tile: Tile) => !!(tile.layout.openWalls && tile.layout.openWalls.some(side => !tile.edges?.[side]));
+export const hasRemovedWalls = (tile: Tile) => openSidesOf(tile).some(side => !tile.edges?.[side]);
 export const hasSockets = (tile: Tile) => !!(tile.sockets && tile.sockets.length > 0);
 /** True when a tile produces printable solid geometry (a bottomless tile with all 4 walls open/removed and no dividers or sockets is empty air). */
 export const tileHasSolid = (tile: Tile, s: Settings): boolean => {
   const ts = tileSettings(tile, s);
   if (!ts.bottomless) return true;
-  const o = tile.openEdges, removed = new Set(tile.layout.openWalls || []);
-  const missing = (side: Side) => !!o?.[side] || (!tile.edges?.[side] && removed.has(side));
-  if (!(missing('left') && missing('right') && missing('front') && missing('back'))) return true;
+  if (SIDES.some(side => hasWall(tile, side))) return true;
   return tile.layout.columns > 1 || tile.layout.rows > 1 || hasSockets(tile) || (tile.testMarks ?? 0) > 0;
 };
 /** Effective settings for one tile (respects per-tile floor override; upper stacked layers keep solid floors unless overridden). */

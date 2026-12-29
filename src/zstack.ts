@@ -12,7 +12,7 @@
  */
 import * as THREE from 'three';
 import polygonClipping, { type MultiPolygon, type Polygon, type Ring as ClipRing } from 'polygon-clipping';
-import { dividerPositions, type Settings, type Side, type Tile } from './geometry';
+import { dividerPositions, hasWall, type Settings, type Side, type Tile } from './geometry';
 import { defaultConnection, femaleJointPolygon, maleJointPolygon, type Connection } from './connections';
 import { cap, edgeProfile, FINISH_EPS, finishParams, fitRingRadii, fitsRing, largestFit, loftRing, prepareRing, sortLoftLevels, Soup, uniqRing, type LoftLevel, type Rim } from './finish';
 import { defaultOpenJoint, resolveSeamTeeth, wallLockMetrics, type OpenSeamJoint, type RodSocket } from './levels';
@@ -120,7 +120,7 @@ function cornerRadii(
  W: number,
  L: number,
  wall: number,
- F: { corner: number; pocket: number },
+ F: { corner: number; pocket: number; ends?: Pt[] },
  outerOnly = false,
  minConvex = 0,
 ): { r: number[]; prio: boolean[] } {
@@ -128,6 +128,8 @@ function cornerRadii(
  const r = new Array<number>(m).fill(0);
  const prio = new Array<boolean>(m).fill(false);
  const concentric = Math.max(F.pocket, Math.max(0, F.corner - wall));
+ /** A wall that ends at the drawer is rounded evenly, not as a tray corner. A little under half, so that both roundings always fit. */
+ const isEnd = (p: Pt) => !!F.ends?.some(e => near(e[0], p[0]) && near(e[1], p[1])), endR = Math.min(F.corner, wall / 2 - 0.02);
  const isModuleCorner = (p: Pt) => (near(p[0], 0) || near(p[0], W)) && (near(p[1], 0) || near(p[1], L));
  const isInnerModuleCorner = (p: Pt) => (near(p[0], wall) || near(p[0], W - wall)) && (near(p[1], wall) || near(p[1], L - wall));
  for (let i = 0; i < m; i++) {
@@ -139,13 +141,13 @@ function cornerRadii(
   const turn = Math.atan2(ux * vy - uy * vx, ux * vx + uy * vy);
   if (Math.abs(turn) < 0.25) continue;
   if (outerOnly) {
-   if (!isHole && turn > 0 && isModuleCorner(curr) && F.corner >= minConvex) { r[i] = F.corner; prio[i] = true; }
+   if (!isHole && turn > 0 && isModuleCorner(curr)) { const end = isEnd(curr), target = end ? endR : F.corner; if (target >= minConvex) { r[i] = target; prio[i] = !end; } }
    continue;
   }
   if (!isHole) {
    if (turn > 0) {
-    const target = isModuleCorner(curr) ? F.corner : Math.min(F.corner, wall / 2);
-    if (target >= minConvex) { r[i] = target; prio[i] = isModuleCorner(curr); }
+    const end = isEnd(curr), tray = !end && isModuleCorner(curr), target = tray ? F.corner : end ? endR : Math.min(F.corner, wall / 2);
+    if (target >= minConvex) { r[i] = target; prio[i] = tray; }
    } else {
     r[i] = isInnerModuleCorner(curr) ? concentric : F.pocket;
     prio[i] = isInnerModuleCorner(curr);
@@ -169,7 +171,7 @@ function round2DRing(
  W: number,
  L: number,
  wall: number,
- F: { corner: number; pocket: number },
+ F: { corner: number; pocket: number; ends?: Pt[] },
  outerOnly = false,
  minConvex = 0,
 ): Pt[] {
@@ -440,11 +442,13 @@ function buildZStack(tile: Tile, s: Settings, c: Connection, oj: OpenSeamJoint, 
   ? { corner: 0, pocket: 0, floor: 0, rim: 0, rimKind: 'none' as Rim, foot: 0 }
   : finishParams({ ...s, height: H, bottomless });
  if (ease < 1) { F.rim = F.rim * ease >= FINISH_EPS ? F.rim * ease : 0; F.foot = F.foot * ease >= FINISH_EPS ? F.foot * ease : 0; if (!F.rim) F.rimKind = 'none'; }
+ /** Tray corners where one of the two walls is left to the drawer, so the other one ends there. */
+ const ends = ([['left', 'front'], ['left', 'back'], ['right', 'front'], ['right', 'back']] as const).filter(([a, b]) => !open[a] && !open[b] && hasWall(tile, a) !== hasWall(tile, b)).map(([a, b]): Pt => [a === 'left' ? 0 : W, b === 'front' ? 0 : L]);
+ const R = { corner: F.corner, pocket: F.pocket, ends };
  const hasFinish = F.corner > 0 || F.pocket > 0 || F.rim > 0 || F.foot > 0;
 
  // Closed outer walls (extending across `bridge` on perpendicular positive open sides so outer walls meet with exact `tol` clearance)
- const removedWalls = new Set(tile.layout.openWalls || []);
- const wallMissing = (side: Side) => open[side] || (!tile.edges?.[side] && removedWalls.has(side));
+ const wallMissing = (side: Side) => !hasWall(tile, side);
  const xWallLo = open.left ? trim : 0, xWallHi = open.right ? W + bridge : W;
  const yWallLo = open.front ? trim : 0, yWallHi = open.back ? L + bridge : L;
  if (!wallMissing('left')) wallAdd.push(rect(0, yWallLo, s.wall, yWallHi));
@@ -613,12 +617,12 @@ function buildZStack(tile: Tile, s: Settings, c: Connection, oj: OpenSeamJoint, 
   const loftedP1 = hasFinish
    ? P1.map(p => {
      const wOuter = p.outer.map((a, i) => segProtected(a, p.outer[(i + 1) % p.outer.length], wallProtect) ? 0 : 1);
-     const oc = cornerRadii(p.outer, false, wallProtect, W, L, s.wall, F);
+     const oc = cornerRadii(p.outer, false, wallProtect, W, L, s.wall, R);
      const outerLoft = loftSafe(p.outer, oc.r, oc.prio, wOuter, wOuter, 0, H, F.foot, F.rim, F.rimKind, false);
      const holeLofts = p.holes.map(h => {
       const hCCW = [...h].reverse();
       const wHole = hCCW.map((a, i) => segProtected(a, hCCW[(i + 1) % hCCW.length], wallProtect) ? 0 : 1);
-      const hc = cornerRadii(hCCW, true, wallProtect, W, L, s.wall, F);
+      const hc = cornerRadii(hCCW, true, wallProtect, W, L, s.wall, R);
       return loftSafe(hCCW, hc.r, hc.prio, hCCW.map(() => 0), wHole, 0, H, 0, F.rim, F.rimKind, true);
      });
      return { outer: outerLoft, holes: holeLofts };
@@ -696,12 +700,12 @@ function buildZStack(tile: Tile, s: Settings, c: Connection, oj: OpenSeamJoint, 
   const minConvexWall = F.rim > 0 ? F.rim + 0.08 : 0;
   const minConvexFloor = F.foot > 0 ? Math.min(F.foot, base) + 0.08 : 0;
   const wallRounded = P1.map(p => [
-   round2DRing(p.outer, false, wallProtect, W, L, s.wall, F, false, minConvexWall),
-   ...p.holes.map(h => round2DRing([...h].reverse(), true, wallProtect, W, L, s.wall, F, false, 0).reverse()),
+   round2DRing(p.outer, false, wallProtect, W, L, s.wall, R, false, minConvexWall),
+   ...p.holes.map(h => round2DRing([...h].reverse(), true, wallProtect, W, L, s.wall, R, false, 0).reverse()),
   ] as Polygon);
   if (wallRounded.length) wallMP = clipUnion(wallRounded[0], ...wallRounded.slice(1));
   const floorRounded = extractPolys(floorMP).map(p => [
-   round2DRing(p.outer, false, floorProtect, W, L, s.wall, F, true, minConvexFloor),
+   round2DRing(p.outer, false, floorProtect, W, L, s.wall, R, true, minConvexFloor),
    ...p.holes,
   ] as Polygon);
   if (floorRounded.length) floorMP = clipUnion(floorRounded[0], ...floorRounded.slice(1));

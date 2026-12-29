@@ -1,14 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as THREE from 'three';
-import { buildLevels, cellRects, defaults, levelFrame, tileGeometry, type Settings, type Tile } from './geometry';
+import { buildLevels, cellRects, defaults, levelFrame, startSettings, tileGeometry, type Settings, type Tile } from './geometry';
 import { defaultConnection, type Connection } from './connections';
 import { defaultPrinter } from './printers';
 import { defaultOpenJoint, defaultRodConfig, isSupported, seamKey, supportShare, type RodPlacement, type UpperLevel } from './levels';
 import { finishPreset } from './finish';
+import { analyzeStack, startingRods } from './structure';
 import { planJointSeam, planLayerEdge, planZoneSeam, type EditContext } from './drag';
 import { LATEST_PROJECT_VERSION, PROJECT_VERSION, parseProject, serializeProject } from './project';
-import { baseGrid, buildStack, clickSelection, deleteModules, groupIds, layerGrid, maxDivisions, pruneUnsupported, selectionUp, supportedCells, withEvenGrid, withGroup, withLayerCount, withLayerGrid, withoutGroups, type Pick3D, type Stack } from './stack';
+import { baseGrid, buildStack, clickSelection, deleteModules, groupIds, HAND_GAP, layerGrid, maxDivisions, newLayer, pruneUnsupported, selectionUp, supportedCells, withEvenGrid, withGroup, withLayerCount, withLayerGrid, withoutGroups, type Pick3D, type Stack } from './stack';
 
 function watertight(g: THREE.BufferGeometry, label: string) {
  const p = g.getAttribute('position'), edges = new Map<string, [number, number]>();
@@ -191,4 +192,18 @@ test('layer sizes and groups survive saving; plain designs keep the older format
  assert.equal(buildStack({ ...d, groups: [['8-8', '9-9']] }).levels[0].groups, undefined, 'Groups of modules that are gone are dropped');
  for (const grid of [{ width: -1 }, { x: 'a' }, { zoneWidths: [] }, [], { jointSplits: { 'x:0': [NaN] } }]) assert.throws(() => parseProject({ ...file, upperLevels: [{ ...file.upperLevels[0], grid }] }), JSON.stringify(grid));
  assert.throws(() => parseProject({ ...file, groups: [[1, 2]] }));
+});
+
+test('a new layer leaves room for a hand, and in a drawer it leaves the front of the layer below open', () => {
+ const design = (settings: Settings, more: Partial<Stack> = {}): Stack => ({ settings, layouts: {}, connection: defaultConnection, printer: defaultPrinter, openSeams: [], excluded: [], groups: [], openJoint: defaultOpenJoint, upperLevels: [], rodConfig: defaultRodConfig, ...more });
+ const add = (d: Stack) => { const b = buildStack(d), top = b.levels[b.levels.length - 1], { layer, needs } = newLayer(d, b.levelTiles[0], top.baseZ + top.height), next = { ...d, settings: { ...d.settings, drawerHeight: Math.max(d.settings.drawerHeight, needs) }, upperLevels: [...d.upperLevels, layer] }; return { ...next, rodConfig: { ...d.rodConfig, placement: startingRods(next) } }; };
+ const ids = (d: Stack, lv: number) => buildStack(d).levelTiles[lv].map(t => t.id).join(' ');
+ for (const place of [undefined, 'shelf'] as const) {
+  const two = add(design({ ...startSettings, place })), three = add(two);
+  for (const d of [two, three]) { assert.deepEqual(buildStack(d).errors, []); assert.deepEqual(analyzeStack(d).weak, []); assert.ok(d.upperLevels.every(u => u.lift === HAND_GAP)); }
+  assert.equal(ids(two, 1), place ? '0-0 0-1 0-2 1-0 1-1 1-2' : '1-0 1-1 1-2'); assert.equal(ids(three, 2), ids(three, 1)); assert.equal(three.upperLevels[1].id, 'L2');
+ }
+ // One row: the right half stays open. One tray: the layer covers it. A tray deleted below has nothing above it.
+ assert.equal(ids(add(design({ ...startSettings, length: 180 })), 1), '0-0 0-1'); assert.equal(ids(add(design({ ...startSettings, width: 180, length: 180 })), 1), '0-0');
+ assert.equal(ids(add(design(startSettings, { excluded: ['1-1'] })), 1), '1-0 1-2');
 });

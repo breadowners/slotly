@@ -19,7 +19,7 @@ Store-bought drawer trays never match real furniture dimensions. Grid systems ea
 **Slotly closes the entire loop from tape measure to finished drawer:**
 
 - **Exact millimeter fit, no baseplate, no glue.** Enter the inside width, length and height of your drawer, or the space on your shelf. If the organizer is larger than your print bed, Slotly splits it into slide-fit interlocking modules (dovetail or tongue-and-slot) that lock tightly from the front-left corner.
-- **In a drawer or on a shelf.** In a drawer the trays have no bottom, because the drawer is one: about a third less filament and print time. On a shelf they have a bottom, so you can lift one out with everything in it. Change it for all trays, or for one.
+- **In a drawer or on a shelf.** In a drawer the trays have no bottom and no outer walls, because the drawer already has both: less filament and shorter prints. On a shelf they have both, so you can lift one out with everything in it. Change it for all trays, or for one.
 - **Direct 3D CAD editing — built for non-CAD users.** Drag walls and dividers directly in 3D, merge bays across module boundaries, stack layers that each have their own size, columns and rows, group modules, or delete a group, a module or a single wall, divider or bottom with one keypress to save up to 60% filament.
 - **Zero-guesswork fit calibration.** Before printing a whole drawer, print a 15-minute tolerance sweep coupon (`±0.05 mm` steps with tactile pips), test the slide fit in your hand, and click **Apply** to propagate that exact clearance to every joint.
 - **Smart 2D nesting + local slicing + direct printing.** Export print-ready 3MF/STL/ZIP files for any slicer — or stay inside Slotly to pack hollow pieces onto fewer plates, slice via local PrusaSlicer CLI with automatic version numbers (`v1`, `v2`, …), and send jobs straight to Klipper / Moonraker.
@@ -61,7 +61,7 @@ Store-bought drawer trays never match real furniture dimensions. Grid systems ea
       <img src="docs/screenshots/bottomless-frame-3d.png" alt="Bottomless open-wall divider frame in 3D drawer view" />
       <br />
       <strong>Bottomless &amp; Open-Wall Material Saving</strong><br />
-      Trays in a drawer start with <strong>No bottom</strong>. Double-click an outer wall in 3D and press <code>Delete</code> to let the drawer serve as the outer walls too. Cuts filament by ~35–60% (here <code>473 cm³ → 187 cm³</code>) and shrinks a 6-plate drawer down to 2 plates — while keeping merged bays locked with full-height stepped half-lap wall joints.
+      Trays in a drawer start with <strong>No bottom</strong> and <strong>No outer walls</strong>: the drawer serves as both. A wall stays only where a tray would fall apart without it. Cuts filament by ~35–60% (here <code>473 cm³ → 187 cm³</code>) and shrinks a 6-plate drawer down to 2 plates — while keeping merged bays locked with full-height stepped half-lap wall joints.
     </td>
     <td width="50%" valign="top">
       <img src="docs/screenshots/nested-plates-2d.png" alt="2D shape-nested print plates in the Slice workspace" />
@@ -265,7 +265,7 @@ These commands write to the local owner’s library. The first command reads Moo
 | **Select a tile / zone** | Click any tray in the 3D view or in the plan on the right |
 | **Resize the drawer, shelf or trays** | Drag a side of the drawer, or the number of a size, in 3D or Top view (`1 mm` / `5 mm` with Shift / free with Alt). Click a number to type it |
 | **Resize compartments** | Drag divider handles in 3D or Top view (`0.5 mm` / `5 mm` / free snap) |
-| **Trays with or without a bottom** | **No bottom / With bottom** under the tray height, or **More for this tray** for a single one |
+| **Trays with or without a bottom or outer walls** | **No bottom / With bottom** and **No outer walls / With outer walls** under the tray height, or **More for this tray** for a single one |
 | **Delete a single wall, divider, or bottom** | Double-click it in 3D, then press **`Delete`** or **`Backspace`** |
 | **Undo / Redo** | **`Ctrl+Z` / `⌘Z`** and **`Ctrl+Shift+Z` / `⌘Shift+Z`** (or toolbar buttons) |
 | **Inspect inside the drawer** | **Show → Drawer** above the 3D view, on from the start |
@@ -312,7 +312,7 @@ npm run mock:printer  # Simulated Moonraker/Klipper server at http://127.0.0.1:7
 
 ### Core Geometry, Joints & Nesting
 
-- `src/geometry.ts` — settings, validation, multi-level tile/zone builder (`buildLevels`, `resolveZones`), per-tile `bottomless` & `openWalls` (`tileSettings`, `tileHasSolid`), divider math (`withoutDivider`, `withDivider`), flare warp, `tileGeometry` dispatch, binary STL.
+- `src/geometry.ts` — settings, validation, multi-level tile/zone builder (`buildLevels`, `resolveZones`), per-tile `bottomless` & `openWalls` (`tileSettings`, `tileHasSolid`), trays without walls along the drawer (`openSides`, `openDrawerSides`), divider math (`withoutDivider`, `withDivider`), flare warp, `tileGeometry` dispatch, binary STL.
 - `src/connections.ts` — wall dovetail/tongue contour math, 45° FDM tip bevels (`maleJointPolygon`, `femaleJointPolygon`, `jointTipChamfer`), fit checks, footprints.
 - `src/finish.ts` — watertight contour-loft mesher for rounded corners, pocket/floor fillets, rim breaks, 45° foot chamfers, and per-compartment bottomless bottom-cap splitting.
 - `src/levels.ts` & `src/zstack.ts` — open-seam floor dovetails + stepped half-lap wall locks (supporting both floored and bottomless merged spaces), removed outer walls, multi-level rod sockets (45° conical blind roofs), flat-printed 45°-chord rods, and 2.5D harmonized watertight mesher (`zStackTrayGeometry`, plus right-edge tactile pips `testMarks`).
@@ -320,7 +320,7 @@ npm run mock:printer  # Simulated Moonraker/Klipper server at http://127.0.0.1:7
 - `src/structure.ts` — basic structural check of stacked layers: trays that would drop or tip (joints carry no weight, only rods do), estimated load per layer (rod buckling, floor sag), and the rod placement that fixes it. A design's first stacked layer starts with that placement.
 - `src/jointTest.ts` & `src/JointTestModal.tsx` — Joint Fit Test coupon generator, tolerance sweep math (`sweepTolerances`), calibration legend, and one-click tolerance apply.
 - `src/printing.ts` — MaxRects plate packer + true 2D hollow-shape occupancy nester (`packPlatesNested`, `hollowFootprint`), 3MF/STL/SVG exporters, ZIP print pack.
-- `src/project.ts` — project JSON schema v1–v6 migration and validation (including `place`, `bottomless`, `openWalls`, and `excluded`). v6 (per-layer `grid`, `groups`) is written only when a design uses it.
+- `src/project.ts` — project JSON schema v1–v6 migration and validation (including `place`, `bottomless`, `openSides`, `openWalls`, and `excluded`). v6 (per-layer `grid`, `groups`) is written only when a design uses it.
 
 ### 3D Viewport, State, Slicing & Manufacturing
 

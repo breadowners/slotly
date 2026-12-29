@@ -7,7 +7,7 @@
  */
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { dividerFractions, dividerPositions, flareOf, levelFrame, resolveZones, tileGeometry, tileSettings, type Axis, type Layout, type Settings, type Side, type Tile } from './geometry';
+import { dividerFractions, dividerPositions, flareOf, hasWall, levelFrame, resolveZones, tileGeometry, tileSettings, type Axis, type Layout, type Settings, type Side, type Tile } from './geometry';
 import { creasedGeometry, finishParams, outlineGeometry, resolveFinish } from './finish';
 import { type Connection } from './connections';
 import { type Printer } from './printers';
@@ -394,7 +394,7 @@ export class ViewportEngine {
   const tileKey = (t: Tile) => `${t.level ?? 0}:${t.id}`;
   for (const tile of visibleTiles) {
    const h = tile.height ?? s.height;
-   const key = `${tile.width}|${tile.length}|${h}|${JSON.stringify(tile.layout)}|${JSON.stringify(tile.edges)}|${JSON.stringify(tile.openEdges)}|${JSON.stringify(tile.wallLocks)}|${JSON.stringify(tile.sockets)}|${shape}`;
+   const key = `${tile.width}|${tile.length}|${h}|${JSON.stringify(tile.layout)}|${JSON.stringify(tile.edges)}|${JSON.stringify(tile.openEdges)}|${JSON.stringify(tile.openSides)}|${JSON.stringify(tile.wallLocks)}|${JSON.stringify(tile.sockets)}|${shape}`;
    let entry = this.cache.get(key);
    // Fillets shade smooth (creased normals); the outline is the feature edges plus the fillet tangent lines.
    if (!entry) { const geometry = creasedGeometry(tileGeometry(tile, s, connection, openJoint)), { lines, land, detail } = outlineGeometry(geometry); entry = { geometry, edges: lines, land, detail }; this.cache.set(key, entry); }
@@ -548,13 +548,11 @@ export class ViewportEngine {
   const isBottomless = !!ts.bottomless, base = isBottomless ? 0 : ts.base;
   const lx = hit.point.x - hit.object.position.x, ly = hit.point.y - hit.object.position.y, lz = hit.point.z - hit.object.position.z;
   const W = tile.width, L = tile.length, nz = hit.face ? Math.abs(hit.face.normal.z) : 0;
-  const removed = new Set(tile.layout.openWalls || []);
-  const hasWall = (side: Side) => !tile.openEdges?.[side] && (!!tile.edges?.[side] || !removed.has(side));
   const dists: [Side, number][] = [
-   ['left', hasWall('left') ? Math.abs(lx) : Infinity],
-   ['right', hasWall('right') ? Math.abs(W - lx) : Infinity],
-   ['front', hasWall('front') ? Math.abs(ly) : Infinity],
-   ['back', hasWall('back') ? Math.abs(L - ly) : Infinity],
+   ['left', hasWall(tile, 'left') ? Math.abs(lx) : Infinity],
+   ['right', hasWall(tile, 'right') ? Math.abs(W - lx) : Infinity],
+   ['front', hasWall(tile, 'front') ? Math.abs(ly) : Infinity],
+   ['back', hasWall(tile, 'back') ? Math.abs(L - ly) : Infinity],
   ];
   dists.sort((a, b) => a[1] - b[1]);
   const [bestSide, bestDist] = dists[0];

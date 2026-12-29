@@ -169,6 +169,24 @@ export function deleteModules(d: Stack, level: number, ids: string[]): DeleteRes
   : { ...d, upperLevels: d.upperLevels.map((u, i) => i === level - 1 ? without(u, ids) : u) });
 }
 /** Ids of a layer's cells (deleted ones included) that the layer below can hold up. */
+/** Room for a hand with something in it between two layers, mm. A flat hand still gets in at LOW_GAP. */
+export const HAND_GAP = 80;
+export const LOW_GAP = 60;
+/**
+ * A new layer you can live with: a hand fits under it, and in a drawer, which opens at the top, it covers only the back
+ * half, so the front of the layer below stays open. On a shelf you reach in from the front, so there it covers everything.
+ */
+export function newLayer(d: Stack, tiles: Tile[], baseZ: number): { layer: UpperLevel; needs: number } {
+ const below = d.upperLevels[d.upperLevels.length - 1], height = Math.max(20, Math.min(35, Math.round(d.settings.height * 0.8)));
+ const rows = Math.max(0, ...tiles.map(t => t.row)) + 1, columns = Math.max(0, ...tiles.map(t => t.column)) + 1;
+ const away = below || d.settings.place === 'shelf' ? [] : tiles.filter(t => rows > 1 ? t.row < Math.floor(rows / 2) : t.column >= Math.ceil(columns / 2)).map(t => t.id);
+ const gone = [...new Set([...(below ? below.excluded ?? [] : d.excluded), ...(away.length < tiles.length ? away : [])])].sort();
+ return {
+  layer: { id: `L${d.upperLevels.length + 1}`, height, lift: HAND_GAP, layouts: {}, openSeams: [], ...(gone.length ? { excluded: gone } : {}), ...(below?.grid ? { grid: below.grid } : {}) },
+  needs: baseZ + HAND_GAP + height + 1,
+ };
+}
+
 export function supportedCells(frame: LevelFrame, rz: ResolvedZones, below: Tile[] | undefined): Set<string> {
  const cells = [...cellRects(frame, rz)];
  return new Set(cells.filter(([, r]) => !below || isSupported(r, below)).map(([id]) => id));
