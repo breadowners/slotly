@@ -34,8 +34,10 @@ export type Tile = {
   /** Tray height of this level, mm (absent = settings.height). */ height?: number;
   /** Shared edges whose dividing wall is removed to form a merged bigger space. */
   openEdges?: { left: boolean; right: boolean; front: boolean; back: boolean };
-  /** Subset of openEdges automatically inserted because a user zone exceeded the printer bed. */
+  /** Joints between the parts of one space that is larger than the printer bed: open, unless they are in heldEdges. */
   autoOpenEdges?: { left: boolean; right: boolean; front: boolean; back: boolean };
+  /** Joints that keep their wall after all, because dividers end on it (holdDividers). Never in openEdges. */
+  heldEdges?: { left: boolean; right: boolean; front: boolean; back: boolean };
   /** Sides at the drawer that need no wall (Settings.openSides), unless the layout has its own `openWalls`. */
   openSides?: Side[];
   /** User zone indices (before printer-bed auto-tiling). */
@@ -118,7 +120,8 @@ export function makeTiles(s: Settings, layouts: Record<string, Layout> = {}, con
       ...(anyOpen ? { openEdges } : {}),
     };
   });
-  if (sidesOpen(s)) openDrawerSides(tiles, cols, rows, s, !!connection && connection.type !== 'none');
+  if (hasOpen) holdDividers(tiles, s, connection, printer);
+  if (sidesOpen(s)) openDrawerSides(tiles, cols, rows, s, !!connection && connection.type !== 'none', openJoint.wallLock);
   if (hasOpen) attachWallLocks(tiles);
   return tiles;
 }
@@ -131,11 +134,11 @@ export const hasWall = (t: Tile, side: Side) => !t.openEdges?.[side] && (!!t.edg
 /** The sides of a tray that lie along the drawer (not those beside a deleted tray). */
 export const drawerSides = (t: Tile, cols: number, rows: number): Side[] => SIDES.filter(side => side === 'left' ? t.column === 0 : side === 'right' ? t.column === cols - 1 : side === 'front' ? t.row === 0 : t.row === rows - 1);
 /**
- * Takes away the walls along the drawer, but never so many that a printed piece falls apart or falls over: walls that only
- * run side by side keep one across them, a single straight wall needs a joint to a tray that stands, and a tray with no
- * other wall at all keeps every one.
+ * Takes away the walls along the drawer, but never so many that something is left loose. Walls and dividers that cross hold
+ * each other. A straight wall is held by a joint to a wall that is, beside it or in line with it. A tray with anything
+ * else in it keeps one wall across, and a tray with no other wall at all keeps every one.
  */
-function openDrawerSides(tiles: Tile[], cols: number, rows: number, s: Settings, joints: boolean) {
+function openDrawerSides(tiles: Tile[], cols: number, rows: number, s: Settings, joints: boolean, locks: boolean) {
   const byRC = new Map(tiles.map(t => [`${t.row}-${t.column}`, t])), auto = tiles.filter(t => !t.layout.openWalls);
   const beside = (t: Tile, side: Side) => byRC.get(side === 'left' ? `${t.row}-${t.column - 1}` : side === 'right' ? `${t.row}-${t.column + 1}` : side === 'front' ? `${t.row - 1}-${t.column}` : `${t.row + 1}-${t.column}`);
   /** Walls and dividers across x and across y; every one of the first kind meets every one of the second. */
@@ -148,14 +151,70 @@ function openDrawerSides(tiles: Tile[], cols: number, rows: number, s: Settings,
     for (const u of joined) for (const side of SIDES) { const n = u.openEdges?.[side] ? beside(u, side) : undefined; if (n && !seen.has(n)) { seen.add(n); joined.push(n); } }
     if (joined.every(u => !lines(u).some(Boolean))) for (const u of joined) if (u.openSides) u.openSides = [];
   }
-  const floor = (t: Tile) => !tileSettings(t, s).bottomless, stands = new Set(tiles.filter(t => { const [x, y] = lines(t); return x && y || floor(t); }));
+  const stands = (t: Tile) => lines(t).every(Boolean) || !tileSettings(t, s).bottomless;
+  const held = new Set<string>(), name = (t: Tile, side: Side) => `${t.id} ${side}`;
+  /** This wall is held, and with it every wall that is joined to it. */
+  const hold = (t: Tile, side: Side) => {
+    const todo: [Tile, Side][] = [[t, side]];
+    for (const [w, at] of todo) {
+      if (held.has(name(w, at)) || !hasWall(w, at)) continue;
+      held.add(name(w, at));
+      const next = joints && w.edges?.[at] ? beside(w, at) : undefined;
+      if (next) todo.push([next, OPPOSITE[at]]);
+      if (locks) for (const end of at === 'left' || at === 'right' ? ['front', 'back'] as const : ['left', 'right'] as const) { const on = w.openEdges?.[end] ? beside(w, end) : undefined; if (on) todo.push([on, at]); }
+    }
+  };
+  const holdAll = (t: Tile) => SIDES.forEach(side => hold(t, side));
+  tiles.filter(stands).forEach(holdAll);
   for (const t of auto) {
     const [x, y] = lines(t);
-    if (stands.has(t) || !(x || y)) continue;
-    if (x + y === 1 && joints && SIDES.some(side => { const n = t.edges?.[side] && hasWall(t, side) ? beside(t, side) : undefined; return n && stands.has(n); })) continue;
+    if (stands(t) || !(x || y)) continue;
+    if (t.layout.columns === 1 && t.layout.rows === 1 && SIDES.every(side => !hasWall(t, side) || held.has(name(t, side)))) continue;
     const keep = (x ? ['back', 'front'] as const : ['left', 'right'] as const).find(side => t.openSides!.includes(side));
-    if (keep) t.openSides = t.openSides!.filter(side => side !== keep);
+    if (!keep) continue;
+    t.openSides = t.openSides!.filter(side => side !== keep);
+    holdAll(t);
   }
+}
+
+const OPPOSITE: Record<Side, Side> = { left: 'right', right: 'left', front: 'back', back: 'front' };
+/** The dividers that run up to this side of a tray, and have no bottom to stand on. */
+const endOn = (t: Tile, side: Side, s: Settings) => (side === 'left' || side === 'right' ? t.layout.rows : t.layout.columns) > 1 && tileSettings(t, s).bottomless;
+/**
+ * A divider must be held at both ends. Where one would end in mid-air at an open joint, the joint keeps its wall, which
+ * then holds the dividers of both parts. That wall goes on until it meets another one, so it does not end in mid-air itself.
+ */
+function holdDividers(tiles: Tile[], s: Settings, connection: Connection | undefined, printer: Printer) {
+  const byRC = new Map(tiles.map(t => [`${t.row}-${t.column}`, t]));
+  const beside = (t: Tile, side: Side) => byRC.get(side === 'left' ? `${t.row}-${t.column - 1}` : side === 'right' ? `${t.row}-${t.column + 1}` : side === 'front' ? `${t.row - 1}-${t.column}` : `${t.row + 1}-${t.column}`);
+  const none = { left: false, right: false, front: false, back: false };
+  /** The tray with its wall back on `side`. A divider where the joint of that wall goes is not needed next to it. */
+  const walled = (t: Tile, side: Side): Tile => {
+    const next: Tile = { ...t, openEdges: { ...none, ...t.openEdges, [side]: false }, heldEdges: { ...none, ...t.heldEdges, [side]: true } };
+    if (!connection || connection.type === 'none' || side === 'right' || side === 'back') return next;
+    const axis = side === 'left' ? 'x' : 'y', room = connection.depth + connection.tolerance + 2 * s.wall + 2;
+    while (dividerCount(next.layout, axis) > 0 && dividerPositions(next, axis)[0] < room) next.layout = withoutDivider(next.layout, axis, 0);
+    return next;
+  };
+  const fits = (list: Tile[]) => !connection || !connectionErrors(s, connection, list.map(t => ({ ...t, edges: Object.fromEntries(SIDES.map(side => [side, !!t.edges?.[side] && !t.openEdges?.[side]])) as Tile['edges'] })), printer).length;
+  const todo: [Tile, 'right' | 'back'][] = [];
+  for (const t of tiles) for (const side of ['right', 'back'] as const) {
+    const n = t.openEdges?.[side] ? beside(t, side) : undefined;
+    if (n && (endOn(t, side, s) || endOn(n, OPPOSITE[side], s))) todo.push([t, side]);
+  }
+  for (const [t, side] of todo) {
+    const n = t.openEdges?.[side] ? beside(t, side) : undefined;
+    if (!n) continue;
+    const pair = [walled(t, side), walled(n, OPPOSITE[side])];
+    // Too little room for a joint here: better loose dividers than a design that cannot be printed.
+    if (!fits(pair) && fits([t, n])) continue;
+    Object.assign(t, pair[0]); Object.assign(n, pair[1]);
+    for (const end of side === 'right' ? ['front', 'back'] as const : ['left', 'right'] as const) {
+      const on = beside(t, end);
+      if (on?.openEdges?.[side] && t.openEdges?.[end] && n.openEdges?.[end]) todo.push([on, side]);
+    }
+  }
+  for (const t of tiles) if (t.openEdges && !hasOpenEdges(t)) delete t.openEdges;
 }
 
 /** Populate wallLocks on tiles with openEdges: a wall-end lock is placed where BOTH tiles meeting an open seam have a wall on that perpendicular side. */
@@ -250,7 +309,7 @@ export function resolveZones(
           const bounds = [0, ...customRaw, 1];
           const cand = bounds.slice(1).map((v, j) => (v - bounds[j]) * usable);
           const ok = cand.every((cw, j) => {
-            const rightExt = j < k - 1 ? openExt : zi < zones.length - 1 ? closedExt : 0;
+            const rightExt = j < k - 1 ? Math.max(openExt, closedExt) : zi < zones.length - 1 ? closedExt : 0;
             return cw >= minPiece - 1e-6 && cw <= limAxis - rightExt + 1e-6;
           });
           if (ok) { subs = cand; custom = true; hasCustomJointSplits = true; }
@@ -406,7 +465,8 @@ export function buildLevels(
         ...(anyAuto ? { autoOpenEdges } : {}),
       });
     }
-    if (sidesOpen(s, levels.length)) openDrawerSides(list, cols, rows, s, connection.type !== 'none');
+    if (openSet || rz.hasAutoSplit) holdDividers(list, lv.height === s.height ? s : { ...s, height: lv.height }, connection, printer);
+    if (sidesOpen(s, levels.length)) openDrawerSides(list, cols, rows, s, connection.type !== 'none', openJoint.wallLock);
     if (openSet || rz.hasAutoSplit) attachWallLocks(list);
     return list;
   });

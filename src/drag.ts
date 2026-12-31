@@ -8,18 +8,18 @@
 import { buildLevels, validate, makeTiles, layoutIssue, dividerFractions, dividerRange, minSpan, trayHeightLimit, withDivider, flareOf, type Axis, type Layout, type Settings, type Tile } from './geometry';
 import { axisLimits, connectionErrors, type Connection } from './connections';
 import { BED_MARGIN, bedLimits, type Printer } from './printers';
-import { layerGrid, sizeOf, withLayerGrid, withSize, type SizeOf, type Stack } from './stack';
+import { layerGrid, sizeOf, withLayerGrid, withSize, type SizeOf, type Stack, type StackPatch } from './stack';
 import { defaultOpenJoint, defaultRodConfig, openSeamErrors, placeSpaceDividers, spaceDividerCoords, type LevelGrid, type MergedSpace, type OpenSeam, type OpenSeamJoint, type RodConfig, type UpperLevel } from './levels';
 
 export type EditContext = {
  settings: Settings; layouts: Record<string, Layout>; connection: Connection; printer: Printer;
- openJoint?: OpenSeamJoint; openSeams?: OpenSeam[]; upperLevels?: UpperLevel[]; rodConfig?: RodConfig; excluded?: string[];
+ openJoint?: OpenSeamJoint; openSeams?: OpenSeam[]; upperLevels?: UpperLevel[]; rodConfig?: RodConfig; excluded?: string[]; /** Layer 1's. */ groups?: string[][];
  /** Layer being edited (absent = 0). `settings` and `layouts` above are that layer's; `base` holds Layer 1's. */
  level?: number; base?: { settings: Settings; layouts: Record<string, Layout> };
 };
 const stackOf = (ctx: EditContext): Stack => ({
  settings: ctx.base?.settings ?? ctx.settings, layouts: ctx.base?.layouts ?? ctx.layouts, connection: ctx.connection, printer: ctx.printer,
- openSeams: ctx.openSeams ?? [], excluded: ctx.excluded ?? [], groups: [], openJoint: ctx.openJoint ?? defaultOpenJoint, upperLevels: ctx.upperLevels ?? [], rodConfig: ctx.rodConfig ?? defaultRodConfig,
+ openSeams: ctx.openSeams ?? [], excluded: ctx.excluded ?? [], groups: ctx.groups ?? [], openJoint: ctx.openJoint ?? defaultOpenJoint, upperLevels: ctx.upperLevels ?? [], rodConfig: ctx.rodConfig ?? defaultRodConfig,
 });
 const stackIssue = (d: Stack): string | undefined => buildLevels(d.settings, d.layouts, d.connection, d.printer, d.openSeams, d.openJoint, d.upperLevels, d.rodConfig, d.excluded).errors[0];
 export type LimitKind = 'bed' | 'tile' | 'min' | 'fit';
@@ -186,8 +186,10 @@ export function planJointSeam(
  const openExt = openJoint.floorDepth + s.gap;
  const zoneCount = (axis === 'x' ? rz0.zonesX : rz0.zonesY).length;
  const k = startPieces.length;
- const maxA = limAxis - openExt;
- const maxB = limAxis - (splitIndex + 1 < k - 1 ? openExt : zoneIndex < zoneCount - 1 ? closedExt : 0);
+ // The joint can keep its wall, and then has the joints of a wall.
+ const jointExt = Math.max(openExt, closedExt);
+ const maxA = limAxis - jointExt;
+ const maxB = limAxis - (splitIndex + 1 < k - 1 ? jointExt : zoneIndex < zoneCount - 1 ? closedExt : 0);
  const minPiece = Math.max(MIN_MODULE, openJoint.floorDepth + openJoint.tolerance + s.wall + 4);
 
  const a = startPieces[splitIndex], b = startPieces[splitIndex + 1];
@@ -216,7 +218,7 @@ export function planJointSeam(
   const grow = delta > 0, side: 0 | 1 = grow ? (bedHi <= minHi ? 0 : 1) : (bedLo >= minLo ? 1 : 0), over = grow ? bedHi <= minHi : bedLo >= minLo;
   const max = side === 0 ? maxA : maxB;
   limit = over
-   ? { kind: source, side, at: d, max, label: errors[side] || overLabel(source, p, max), message: `Joint seam limited to ${n1(max)} mm: piece plus its ${n1(openExt)} mm joint must fit the ${p.name} bed.` }
+   ? { kind: source, side, at: d, max, label: errors[side] || overLabel(source, p, max), message: `Joint seam limited to ${n1(max)} mm: piece plus its ${n1(jointExt)} mm joint must fit the ${p.name} bed.` }
    : { kind: 'min', side, at: d, label: `BELOW MIN ${n1(minPiece)} mm`, message: `Joint seam limited to ${n1(minPiece)} mm so the joint fits.` };
  }
 
@@ -276,7 +278,7 @@ export function planLayerEdge(ctx: EditContext, axis: Axis, side: 0 | 1, delta: 
 }
 
 export type SizePlan = {
- /** Size to commit, mm: always valid. */ size: number; /** What changes in the design for it. */ design: Pick<Stack, 'settings' | 'excluded' | 'upperLevels'>;
+ /** Size to commit, mm: always valid. */ size: number; /** What changes in the design for it. */ design: StackPatch;
  /** Size the pointer asks for. */ requested: number;
  errors: [string | undefined, string | undefined]; limit?: Limit; marks: Mark[];
 };
@@ -301,8 +303,8 @@ export function planSize(ctx: EditContext, of: SizeOf, want: number): SizePlan {
   const message = issueAt(size + Math.sign(want - size) * 0.11) || issueAt(want) || 'Does not fit.', label = fitLabel(message);
   errors[0] = label; limit = { kind: 'fit', side: 0, at: size, label, message: `Stopped at ${n1(size)} mm. ${message}` };
  }
- const { settings, excluded, upperLevels } = at(size);
- return { size, design: { settings, excluded, upperLevels }, requested: want, errors, limit, marks: [] };
+ const { settings, layouts, openSeams, excluded, groups, upperLevels } = at(size);
+ return { size, design: { settings, layouts, openSeams, excluded, groups, upperLevels }, requested: want, errors, limit, marks: [] };
 }
 
 /** Clear openings (top, inside the walls) of every compartment along the axis for these divider fractions. */

@@ -15,7 +15,7 @@ import { isGeneric } from '../slicing/browser/catalog';
 import { PrinterRow } from '../slicing/browser/ui';
 import FinishPanel from './FinishPanel';
 import { clampFinish, finishName, finishable, fittedPreset, followFinish, resolveFinish, type FinishPreset } from '../finish';
-import { defaultOpenJoint, divideMergedSpace, placeSpaceDividers, OPEN_JOINT_LIMITS, ROD_LIMITS, seamKey, spaceDividerCoords, spaceDividerCount, totalStackHeight, type MergedSpace, type OpenSeamJoint, type RodConfig, type RodPlacement } from '../levels';
+import { defaultOpenJoint, divideMergedSpace, withoutTwins, placeSpaceDividers, OPEN_JOINT_LIMITS, ROD_LIMITS, seamKey, spaceDividerCoords, spaceDividerCount, totalStackHeight, type MergedSpace, type OpenSeamJoint, type RodConfig, type RodPlacement } from '../levels';
 import { analyzeStructure, rodFix, trayKey, type StructureReport } from '../structure';
 import { useShell, useViewActive } from '../shell';
 
@@ -114,7 +114,7 @@ function Strength({ report, rods, fix, onFix }: { report: StructureReport; rods:
 
 export default function DesignView() {
  const {
-  printer, settings, layouts, connection, color, openSeams, excluded, openJoint, upperLevels, rodConfig, activeLevel, setActiveLevel,
+  printer, settings, layouts, connection, color, openSeams, excluded, groups, openJoint, upperLevels, rodConfig, activeLevel, setActiveLevel,
   setSettings, setConnection, setOpenSeams, setExcluded, setOpenJoint, setRodConfig, setColor,
   setLevelLayout, setLevelLayoutsAll, toggleLevelSeam, addLevel, removeLevel, updateUpperLevel, restoreModule, deleteModules, editLayerGrid, resize, setLayerCount, evenLayerGrid, setLevelGroups,
   choosePrinter, drawerId, tiles, levelTiles, levels, rods, spaces, errors: allErrors, invalid, plates, tilePlateIndex, theme, notify, undo, redo, setJointTestOpen,
@@ -261,9 +261,9 @@ export default function DesignView() {
  const activeSpace = selectedGroups.spaces.length === 1 && selectedGroups.standalone.length === 0 ? selectedGroups.spaces[0] : undefined;
  const currentSpace = activeSpace || (current ? activeSpaces.find(sp => sp.tileIds.includes(current.id)) : undefined);
  const editCtx = useMemo(() => ({
-  settings: activeSettings, layouts: activeLv?.layouts || layouts, connection, printer, openJoint, openSeams, upperLevels, rodConfig, excluded,
+  settings: activeSettings, layouts: activeLv?.layouts || layouts, connection, printer, openJoint, openSeams, upperLevels, rodConfig, excluded, groups,
   level: activeLevel, base: { settings, layouts },
- }), [activeSettings, activeLv, activeLevel, settings, layouts, connection, printer, openJoint, openSeams, upperLevels, rodConfig, excluded]);
+ }), [activeSettings, activeLv, activeLevel, settings, layouts, connection, printer, openJoint, openSeams, upperLevels, rodConfig, excluded, groups]);
  const sideLabel = (side: Side) => side === 'front' ? 'Front' : side === 'back' ? 'Back' : side === 'left' ? 'Left' : 'Right';
  const deleteElement = (el: ElementSelection) => {
   if (el.kind === 'divider') {
@@ -373,6 +373,13 @@ export default function DesignView() {
   }
   setLevelLayoutsAll(activeLevel, nextMap);
  };
+ /** Dividers across a tray made of several parts bring back the wall between them. Say why it is there. */
+ const tellWalls = (next: Record<string, Layout>) => {
+  if (selectedGroups.spaces.some(sp => sp.tiles.some(t => ([['right', 0, 1, 'rows'], ['back', 1, 0, 'columns']] as const).some(([side, dr, dc, across]) => {
+   const n = t.openEdges?.[side] ? sp.tiles.find(o => o.row === t.row + dr && o.column === t.column + dc) : undefined;
+   return !!n && [t, n].some(o => { const layout = next[o.id] ?? o.layout; return layout[across] > 1 && tileSettings({ ...o, layout }, activeSettings).bottomless; });
+  })))) notify('These dividers need a wall to hold them, so there is one where the two parts meet.');
+ };
  const applyToAllCells = () => {
   const nx = activeSpace ? spaceDividerCount(activeSpace, 'x') : current ? current.layout.columns - 1 : 0;
   const ny = activeSpace ? spaceDividerCount(activeSpace, 'y') : current ? current.layout.rows - 1 : 0;
@@ -382,7 +389,7 @@ export default function DesignView() {
    for (const tid of sp.tileIds) mergedIds.add(tid);
    const p1 = divideMergedSpace(sp, 'x', nx, activeSettings, openJoint, nextMap, printer, connection);
    const p2 = p1 && divideMergedSpace(sp, 'y', ny, activeSettings, openJoint, p1, printer, connection);
-   if (p2) Object.assign(nextMap, p2);
+   if (p2) Object.assign(nextMap, withoutTwins(sp, p2, activeSettings, openJoint));
   }
   for (const t of activeTiles) {
    if (mergedIds.has(t.id)) continue;
@@ -397,13 +404,13 @@ export default function DesignView() {
   let applied = 0;
   for (const sp of selectedGroups.spaces) {
    const patch = divideMergedSpace(sp, axis, count, activeSettings, openJoint, nextMap, printer);
-   if (patch) { Object.assign(nextMap, patch); applied++; }
+   if (patch) { Object.assign(nextMap, withoutTwins(sp, patch, activeSettings, openJoint)); applied++; }
   }
   for (const t of selectedGroups.standalone) {
    const next = withDivisions(t.layout, axis, count + 1);
    if (layoutFits({ ...t, layout: next }, activeSettings)) { nextMap[t.id] = next; applied++; }
   }
-  if (applied) setLevelLayoutsAll(activeLevel, nextMap);
+  if (applied) { setLevelLayoutsAll(activeLevel, nextMap); tellWalls(nextMap); }
  };
  const applyPresetToSelection = (columns: number, rows: number, split: number) => {
   if (!selectedTiles.length) return;
@@ -412,13 +419,13 @@ export default function DesignView() {
   for (const sp of selectedGroups.spaces) {
    const p1 = divideMergedSpace(sp, 'x', columns - 1, activeSettings, openJoint, nextMap, printer);
    const p2 = p1 && divideMergedSpace(sp, 'y', rows - 1, activeSettings, openJoint, p1, printer);
-   if (p2) { Object.assign(nextMap, p2); applied++; }
+   if (p2) { Object.assign(nextMap, withoutTwins(sp, p2, activeSettings, openJoint)); applied++; }
   }
   for (const t of selectedGroups.standalone) {
    const next: Layout = { columns, rows, split, ...(t.layout.bottomless !== undefined ? { bottomless: t.layout.bottomless } : {}), ...(t.layout.openWalls ? { openWalls: t.layout.openWalls } : {}) };
    if (layoutFits({ ...t, layout: next }, activeSettings)) { nextMap[t.id] = next; applied++; }
   }
-  if (applied) setLevelLayoutsAll(activeLevel, nextMap);
+  if (applied) { setLevelLayoutsAll(activeLevel, nextMap); tellWalls(nextMap); }
  };
  const spaceHasOffCenterJoint = (space: MergedSpace) => {
   const cols = [...new Set(space.tiles.map(t => t.zoneCol ?? t.column))];
@@ -456,7 +463,7 @@ export default function DesignView() {
    const nx = spaceDividerCount(sp, 'x'), ny = spaceDividerCount(sp, 'y');
    const p1 = divideMergedSpace(sp, 'x', nx, activeSettings, openJoint, nextMap, printer);
    const p2 = p1 && divideMergedSpace(sp, 'y', ny, activeSettings, openJoint, p1, printer);
-   if (p2) { Object.assign(nextMap, p2); applied++; }
+   if (p2) { Object.assign(nextMap, withoutTwins(sp, p2, activeSettings, openJoint)); applied++; }
   }
   for (const t of selectedGroups.standalone) {
    const next = withDivisions(withDivisions(t.layout, 'x', t.layout.columns), 'y', t.layout.rows);
@@ -476,19 +483,39 @@ export default function DesignView() {
   if (!multiSelect) return { closed: [] as string[], open: [] as string[] };
   const closed: string[] = [], open: string[] = [];
   for (const t of selectedTiles) {
-   if (t.edges?.right && selectedSet.has(`${t.row}-${t.column + 1}`) && !t.autoOpenEdges?.right) {
+   if (t.edges?.right && selectedSet.has(`${t.row}-${t.column + 1}`) && (!t.autoOpenEdges?.right || t.heldEdges?.right)) {
     const k = seamKey('x', t.row, t.column);
     if (t.openEdges?.right) open.push(k); else closed.push(k);
    }
-   if (t.edges?.back && selectedSet.has(`${t.row + 1}-${t.column}`) && !t.autoOpenEdges?.back) {
+   if (t.edges?.back && selectedSet.has(`${t.row + 1}-${t.column}`) && (!t.autoOpenEdges?.back || t.heldEdges?.back)) {
     const k = seamKey('y', t.row, t.column);
     if (t.openEdges?.back) open.push(k); else closed.push(k);
    }
   }
   return { closed, open };
  }, [multiSelect, selectedTiles, selectedSet]);
+ /** The two trays at a wall, and the direction of the dividers that end on it. */
+ const atSeam = (key: string) => {
+  const [axis, cell] = key.split(':') as ['x' | 'y', string], [r, c] = cell.split('-').map(Number);
+  const a = activeTiles.find(t => t.row === r && t.column === c), b = activeTiles.find(t => axis === 'x' ? t.row === r && t.column === c + 1 : t.row === r + 1 && t.column === c), side = axis === 'x' ? 'right' as const : 'back' as const;
+  return { trays: [a, b].filter((t): t is Tile => !!t), across: axis === 'x' ? 'y' as const : 'x' as const, auto: !!a?.autoOpenEdges?.[side], open: !!a?.openEdges?.[side] };
+ };
+ /** Take away the dividers that end on these walls, before the walls go: nothing would hold them. */
+ const clearWalls = (keys: string[]) => {
+  const nextMap: Record<string, Layout> = { ...(activeLv?.layouts || {}) };
+  let cleared = false;
+  for (const { trays, across } of keys.map(atSeam)) for (const t of trays) {
+   const layout = nextMap[t.id] ?? t.layout;
+   if (layout[across === 'x' ? 'columns' : 'rows'] < 2 || !tileSettings({ ...t, layout }, activeSettings).bottomless) continue;
+   nextMap[t.id] = withDivisions(layout, across, 1); cleared = true;
+  }
+  if (!cleared) return;
+  setLevelLayoutsAll(activeLevel, nextMap);
+  notify('The dividers that ended on this wall went with it.');
+ };
  const setSelectionSeams = (keys: string[], openState: boolean) => {
   if (!keys.length) return;
+  if (openState) { clearWalls(keys); keys = keys.filter(k => !atSeam(k).auto); }
   if (openState && (settings.flare ?? 0) > 0) {
    setSettings(s => ({ ...s, flare: 0 }));
   }
@@ -502,12 +529,13 @@ export default function DesignView() {
  };
 
  const toggleSeam = (seam: string) => {
-  const opening = !activeLv?.openSeams.includes(seam);
+  const { auto, open } = atSeam(seam), opening = !open;
+  if (opening) clearWalls([seam]);
   if (opening && (settings.flare ?? 0) > 0) {
    setSettings(s => ({ ...s, flare: 0 }));
    notify('Wall flare turned off for merged seam.');
   }
-  toggleLevelSeam(activeLevel, seam);
+  if (!auto && !!activeLv?.openSeams.includes(seam) !== opening) toggleLevelSeam(activeLevel, seam);
  };
 
  const divisionOptions = (key: 'columns' | 'rows') => {
@@ -954,13 +982,13 @@ export default function DesignView() {
         if (!isSeamRow && isSeamCol) {
          const leftT = activeTileByRC.get(`${r}-${c}`), rightT = activeTileByRC.get(`${r}-${c + 1}`);
          if (!leftT || !rightT) return <span key={`gap:${gi}:${gj}`} className="sg-seam disabled" />;
-         const k = seamKey('x', r, c), isAuto = !!leftT.autoOpenEdges?.right, isOpen = isAuto || activeLv?.openSeams.includes(k);
-         return <button key={k} type="button" className={`sg-seam v${isAuto ? ' auto' : ''}`} data-picked={selectedSet.has(leftT.id) && selectedSet.has(rightT.id) || undefined} aria-pressed={isOpen} disabled={isAuto} title={isAuto ? 'Too big for your printer bed, so it prints in pieces that click together' : isOpen ? 'Split again' : 'Join these two trays'} onClick={() => toggleSeam(k)}><i /></button>;
+         const k = seamKey('x', r, c), isAuto = !!leftT.autoOpenEdges?.right, isOpen = !!leftT.openEdges?.right;
+         return <button key={k} type="button" className={`sg-seam v${isAuto && isOpen ? ' auto' : ''}`} data-picked={selectedSet.has(leftT.id) && selectedSet.has(rightT.id) || undefined} aria-pressed={isOpen} disabled={isAuto && isOpen} title={isAuto && isOpen ? 'Too big for your printer bed, so it prints in pieces that click together' : isOpen ? 'Split again' : 'Join these two trays'} onClick={() => toggleSeam(k)}><i /></button>;
         }
         const topT = activeTileByRC.get(`${r}-${c}`), botT = activeTileByRC.get(`${r - 1}-${c}`);
         if (!topT || !botT) return <span key={`gap:${gi}:${gj}`} className="sg-seam disabled" />;
-        const k = seamKey('y', r - 1, c), isAuto = !!botT.autoOpenEdges?.back, isOpen = isAuto || activeLv?.openSeams.includes(k);
-        return <button key={k} type="button" className={`sg-seam h${isAuto ? ' auto' : ''}`} data-picked={selectedSet.has(topT.id) && selectedSet.has(botT.id) || undefined} aria-pressed={isOpen} disabled={isAuto} title={isAuto ? 'Too big for your printer bed, so it prints in pieces that click together' : isOpen ? 'Split again' : 'Join these two trays'} onClick={() => toggleSeam(k)}><i /></button>;
+        const k = seamKey('y', r - 1, c), isAuto = !!botT.autoOpenEdges?.back, isOpen = !!botT.openEdges?.back;
+        return <button key={k} type="button" className={`sg-seam h${isAuto && isOpen ? ' auto' : ''}`} data-picked={selectedSet.has(topT.id) && selectedSet.has(botT.id) || undefined} aria-pressed={isOpen} disabled={isAuto && isOpen} title={isAuto && isOpen ? 'Too big for your printer bed, so it prints in pieces that click together' : isOpen ? 'Split again' : 'Join these two trays'} onClick={() => toggleSeam(k)}><i /></button>;
        });
       })}
      </div>}

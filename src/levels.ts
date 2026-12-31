@@ -3,7 +3,7 @@
  * spanning multiple printed tiles joined by integrated floor dovetails + vertical wall-end locks).
  */
 import * as THREE from 'three';
-import { dividerPositions, evenFractions, layoutIssue, levelFrame, minSpan, withDivisions, type Axis, type Layout, type Settings, type Tile } from './geometry';
+import { dividerPositions, evenFractions, layoutIssue, levelFrame, minSpan, withDivisions, withoutDivider, type Axis, type Layout, type Settings, type Tile } from './geometry';
 import { axisLimits, connectionErrors, defaultConnection, gridErrors, type Connection } from './connections';
 import { bedLimits, defaultPrinter, type Printer } from './printers';
 import { Soup } from './finish';
@@ -154,6 +154,28 @@ export function spaceDividerCoords(space: MergedSpace, axis: Axis): number[] {
 /** Number of distinct dividers along `axis` across a merged space (so aligned dividers across 2 tiles count as 1). */
 export const spaceDividerCount = (space: MergedSpace, axis: Axis): number => spaceDividerCoords(space, axis).length;
 
+/** Room a divider leaves to an open joint on its left or front side, mm. */
+export const jointRoom = (s: Settings, oj: OpenSeamJoint) => s.bottomless
+ ? (oj.wallLock ? wallLockMetrics(s, oj).depth + oj.tolerance + s.wall / 2 + 0.5 : minSpan(s))
+ : oj.floorDepth + oj.tolerance + s.wall + 1.1;
+
+/**
+ * Dividers that end on a joint get a wall there to hold them (holdDividers in geometry.ts). A divider that only made room
+ * for the joint is then right beside that wall and does the same job, so it goes.
+ */
+export function withoutTwins(space: MergedSpace, layouts: Record<string, Layout>, s: Settings, oj: OpenSeamJoint = defaultOpenJoint): Record<string, Layout> {
+ const out = { ...layouts }, near = Math.max(minSpan(s), jointRoom(s, oj)) + 1, of = (t: Tile) => out[t.id] ?? t.layout;
+ const loose = (t: Tile, key: 'columns' | 'rows') => of(t)[key] > 1 && (of(t).bottomless ?? ((t.level ?? 0) === 0 && !!s.bottomless));
+ for (const t of space.tiles) for (const [side, axis, across, dr, dc] of [['right', 'x', 'rows', 0, 1], ['back', 'y', 'columns', 1, 0]] as const) {
+  const n = t.openEdges?.[side] ? space.tiles.find(o => o.row === t.row + dr && o.column === t.column + dc) : undefined;
+  if (!n || !loose(t, across) && !loose(n, across)) continue;
+  const before = dividerPositions({ ...t, layout: of(t) }, axis), after = dividerPositions({ ...n, layout: of(n) }, axis), size = axis === 'x' ? t.width : t.length;
+  if (before.length && size - before[before.length - 1] < near) out[t.id] = withoutDivider(of(t), axis, before.length - 1);
+  if (after.length && after[0] < near) out[n.id] = withoutDivider(of(n), axis, 0);
+ }
+ return out;
+}
+
 /**
  * Place specific global divider coordinates along `axis` across a merged space (treating the entire
  * wall-bounded cell as one continuous unit). Automatically snaps any coordinate that falls in an
@@ -182,10 +204,7 @@ export function placeSpaceDividers(
  const uSize = (t: Tile) => isX ? t.width : t.length;
  const negOpen = (t: Tile) => isX ? !!t.openEdges?.left : !!t.openEdges?.front;
  const m = minSpan(s);
- const wl = wallLockMetrics(s, oj);
- const socketKeepout = s.bottomless
-  ? (oj.wallLock ? wl.depth + oj.tolerance + s.wall / 2 + 0.5 : m)
-  : oj.floorDepth + oj.tolerance + s.wall + 1.1;
+ const socketKeepout = jointRoom(s, oj);
 
  // Group tiles into strips parallel to `axis` (same row for X, same column for Y)
  const strips = new Map<number, Tile[]>();

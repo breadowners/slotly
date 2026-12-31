@@ -3,11 +3,11 @@
  * and what a click selects. Pure; appState applies the results and drag.ts plans against the same functions,
  * so what a drag previews is what gets committed.
  */
-import { buildLevels, cellRects, fitZones, layoutIssue, levelFrame, resolveZones, type Axis, type Layout, type LevelFrame, type ResolvedZones, type Settings, type Tile } from './geometry';
+import { buildLevels, cellRects, dividerPositions, evenFractions, fitZones, layoutIssue, levelFrame, minSpan, openSidesOf, resolveZones, type Axis, type Layout, type LevelFrame, type ResolvedZones, type Settings, type Side, type Tile } from './geometry';
 import { moduleGrid, type Connection } from './connections';
 import type { Printer } from './printers';
 import { finishable, followFinish } from './finish';
-import { isSupported, totalStackHeight, type LevelGrid, type OpenSeam, type OpenSeamJoint, type RodConfig, type UpperLevel } from './levels';
+import { connectedSpaces, isSupported, jointRoom, seamKey, totalStackHeight, withoutTwins, type LevelGrid, type OpenSeam, type OpenSeamJoint, type RodConfig, type UpperLevel } from './levels';
 
 export type Stack = {
  settings: Settings; layouts: Record<string, Layout>; connection: Connection; printer: Printer;
@@ -50,7 +50,87 @@ export function patchUpperGrids(upper: UpperLevel[], level: number, patch: Parti
 }
 /** One layer's grid edit applied to the whole design. */
 export function withLayerGrid(d: Stack, level: number, patch: Partial<LevelGrid>): Stack {
- return { ...d, settings: level === 0 ? patchBaseGrid(d.settings, patch) : d.settings, upperLevels: patchUpperGrids(d.upperLevels, level, patch, baseGrid(d)) };
+ return followSpaces(d, { ...d, settings: level === 0 ? patchBaseGrid(d.settings, patch) : d.settings, upperLevels: patchUpperGrids(d.upperLevels, level, patch, baseGrid(d)) });
+}
+type Cells = Pick<Stack, 'layouts' | 'openSeams' | 'excluded' | 'groups'>;
+/**
+ * Cells are numbered by printed part, so all of them move up when a space starts or stops needing more than one. What
+ * is kept per cell (dividers, joined, deleted and grouped trays) stays with its own space here. `to` is `from` with other
+ * sizes or another printer. The same object comes back when no space changed its number of parts.
+ */
+export function followSpaces(from: Stack, to: Stack): Stack {
+ let out = to, tiles: Tile[][] | undefined;
+ for (let lv = 0; lv <= to.upperLevels.length; lv++) {
+  const a = layerGrid(from, lv).rz, b = layerGrid(to, lv).rz, same = (x: number[], y: number[]) => x.every((v, i) => v === y[i]);
+  if (a.zonesX.length !== b.zonesX.length || a.zonesY.length !== b.zonesY.length || same(a.piecesX, b.piecesX) && same(a.piecesY, b.piecesY)) continue;
+  const old = (tiles ??= buildStack(from).levelTiles)[lv];
+  if (!old?.length) continue;
+  const u = lv ? to.upperLevels[lv - 1] : undefined;
+  const cells = movedCells(a, b, old, lv ? { layouts: u!.layouts, openSeams: u!.openSeams, excluded: u!.excluded || [], groups: u!.groups || [] } : to, to);
+  out = lv === 0 ? { ...out, ...cells } : { ...out, upperLevels: out.upperLevels.map((x, i) => {
+   if (i !== lv - 1) return x;
+   const next: UpperLevel = { ...x, ...cells };
+   if (!cells.excluded.length) delete next.excluded;
+   if (!cells.groups.length) delete next.groups;
+   return next;
+  }) };
+  // A divider beside a joint that got a wall is the same wall twice.
+  const built = buildStack(out), s = lv ? { ...out.settings, height: built.levels[lv].height } : out.settings;
+  const layouts = jointed(built.levelTiles[lv]).reduce((all, space) => withoutTwins(space, all, s, to.openJoint), cells.layouts);
+  out = lv === 0 ? { ...out, layouts } : { ...out, upperLevels: out.upperLevels.map((x, i) => i === lv - 1 ? { ...x, layouts } : x) };
+ }
+ return out;
+}
+/** Spaces made of several parts, as if every joint between their parts were open. */
+const jointed = (tiles: Tile[]) => connectedSpaces(tiles.map(t => t.autoOpenEdges ? { ...t, openEdges: { left: false, right: false, front: false, back: false, ...t.openEdges, ...Object.fromEntries(Object.entries(t.autoOpenEdges).filter(([, on]) => on)) } } : t));
+function movedCells(a: ResolvedZones, b: ResolvedZones, old: Tile[], was: Cells, d: Stack): Cells {
+ const byId = new Map(old.map(t => [t.id, t])), { gap } = d.settings, room = Math.max(minSpan(d.settings), jointRoom(d.settings, d.openJoint)), least = minSpan(d.settings);
+ const rowsX = b.lengths.length, colsX = b.widths.length;
+ /** Where a part sits in its space, and the old part it takes over from. */
+ const part = (zoneOf: number[], pieces: number[], oldZoneOf: number[], oldPieces: number[], i: number) => {
+  const zone = zoneOf[i], k = i - zoneOf.indexOf(zone), n = pieces[zone], m = oldPieces[zone], first = oldZoneOf.indexOf(zone);
+  return { zone, k, n, first, last: first + m - 1, from: first + Math.min(m - 1, Math.floor((k + 0.5) / n * m - 1e-9)) };
+ };
+ const row = (r: number) => part(b.zoneOfRow, b.piecesY, a.zoneOfRow, a.piecesY, r), col = (c: number) => part(b.zoneOfCol, b.piecesX, a.zoneOfCol, a.piecesX, c);
+ const fromId = (r: number, c: number) => `${row(r).from}-${col(c).from}`, gone = new Set(was.excluded), joined = new Set(was.openSeams);
+ const out: Cells = { layouts: {}, openSeams: [], excluded: [], groups: was.groups.map(() => []) };
+ /** Divider centers of one new part along an axis, from all old parts of its space. */
+ const dividers = (axis: Axis, r: number, c: number): number[] => {
+  const x = axis === 'x', p = x ? col(c) : row(r), sizes = x ? a.widths : a.lengths, now = x ? b.widths : b.lengths, i = x ? c : r, start = i - p.k;
+  const span = (list: number[], at: number, n: number) => list.slice(at, at + n).reduce((sum, v) => sum + v, 0) + (n - 1) * gap;
+  const whole = span(sizes, p.first, p.last - p.first + 1), scale = span(now, start, p.n) / whole, lo = p.k ? span(now, start, p.k) + gap : 0, size = now[i];
+  const all: number[] = [];
+  for (let q = p.first; q <= p.last; q++) {
+   const t = byId.get(x ? `${row(r).from}-${q}` : `${q}-${col(c).from}`), offset = q > p.first ? span(sizes, p.first, q - p.first) + gap : 0;
+   // One that only made room for the old joint goes back to where the joint was.
+   const at = (v: number) => q < p.last && Math.abs(sizes[q] - v - least) < 0.05 ? sizes[q] + gap / 2 : q > p.first && Math.abs(v - room) < 0.05 ? -gap / 2 : v;
+   if (t) all.push(...dividerPositions(t, axis).map(v => (offset + at(v)) * scale - lo));
+  }
+  const at: number[] = [], from = p.k ? room : least, to = size - least;
+  for (const v of all) if ((v > -gap / 2 || !p.k) && (v <= size + gap / 2 || p.k === p.n - 1)) { const w = Math.min(to, Math.max(from, v)); if (!at.length || w - at[at.length - 1] >= least - 1e-6) at.push(w); }
+  return at.map(v => v / size);
+ };
+ for (let r = 0; r < rowsX; r++) for (let c = 0; c < colsX; c++) {
+  const id = `${r}-${c}`, src = fromId(r, c), t = byId.get(src), pr = row(r), pc = col(c);
+  if (gone.has(src)) out.excluded.push(id);
+  was.groups.forEach((g, i) => { if (g.includes(src)) out.groups[i].push(id); });
+  if (c + 1 < colsX && b.zoneOfCol[c] !== b.zoneOfCol[c + 1] && joined.has(seamKey('x', pr.from, pc.last))) out.openSeams.push(seamKey('x', r, c));
+  if (r + 1 < rowsX && b.zoneOfRow[r] !== b.zoneOfRow[r + 1] && joined.has(seamKey('y', pr.last, pc.from))) out.openSeams.push(seamKey('y', r, c));
+  if (!t) continue;
+  const layout: Layout = { columns: 1, rows: 1 };
+  for (const [axis, count, own] of [['x', 'columns', 'xs'], ['y', 'rows', 'ys']] as const) {
+   const at = dividers(axis, r, c), even = evenFractions(at.length);
+   layout[count] = at.length + 1;
+   if (at.some((v, i) => Math.abs(v - even[i]) > 1e-5)) layout[own] = at;
+  }
+  if (t.layout.bottomless !== undefined) layout.bottomless = t.layout.bottomless;
+  // Outer walls taken away by hand: each side looks at the old part that was on that side.
+  const edge: [Side, Tile | undefined][] = [['left', byId.get(`${pr.from}-${pc.first}`)], ['right', byId.get(`${pr.from}-${pc.last}`)], ['front', byId.get(`${pr.first}-${pc.from}`)], ['back', byId.get(`${pr.last}-${pc.from}`)]];
+  if (edge.some(([, e]) => e?.layout.openWalls)) layout.openWalls = edge.filter(([side, e]) => e && !e.edges?.[side] && openSidesOf(e).includes(side)).map(([side]) => side).sort();
+  out.layouts[id] = layout;
+ }
+ out.groups = out.groups.filter(g => g.length > 1); out.openSeams.sort(); out.excluded.sort();
+ return out;
 }
 /** Most columns ('x') or rows ('y') a layer can have with 20 mm spaces. */
 export function maxDivisions(frame: LevelFrame, axis: Axis): number {
@@ -104,9 +184,10 @@ export function withSpace(d: Stack, key: 'width' | 'length', size: number): Stac
  const { rz } = layerGrid({ ...d, settings }, 0);
  // Spaces past the bed are cut into joined pieces, which need straight walls.
  if ((s.flare ?? 0) > 0 && zones && rz.hasAutoSplit) settings = { ...settings, flare: 0 };
+ const next = followSpaces(d, { ...d, settings });
  // Deleted trays that are no longer in the grid; never all of the ones that are.
- const excluded = d.excluded.filter(id => { const [r, c] = id.split('-').map(Number); return r < rz.lengths.length && c < rz.widths.length; });
- return { ...d, settings, excluded: excluded.length >= rz.widths.length * rz.lengths.length ? [] : excluded.length === d.excluded.length ? d.excluded : excluded };
+ const excluded = next.excluded.filter(id => { const [r, c] = id.split('-').map(Number); return r < rz.lengths.length && c < rz.widths.length; });
+ return { ...next, excluded: excluded.length >= rz.widths.length * rz.lengths.length ? [] : excluded.length === next.excluded.length ? next.excluded : excluded };
 }
 const withTrayHeight = (d: Stack, height: number): Stack => {
  const next = { ...d.settings, height };

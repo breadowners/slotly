@@ -117,13 +117,14 @@ export default function Viewport({ settings, tiles, selected, selectedIds, selec
      upperLevels: a.upperLevels,
      rodConfig: a.rodConfig,
      excluded: a.excluded,
+     groups: a.groups,
      level: a.activeLevel,
      base: { settings: a.settings, layouts: a.layouts },
     };
    },
    begin: () => live.current.app.beginGesture(), end: commit => live.current.app.endGesture(commit),
    setSizes: (axis, sizes) => { const a = live.current.app; a.editLayerGrid(a.activeLevel, { [axis === 'x' ? 'zoneWidths' : 'zoneLengths']: sizes }); },
-   setSize: next => { const a = live.current.app; a.setSettings(next.settings); a.setExcluded(next.excluded); a.setUpperLevels(next.upperLevels); },
+   setSize: next => live.current.app.applyDesign(next),
    setFootprint: grid => { const a = live.current.app; a.editLayerGrid(a.activeLevel, grid); },
    setJointSplit: (key, fractions) => {
     const a = live.current.app, own = a.levels[a.activeLevel]?.grid;

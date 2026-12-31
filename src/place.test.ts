@@ -79,15 +79,31 @@ test('a wall stays where a tray would fall apart or fall over without it', () =>
  const lone: Settings = { ...small, width: 180, length: 180 }, tray = (l: Layout) => joinedBuild(lone, { '0-0': l }).allTiles[0];
  assert.equal(walls(tray({ columns: 1, rows: 1 })), 'left right front back'); assert.equal(walls(tray({ columns: 2, rows: 1 })), 'back'); assert.equal(walls(tray({ columns: 1, rows: 3 })), 'left'); assert.equal(walls(tray({ columns: 2, rows: 2 })), '');
  // One row of three, one column of two.
- const row: Settings = { ...small, width: 480, length: 180 }; assert.deepEqual(joinedBuild(row, one(3)).allTiles.map(walls), ['right back', 'left right back', 'left back']);
- const column: Settings = { ...small, width: 180, length: 400 }; assert.deepEqual(joinedBuild(column, one(3)).allTiles.map(walls), ['left back', 'left front']);
+ const row: Settings = { ...small, width: 480, length: 180 }; assert.deepEqual(joinedBuild(row, one(3)).allTiles.map(walls), ['right back', 'left right back', 'left']);
+ const column: Settings = { ...small, width: 180, length: 400 }; assert.deepEqual(joinedBuild(column, one(3)).allTiles.map(walls), ['left back', 'front']);
  for (const [s, layouts] of [[row, one(3)], [column, one(3)], [row, { ...one(3), '0-1': { columns: 2, rows: 1 } }], [startSettings, one(3)]] as const) for (const t of joinedBuild(s, layouts).allTiles) assert.equal(solids(t, s), 1, `${s.width} ${t.id}`);
  // A single wall holds on to a tray beside it that stands, but only with a joint.
  const alone = (joints: boolean) => joinedBuild(startSettings, one(3), ['y:0-2'], [], joints ? startConnection : { ...startConnection, type: 'none' }).allTiles.map(walls);
- assert.equal(alone(true)[2], 'left'); assert.equal(alone(false)[2], 'left front'); assert.equal(alone(false)[5], 'left back');
+ assert.equal(alone(true)[2], 'left'); assert.equal(alone(false)[2], 'left front'); assert.equal(alone(false)[5], 'left', 'held by the part in front of it');
  // The whole drawer as one tray, printed in pieces: every piece keeps its outer walls. With a bottom it needs no other wall.
  const whole = joinedBuild({ ...small, zoneWidths: [476], zoneLengths: [396] }, { '0-0': { columns: 1, rows: 1 } }); assert.deepEqual(whole.errors, []); assert.ok(whole.allTiles.length > 1 && whole.allTiles.every(t => walls(t).length > 3 || t.column === 1));
  assert.equal(walls(joinedBuild({ ...row, bottomless: undefined }, one(3)).allTiles[1]), 'left right');
+});
+test('joined trays at the side of the drawer have no wall along it, because the joints hold their other walls', () => {
+ // The front right corner: two parts of a long tray, each joined with the tray to its left.
+ const s: Settings = { ...startSettings, width: 430, length: 350, zoneLengths: [247.7, 97.7] }, plain = { columns: 1, rows: 1 };
+ const layouts = { ...one(3), '0-0': { columns: 1, rows: 2 }, '1-0': { columns: 1, rows: 2 }, '0-1': { columns: 2, rows: 1 }, '1-1': { columns: 2, rows: 1 }, '2-1': { columns: 3, rows: 1 } }, seams = ['x:0-1', 'x:1-1'];
+ const { allTiles, errors } = joinedBuild(s, layouts, seams), at = (id: string) => allTiles.find(t => t.id === id)!; assert.deepEqual(errors, []);
+ for (const t of allTiles) for (const side of drawerSides(t, 3, 3)) assert.ok(!hasWall(t, side), `${t.id} ${side}`);
+ assert.deepEqual([walls(at('0-2')), walls(at('1-2'))], ['back', 'front back']); assert.equal(solids(at('1-2'), s), 2);
+ // Every solid stands on the plate, and all of it is on a plate.
+ const p = tileGeometry(at('1-2'), s, startConnection, defaultOpenJoint).getAttribute('position'), low = (from: number, to: number) => Math.min(...[...Array(p.count).keys()].filter(i => p.getY(i) >= from && p.getY(i) <= to).map(i => p.getZ(i)));
+ assert.ok(low(-10, 20) < 1e-3 && low(at('1-2').length - 20, at('1-2').length + 10) < 1e-3);
+ assert.equal(planPlates(allTiles, s, startConnection, defaultPrinter, defaultOpenJoint).flatMap(x => x.parts).length, allTiles.length);
+ // Without any joints nothing holds them, so one wall across stays. A divider that needs a wall at the joint brings that one.
+ const loose = buildLevels(s, layouts, { ...startConnection, type: 'none' }, defaultPrinter, seams, { ...defaultOpenJoint, wallLock: false }, [], defaultRodConfig, []).allTiles;
+ assert.ok(hasWall(loose.find(t => t.id === '1-2')!, 'right'));
+ assert.equal(walls(joinedBuild(s, { ...layouts, '0-2': plain, '1-2': { columns: 2, rows: 1 } }, ['x:1-1']).allTiles.find(t => t.id === '1-2')!), 'front back');
 });
 test('one tray can have its outer walls back, also in the file, and only its own plate is new', () => {
  const layouts = { ...one(3), '0-0': { columns: 1, rows: 1, openWalls: [] as Side[] } }, save = serializeProject({ settings: startSettings, layouts, connection: startConnection, printer: defaultPrinter, openJoint: defaultOpenJoint });
