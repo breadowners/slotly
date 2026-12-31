@@ -32,9 +32,9 @@ With [your own copy](docs/self-hosting.md) and a Klipper printer, Slotly prints 
 - **Your designs stay in your browser.** Only a plate you open in PrusaSlicer or EasyPrint goes through Prusa's server.
 - Slicing on the page is still new, so watch the first layer of your first print.
 
-| Printed | On a shelf | Two layers |
+| On a shelf | Two layers | Printed |
 | :---: | :---: | :---: |
-| ![A photo of printed black dividers in a wooden drawer](docs/images/printed.jpg) | ![Trays with walls on top of a chest of drawers](docs/images/shelf.jpg) | ![A deep drawer, cut open to show two layers of trays](docs/images/layers.jpg) |
+| ![Trays with walls on top of a chest of drawers](docs/images/shelf.jpg) | ![A deep drawer, cut open to show two layers of trays](docs/images/layers.jpg) | ![A photo of printed black dividers in a wooden drawer](docs/images/printed.jpg) |
 
 ## Run your own copy
 
