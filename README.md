@@ -16,6 +16,12 @@ Trays made to measure for your drawer or shelf. Design them in the browser and 3
 | :---: | :---: |
 | ![The Design page with the size on the left and the drawer in 3D](docs/images/design.png) | ![The Print page with the sliced plates, print time and filament](docs/images/print.png) |
 
+## Run your printer from it
+
+With [your own copy](docs/self-hosting.md) and a Klipper printer, Slotly prints too. It sends the trays to the printer, shows the camera, the temperatures and the time left, and knows how much filament is on the spool. Every design and print is kept in a library.
+
+![The Print page of your own copy, with the camera, temperatures, filament, progress and the plates that come next](docs/images/printer.jpg)
+
 ## Good to know
 
 - **In a drawer**, trays have no bottom and no outer walls, because the drawer already has both. The one above needs 376 g of filament instead of 805 g.
@@ -26,9 +32,9 @@ Trays made to measure for your drawer or shelf. Design them in the browser and 3
 - **Your designs stay in your browser.** Only a plate you open in PrusaSlicer or EasyPrint goes through Prusa's server.
 - Slicing on the page is still new, so watch the first layer of your first print.
 
-| On a shelf | Two layers |
-| :---: | :---: |
-| ![Trays with walls on top of a chest of drawers](docs/images/shelf.jpg) | ![A deep drawer, cut open to show two layers of trays](docs/images/layers.jpg) |
+| Printed | On a shelf | Two layers |
+| :---: | :---: | :---: |
+| ![A photo of printed black dividers in a wooden drawer](docs/images/printed.jpg) | ![Trays with walls on top of a chest of drawers](docs/images/shelf.jpg) | ![A deep drawer, cut open to show two layers of trays](docs/images/layers.jpg) |
 
 ## Run your own copy
 
@@ -41,7 +47,7 @@ npm install
 npm run dev
 ```
 
-Then open http://localhost:5173. Your own copy can also slice with PrusaSlicer, print directly on a Klipper printer, and keep a library of your designs and prints.
+Then open http://localhost:5173. [Connect your printer, PrusaSlicer and the library](docs/self-hosting.md) when you need them.
 
 ## More
 
